@@ -180,7 +180,7 @@ def test_m2_function_generator_physics_impedances_gui_and_serialization(
     assert dc_off == pytest.approx(0.0, abs=1e-6)
     assert np.max(np.abs(v_off)) == pytest.approx(0.0, abs=1e-6)
 
-    # 4. Palette placement under Sources & Instruments + scene pin labels
+    # 4. Palette placement strictly under Instruments + scene pin labels
     lib = SymbolLibrary()
     palette = ComponentPaletteWidget(lib)
     try:
@@ -190,8 +190,7 @@ def test_m2_function_generator_physics_impedances_gui_and_serialization(
             for j in range(cat_item.childCount()):
                 if cat_item.child(j).data(0, Qt.ItemDataRole.UserRole) == "function_generator":
                     cats_with_fg.append(cat_item.text(0))
-        assert "Sources" in cats_with_fg
-        assert "Instruments" in cats_with_fg
+        assert cats_with_fg == ["Instruments"]
     finally:
         palette.close()
 
