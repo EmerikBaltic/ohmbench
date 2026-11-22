@@ -38,6 +38,7 @@ from circuitsim.canvas.component_item import (
     rect_intersects_segment,
 )
 from circuitsim.canvas.note_item import SchematicNoteItem
+from circuitsim.canvas.probe_hud import directional_current_arrow
 from circuitsim.io.circ_serializer import NoteSpec
 from circuitsim.canvas.connectivity import (
     ConnectivityResult,
@@ -3783,6 +3784,120 @@ class CircuitScene(QGraphicsScene):
         self._refresh_wire_overlays()
         return enabled
 
+    def clear_pinned_probes(self) -> None:
+        """Remove all persistent pinned wire probe badges from the schematic."""
+        if not self.probe_wire_ids:
+            return
+        self.probe_wire_ids.clear()
+        self._refresh_wire_overlays()
+
+    def compute_unattached_near_miss_pins(self, max_dist_px: float = 40.0) -> list[tuple[str, str, float]]:
+        """Return `(comp_name, pin_name, dist_px)` for floating terminals within `<= max_dist_px` of a wire/pin."""
+        if not self._placed_items:
+            return []
+        attached: set[TerminalRef] = set()
+        for w in self._wire_graph.wires:
+            for att in (w.end_a, w.end_b):
+                if isinstance(att, TerminalRef):
+                    attached.add(att)
+        for it_a, ta, it_b, tb in self._pin_to_pin_bonds:
+            attached.add(TerminalRef(it_a.component.name, ta))
+            attached.add(TerminalRef(it_b.component.name, tb))
+
+        all_terms: list[tuple[str, str, tuple[float, float]]] = []
+        for it in self._placed_items:
+            for tname, pos in it.terminal_scene_positions().items():
+                all_terms.append((it.component.name, tname, (float(pos[0]), float(pos[1]))))
+
+        wire_segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+        for w in self._wire_items:
+            pts = w.points
+            for p0, p1 in zip(pts, pts[1:]):
+                wire_segs.append(((float(p0[0]), float(p0[1])), (float(p1[0]), float(p1[1]))))
+
+        if not wire_segs and len(all_terms) < 2:
+            return []
+
+        def _seg_dist(px: float, py: float, a: tuple[float, float], b: tuple[float, float]) -> float:
+            dx = b[0] - a[0]
+            dy = b[1] - a[1]
+            l2 = dx * dx + dy * dy
+            if l2 <= 1e-12:
+                return math.hypot(px - a[0], py - a[1])
+            t = max(0.0, min(1.0, ((px - a[0]) * dx + (py - a[1]) * dy) / l2))
+            return math.hypot(px - (a[0] + t * dx), py - (a[1] + t * dy))
+
+        near_misses: list[tuple[str, str, float]] = []
+        for cname, tname, (px, py) in all_terms:
+            if TerminalRef(cname, tname) in attached:
+                continue
+            best = math.inf
+            for a, b in wire_segs:
+                d = _seg_dist(px, py, a, b)
+                if d < best:
+                    best = d
+            for oc, ot, (ox, oy) in all_terms:
+                if oc == cname and ot == tname:
+                    continue
+                d = math.hypot(px - ox, py - oy)
+                if d < best:
+                    best = d
+            if 0.0 < best <= float(max_dist_px):
+                near_misses.append((cname, tname, best))
+        return near_misses
+
+    def query_live_probe_at(self, scene_pos: QPointF | tuple[float, float]) -> tuple[str, str] | None:
+        """Return `(title, details)` for hovered wire or component under `scene_pos`."""
+        pt = (
+            scene_pos
+            if isinstance(scene_pos, QPointF)
+            else QPointF(float(scene_pos[0]), float(scene_pos[1]))
+        )
+        # Prefer wire under cursor if within 10 px
+        seg_hit = self.find_wire_segment_near(pt, tolerance_px=10.0)
+        if seg_hit is not None:
+            wire, seg_idx, _orient = seg_hit
+            conn = self.extract_connectivity_result()
+            net_name = conn.wire_to_node.get(wire.wire_id)
+            p0 = wire.points[seg_idx] if seg_idx + 1 < len(wire.points) else wire.points[0]
+            p1 = wire.points[seg_idx + 1] if seg_idx + 1 < len(wire.points) else wire.points[-1]
+            title = f"Wire {wire.wire_id}" + (f" ({net_name})" if net_name else "")
+            if (self.is_simulation_running or self.latest_node_voltages) and net_name in self.latest_node_voltages:
+                v_val = float(self.latest_node_voltages[net_name])
+                term_names = {
+                    it.component.name: tuple(t.name for t in it.metadata.terminals)
+                    for it in self._placed_items
+                }
+                branch_currents = (
+                    {cname: t.current for cname, t in self._last_sim_frame.components.items()}
+                    if self._last_sim_frame is not None
+                    else dict(self._last_branch_currents)
+                )
+                w_curr = estimate_wire_currents(self._wire_graph, term_names, branch_currents)
+                signed_i = float(w_curr.get(wire.wire_id, 0.0))
+                abs_i, arrow = directional_current_arrow(
+                    (float(p0[0]), float(p0[1])),
+                    (float(p1[0]), float(p1[1])),
+                    signed_i,
+                )
+                i_str = format_engineering_value(abs_i, "A", sig_figs=3)
+                details = f"V: {v_val:+.3f} V  |  I: {i_str} {arrow}"
+            else:
+                details = "V: -- V  |  I: -- A  (Click wire to pin)"
+            return title, details
+
+        for item in reversed(self._placed_items):
+            local_pt = item.mapFromScene(pt)
+            if item.shape().contains(local_pt) or item.boundingRect().contains(local_pt):
+                comp = item.component
+                title = f"{comp.name} ({comp.component_type})"
+                v_s = format_engineering_value(float(comp.voltage), "V", sig_figs=3)
+                i_mag = abs(float(comp.current))
+                i_s = format_engineering_value(i_mag, "A", sig_figs=3)
+                p_s = format_engineering_value(float(getattr(comp, "power", comp.voltage * comp.current)), "W", sig_figs=3)
+                return title, f"V: {v_s}  |  I: {i_s}  |  P: {p_s}"
+        return None
+
     def apply_simulation_frame(self, frame: SimulationFrame) -> None:
         """Apply telemetry and problem diagnostics from a `SimulationFrame` to canvas items."""
         if frame.state in (SimulationState.STOPPED, SimulationState.ERROR):
@@ -4037,8 +4152,16 @@ class CircuitScene(QGraphicsScene):
                 if net_name is not None and net_name in self.latest_node_voltages:
                     v_val = float(self.latest_node_voltages[net_name])
                     i_val = float(wire_currents.get(wire.wire_id, 0.0))
-                    i_str = format_engineering_value(i_val, "A", sig_figs=3)
-                    badge_txt = f"V: {v_val:+.2f} V | I: {i_str}"
+                    if len(wire.points) >= 2:
+                        abs_i, arrow = directional_current_arrow(
+                            (float(wire.points[0][0]), float(wire.points[0][1])),
+                            (float(wire.points[-1][0]), float(wire.points[-1][1])),
+                            i_val,
+                        )
+                    else:
+                        abs_i, arrow = abs(i_val), "→"
+                    i_str = format_engineering_value(abs_i, "A", sig_figs=3)
+                    badge_txt = f"V: {v_val:+.2f} V | I: {i_str} {arrow}"
                 else:
                     badge_txt = "V: -- V | I: -- A"
                 wire.set_probe_badge(True, badge_txt)

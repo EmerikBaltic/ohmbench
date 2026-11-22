@@ -23,6 +23,7 @@ from PySide6.QtWidgets import QApplication, QGraphicsView, QMenu, QToolTip, QWid
 
 from circuitsim.app.settings import DEFAULT_SHORTCUTS, AppSettings
 from circuitsim.canvas.component_item import ComponentItem
+from circuitsim.canvas.probe_hud import ProbeHUDWidget
 from circuitsim.canvas.scene import CircuitScene
 from circuitsim.canvas.symbol_geometry import GRID_PITCH_PX, snap_to_grid
 from circuitsim.canvas.wire_item import JunctionItem, WireItem
@@ -184,6 +185,14 @@ class CircuitView(QGraphicsView):
         self.pip_tray: FloatingInstrumentTray = FloatingInstrumentTray(self.viewport())
         self._pip_drop_banner: _DropZoneBanner = _DropZoneBanner(self.viewport())
         self._pip_drop_banner.hide()
+        self.live_probe_hud_enabled: bool = False
+        self.probe_hud: ProbeHUDWidget = ProbeHUDWidget(self.viewport())
+
+    def set_live_probe_hud_enabled(self, enabled: bool) -> None:
+        """Enable or disable sticky Live Hover-Probe HUD overlay mode."""
+        self.live_probe_hud_enabled = bool(enabled)
+        if not self.live_probe_hud_enabled:
+            self.probe_hud.hide()
 
     def set_minimap_visible(self, visible: bool) -> None:
         """Toggle the 160x110 px corner schematic overview minimap."""
@@ -760,6 +769,12 @@ class CircuitView(QGraphicsView):
                 seg_hit = self.circuit_scene.find_wire_segment_near(scene_pt)
                 if seg_hit is not None:
                     wire_item, seg_idx, orient = seg_hit
+                    if self.live_probe_hud_enabled or bool(
+                        event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+                    ):
+                        self.circuit_scene.toggle_voltage_probe_badge(wire_item.wire_id)
+                        event.accept()
+                        return
                     if not (event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
                         self.circuit_scene.clearSelection()
                     wire_item.setSelected(True)
@@ -872,6 +887,22 @@ class CircuitView(QGraphicsView):
                 QToolTip.showText(
                     self.viewport().mapToGlobal(event_pos), probe, self.viewport()
                 )
+
+        if (
+            (
+                self.live_probe_hud_enabled
+                or bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            )
+            and not (event.buttons() & Qt.MouseButton.LeftButton)
+            and self._placing_component_type is None
+        ):
+            hud_data = self.circuit_scene.query_live_probe_at(scene_pt)
+            if hud_data is not None:
+                self.probe_hud.show_probe(hud_data[0], hud_data[1], event_pos)
+            else:
+                self.probe_hud.hide()
+        else:
+            self.probe_hud.hide()
 
         self._update_cursor_for_scene_pos(scene_pt)
         super().mouseMoveEvent(event)

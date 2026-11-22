@@ -473,6 +473,189 @@ def test_n5_e12_e24_snapping_and_monte_carlo_divider_statistics(qapp: QApplicati
         mc_dlg.close()
 
 
+def test_n6_circuit_doctor_detects_real_mistakes_and_hover_probe(qapp: QApplication) -> None:
+    from PySide6.QtCore import QPoint, QPointF
+
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.canvas.probe_hud import directional_current_arrow
+    from circuitsim.components.bjt import NPNBJT
+    from circuitsim.components.ground import Ground
+    from circuitsim.components.led import LED
+    from circuitsim.components.meters import Voltmeter
+    from circuitsim.components.opamp import OpAmp
+    from circuitsim.components.resistor import Resistor
+    from circuitsim.components.sources import ACVoltageSource, DCVoltageSource
+    from circuitsim.engine.circuit_doctor import run_circuit_doctor
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.engine.simulation_session import (
+        ComponentTelemetry,
+        SimulationFrame,
+        SimulationState,
+    )
+    from circuitsim.engine.solver import MNASolver
+
+    # 1. Directional current arrow helper never returns negative numbers
+    assert directional_current_arrow((0.0, 0.0), (100.0, 0.0), 0.005) == pytest.approx((0.005, "→"))
+    assert directional_current_arrow((0.0, 0.0), (100.0, 0.0), -0.005) == pytest.approx((0.005, "←"))
+    assert directional_current_arrow((0.0, 0.0), (0.0, 100.0), 0.002) == pytest.approx((0.002, "↓"))
+    assert directional_current_arrow((0.0, 0.0), (0.0, 100.0), -0.002) == pytest.approx((0.002, "↑"))
+
+    # 2a. Rule 1: Unprotected LED (9V directly across LED)
+    c1 = Circuit()
+    c1.add(DCVoltageSource("V1", "n1", "0", voltage=9.0))
+    c1.add(LED("D1", "n1", "0"))
+    c1.add(Ground("GND", "0"))
+    sol1 = MNASolver(c1).solve_dc()
+    codes1 = {f.code for f in run_circuit_doctor(c1, node_voltages=sol1.node_voltages)}
+    assert "doctor_unprotected_led" in codes1
+
+    # 2b. Rule 2: Reversed-biased LED
+    c2 = Circuit()
+    c2.add(DCVoltageSource("V1", "vcc", "0", voltage=5.0))
+    c2.add(Resistor("R1", "vcc", "k_node", resistance=330.0))
+    c2.add(LED("D1", "0", "k_node"))  # Anode grounded, Cathode pulled toward +5V -> reverse biased!
+    c2.add(Ground("GND", "0"))
+    sol2 = MNASolver(c2).solve_dc()
+    codes2 = {f.code for f in run_circuit_doctor(c2, node_voltages=sol2.node_voltages)}
+    assert "doctor_reversed_led" in codes2
+
+    # 2c. Rule 3: Op-Amp rail saturation
+    c3 = Circuit()
+    c3.add(DCVoltageSource("V_IN", "vin", "0", voltage=5.0))
+    c3.add(OpAmp("U1", "vin", "0", "vout"))
+    c3.add(Resistor("RL", "vout", "0", resistance=1000.0))
+    c3.add(Ground("GND", "0"))
+    sol3 = MNASolver(c3).solve_dc()
+    codes3 = {f.code for f in run_circuit_doctor(c3, node_voltages=sol3.node_voltages)}
+    assert "doctor_opamp_rail_saturation" in codes3
+
+    # 2d. Rule 4: BJT in cutoff (V_BE < 0.45 V, I_C ~ 0)
+    c4 = Circuit()
+    c4.add(DCVoltageSource("VCC", "vcc", "0", voltage=5.0))
+    c4.add(Resistor("RC", "vcc", "vc", resistance=1000.0))
+    c4.add(DCVoltageSource("VB", "vb", "0", voltage=0.1))
+    c4.add(NPNBJT("Q1", "vb", "vc", "0"))
+    c4.add(Ground("GND", "0"))
+    sol4 = MNASolver(c4).solve_dc()
+    codes4 = {f.code for f in run_circuit_doctor(c4, node_voltages=sol4.node_voltages)}
+    assert "doctor_bjt_cutoff" in codes4
+
+    # 2e. Rule 5 & 6: AC source measured by DC meter + near-miss pin <= 40 px
+    c5 = Circuit()
+    c5.add(ACVoltageSource("VAC", "va", "0", amplitude=10.0, frequency=50.0, dc_offset=0.0))
+    c5.add(Resistor("R1", "va", "0", resistance=1000.0))
+    c5.add(Voltmeter("VM1", "va", "0"))  # default DC mode
+    c5.add(Ground("GND", "0"))
+    codes5 = {
+        f.code
+        for f in run_circuit_doctor(
+            c5, unattached_pin_distances=[("R2", "a", 20.0)]
+        )
+    }
+    assert "doctor_ac_source_dc_meter" in codes5
+    assert "doctor_near_miss_pin" in codes5
+
+    # 3. End-to-end MainWindow canvas near-miss detection, Live Probe HUD & pinned wire badge
+    win = MainWindow()
+    win.resize(1100, 750)
+    win.show()
+    qapp.processEvents()
+    try:
+        scene = win.circuit_scene
+        it_v = scene.place_new_component("dc_voltage", QPointF(-100.0, 0.0))
+        it_r = scene.place_new_component("resistor", QPointF(100.0, 0.0))
+        it_g = scene.place_new_component("ground", QPointF(0.0, 120.0))
+        scene.edit_component_parameters(it_v, {"dc_voltage": 10.0})
+        scene.edit_component_parameters(it_r, {"resistance": 1000.0})
+
+        def _pt(it, pin: str) -> tuple[float, float]:
+            return it.terminal_scene_positions()[pin]
+
+        w_top = scene.add_routed_wire(_pt(it_v, "pos"), _pt(it_r, "a"))
+        scene.add_routed_wire(_pt(it_r, "b"), _pt(it_g, "gnd"))
+        scene.add_routed_wire(_pt(it_v, "neg"), _pt(it_g, "gnd"))
+
+        # Place near-miss resistor stopping 20 px from w_top right/R1.a
+        rx, ry = _pt(it_r, "a")
+        it_near = scene.place_new_component("resistor", QPointF(rx - 60.0, ry - 40.0))
+        qapp.processEvents()
+        near_list = scene.compute_unattached_near_miss_pins(40.0)
+        assert any(cname == it_near.component.name for cname, _p, _d in near_list)
+        win.refresh_diagnostics_display()
+        qapp.processEvents()
+        doc_codes = [
+            win.problems_dock.panel.tree.topLevelItem(i).data(0, 0x0100).code
+            for i in range(win.problems_dock.panel.tree.topLevelItemCount())
+        ]
+        assert "doctor_near_miss_pin" in doc_codes
+
+        # Inject running DC telemetry frame and verify Hover Probe HUD + pinned arrow badge
+        conn = scene.extract_connectivity_result()
+        n_pos = conn.component_nodes[it_v.component.name]["pos"]
+        telem = {
+            it_v.component.name: ComponentTelemetry(
+                name=it_v.component.name,
+                component_type="dc_voltage",
+                voltage=10.0,
+                current=-0.010,
+                power=-0.10,
+                display_value="10 V",
+            ),
+            it_r.component.name: ComponentTelemetry(
+                name=it_r.component.name,
+                component_type="resistor",
+                voltage=10.0,
+                current=0.010,
+                power=0.10,
+                display_value="1 kΩ",
+            ),
+        }
+        frame = SimulationFrame(
+            state=SimulationState.RUNNING,
+            sim_time=0.01,
+            dt=1e-4,
+            speed_ratio=1.0,
+            node_voltages={"0": 0.0, n_pos: 10.0},
+            components=telem,
+        )
+        win._on_simulation_frame(frame)
+        qapp.processEvents()
+
+        # Toggle Live Probe HUD ON and query hovered wire & resistor
+        win.act_live_probe_hud.setChecked(True)
+        assert win.circuit_view.live_probe_hud_enabled is True
+        assert w_top is not None
+        mid_pt = w_top._polyline_midpoint()
+        wire_probe = scene.query_live_probe_at(mid_pt)
+        assert wire_probe is not None
+        assert "10.000 V" in wire_probe[1]
+        assert "10 mA" in wire_probe[1] or "10.0 mA" in wire_probe[1]
+        assert any(arr in wire_probe[1] for arr in ("→", "←", "↑", "↓"))
+        win.circuit_view.probe_hud.show_probe(wire_probe[0], wire_probe[1], QPoint(120, 120))
+        assert win.circuit_view.probe_hud.isVisible() is True
+
+        comp_probe = scene.query_live_probe_at(it_r.pos())
+        assert comp_probe is not None
+        assert "100 mW" in comp_probe[1]
+
+        # Pin probe badge onto wire, verify positive magnitude + arrow, then clear all
+        assert scene.toggle_voltage_probe_badge(w_top.wire_id) is True
+        assert w_top.show_probe_badge is True
+        assert "10.00 V" in w_top.probe_badge_text
+        assert any(arr in w_top.probe_badge_text for arr in ("→", "←", "↑", "↓"))
+        assert "| I: -" not in w_top.probe_badge_text
+
+        win.act_clear_pinned_probes.trigger()
+        qapp.processEvents()
+        assert w_top.show_probe_badge is False
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._switch_modified = False
+        win.close()
+        qapp.processEvents()
+
+
+
 
 
 

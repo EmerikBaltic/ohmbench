@@ -544,6 +544,19 @@ class MainWindow(QMainWindow):
         self.act_show_minimap.toggled.connect(self.circuit_view.set_minimap_visible)
         self.view_menu.addAction(self.act_show_minimap)
 
+        self.act_live_probe_hud = QAction("&Live Probe HUD (or Hold Shift)", self, checkable=True)
+        self.act_live_probe_hud.setChecked(False)
+        self.act_live_probe_hud.setToolTip(
+            "Show floating live voltage/current/power HUD on hover and click wires to pin badges"
+        )
+        self.act_live_probe_hud.toggled.connect(self.circuit_view.set_live_probe_hud_enabled)
+        self.view_menu.addAction(self.act_live_probe_hud)
+
+        self.act_clear_pinned_probes = QAction("Clear Pinned &Probes", self)
+        self.act_clear_pinned_probes.setToolTip("Remove all pinned voltage/current badges from wires")
+        self.act_clear_pinned_probes.triggered.connect(self.circuit_scene.clear_pinned_probes)
+        self.view_menu.addAction(self.act_clear_pinned_probes)
+
         # Place menu (cross-platform accessible entry alongside canvas hotkeys)
         self.place_menu = menu_bar.addMenu("&Place")
         self.place_actions: dict[str, QAction] = {}
@@ -1521,7 +1534,9 @@ class MainWindow(QMainWindow):
                     self.sim_controller.update_component_parameter(comp_name, k, v)
 
     def refresh_diagnostics_display(self, frame_diagnostics: Sequence[object] = ()) -> None:
-        """Merge simulation/topology diagnostics with component stress diagnostics into Problems & status bar."""
+        """Merge simulation/topology diagnostics with Circuit Doctor & stress diagnostics into Problems."""
+        from circuitsim.engine.circuit_doctor import run_circuit_doctor
+
         combined = list(frame_diagnostics)
         seen = {(getattr(d, "code", ""), tuple(getattr(d, "component_names", ()))) for d in combined}
         for sd in getattr(self.circuit_scene, "latest_stress_diagnostics", ()):
@@ -1529,6 +1544,28 @@ class MainWindow(QMainWindow):
             if key not in seen:
                 combined.append(sd)
                 seen.add(key)
+
+        try:
+            conn_res = self.circuit_scene.extract_connectivity_result()
+            near_misses = self.circuit_scene.compute_unattached_near_miss_pins()
+            nv = (
+                self.circuit_scene.latest_node_voltages
+                if self.circuit_scene.is_simulation_running
+                else None
+            )
+            doc_findings = run_circuit_doctor(
+                conn_res.circuit,
+                node_voltages=nv,
+                unattached_pin_distances=near_misses,
+            )
+            for finding in doc_findings:
+                p_diag = finding.to_problem_diagnostic()
+                key = (p_diag.code, p_diag.component_names)
+                if key not in seen:
+                    combined.append(p_diag)
+                    seen.add(key)
+        except Exception:
+            pass
 
         errors = [d for d in combined if getattr(d, "severity", "") == "error"]
         if combined:
@@ -2151,6 +2188,8 @@ class MainWindow(QMainWindow):
         self._update_info_panel(selected[0] if selected else None)
         if self._sim_state == SimulationState.RUNNING:
             self._sync_schematic_to_worker()
+        else:
+            self.refresh_diagnostics_display()
 
     def _update_status_counts(self) -> None:
         n_comp = len(self.circuit_scene.placed_items)
