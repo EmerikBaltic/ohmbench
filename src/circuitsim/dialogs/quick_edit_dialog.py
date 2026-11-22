@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from circuitsim.components.base import Component, ComponentParameter
+from circuitsim.components.capacitor import Capacitor
 from circuitsim.components.inductor import Inductor
 from circuitsim.components.led import LED, LED_COLOUR_PRESETS
 from circuitsim.components.lightbulb import Lightbulb
@@ -39,6 +40,7 @@ from circuitsim.dialogs.value_parser import (
     format_engineering_value,
     parse_engineering_value,
 )
+from circuitsim.engine.tolerance import snap_to_e_series
 
 
 def compute_inductor_reactance(l_h: float, f_hz: float) -> float:
@@ -90,6 +92,7 @@ class QuickValueDialog(QDialog):
         )
         self.inputs: dict[str, QLineEdit] = {}
         self.preview_labels: dict[str, QLabel] = {}
+        self.snap_buttons: dict[str, QPushButton] = {}
         self.applied_values: dict[str, float] = {}
 
         self.setWindowTitle(f"Edit {component.name} ({component.component_type})")
@@ -308,6 +311,19 @@ class QuickValueDialog(QDialog):
             unit_lbl = QLabel(spec.unit)
             unit_lbl.setMinimumWidth(24)
             row_layout.addWidget(unit_lbl)
+            if (isinstance(component, Resistor) and spec.key == "resistance") or (
+                isinstance(component, Capacitor) and spec.key == "capacitance"
+            ):
+                for series_name in ("E12", "E24"):
+                    s_btn = QPushButton(f"Snap {series_name}", row_widget)
+                    s_btn.setObjectName(f"snap_{series_name.lower()}_{spec.key}")
+                    s_btn.setToolTip(f"Round value to nearest standard {series_name} value")
+                    s_btn.setStyleSheet("padding: 2px 6px; font-size: 10px;")
+                    s_btn.clicked.connect(
+                        lambda _chk=False, k=spec.key, s=series_name: self.snap_parameter_to_e_series(k, s)
+                    )
+                    self.snap_buttons[f"{series_name}_{spec.key}"] = s_btn
+                    row_layout.addWidget(s_btn)
             field_vbox.addWidget(row_widget)
 
             preview_lbl = QLabel("")
@@ -1211,6 +1227,26 @@ class QuickValueDialog(QDialog):
                     parsed_map["power_rating"] = val
 
         return parsed_map, None
+
+    def snap_parameter_to_e_series(self, key: str, series: str = "E24") -> float | None:
+        """Snap parameter `key` input field to the nearest E12/E24 standard value."""
+        edit = self.inputs.get(key)
+        if edit is None:
+            return None
+        try:
+            raw_val = parse_engineering_value(edit.text().strip())
+            snapped = snap_to_e_series(raw_val, series=series)
+        except ValueError as exc:
+            self._show_error(str(exc))
+            return None
+        formatted = format_engineering_value(snapped, "", sig_figs=4).strip()
+        edit.setText(formatted)
+        self._clear_error()
+        return snapped
+
+    def _show_error(self, message: str) -> None:
+        self.error_label.setText(message)
+        self.error_label.setVisible(True)
 
     def _apply_current_inputs(self) -> bool:
         parsed_map, err_msg = self.validate_inputs()

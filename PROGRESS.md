@@ -740,7 +740,7 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `N2` | Floating PiP instrument tray (`OSC1` & `FG1`) | `[x]` | Done (`10 passed in 2.97s`) |
 | `N3` | Named net labels (`NetLabel`) & canvas sticky notes (`SchematicNoteItem`) | `[x]` | Done (`36 passed in 6.03s`) |
 | `N4` | DSO-1062D real-time FFT spectrum analyzer + THD % (`MATH MENU`) | `[x]` | Done (`17 passed in 5.54s`) |
-| `N5` | 1-click Monte Carlo tolerance analyzer & E12/E24 standard value snap | `[ ]` | |
+| `N5` | 1-click Monte Carlo tolerance analyzer & E12/E24 standard value snap | `[x]` | Done (`6 passed in 2.38s`) |
 | `N6` | Live hover-probe HUD & smart Circuit Doctor rules | `[ ]` | |
 | `GATE N` | Phase N regression verification & `checkpoint/N-done` tag | `[ ]` | |
 

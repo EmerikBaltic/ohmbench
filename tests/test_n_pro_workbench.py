@@ -381,5 +381,98 @@ def test_n4_dso_fft_sine_vs_square_thd_and_render(qapp: QApplication) -> None:
         dlg.close()
 
 
+def test_n5_e12_e24_snapping_and_monte_carlo_divider_statistics(qapp: QApplication) -> None:
+    from PySide6.QtGui import QImage
+
+    from circuitsim.components.capacitor import Capacitor
+    from circuitsim.components.ground import Ground
+    from circuitsim.components.resistor import Resistor
+    from circuitsim.components.sources import DCVoltageSource
+    from circuitsim.dialogs.monte_carlo_dialog import MonteCarloDialog
+    from circuitsim.dialogs.quick_edit_dialog import QuickValueDialog
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.engine.tolerance import (
+        MonteCarloConfig,
+        run_monte_carlo,
+        snap_to_e_series,
+    )
+
+    # 1. Pure E12 / E24 snapping
+    assert snap_to_e_series(4600.0, "E24") == pytest.approx(4700.0)
+    assert snap_to_e_series(4600.0, "E12") == pytest.approx(4700.0)
+    assert snap_to_e_series(1040.0, "E24") == pytest.approx(1000.0)
+    assert snap_to_e_series(2900.0, "E24") == pytest.approx(3000.0)
+    assert snap_to_e_series(98e-9, "E12") == pytest.approx(100e-9)
+
+    # 2. Inline Snap E12 / E24 buttons inside QuickValueDialog for Resistor & Capacitor
+    r_sample = Resistor("R1", "a", "b", resistance=4600.0)
+    q_r = QuickValueDialog(r_sample)
+    try:
+        assert "E12_resistance" in q_r.snap_buttons
+        assert "E24_resistance" in q_r.snap_buttons
+        q_r.snap_buttons["E24_resistance"].click()
+        assert q_r._apply_current_inputs() is True
+        assert r_sample.resistance == pytest.approx(4700.0)
+    finally:
+        q_r.close()
+
+    c_sample = Capacitor("C1", "a", "b", capacitance=46e-9)
+    q_c = QuickValueDialog(c_sample)
+    try:
+        assert "E12_capacitance" in q_c.snap_buttons
+        assert "E24_capacitance" in q_c.snap_buttons
+        q_c.snap_buttons["E24_capacitance"].click()
+        assert q_c._apply_current_inputs() is True
+        assert c_sample.capacitance == pytest.approx(47e-9)
+    finally:
+        q_c.close()
+
+    # 3. Monte Carlo statistical verification on 10V 1k/1k divider (Vout = 5.0V)
+    circuit = Circuit()
+    v1 = DCVoltageSource("V1", "vin", "0", voltage=10.0)
+    r1 = Resistor("R1", "vin", "vout", resistance=1000.0)
+    r2 = Resistor("R2", "vout", "0", resistance=1000.0)
+    gnd = Ground("GND", "0")
+    for c in (v1, r1, r2, gnd):
+        circuit.add(c)
+
+    res = run_monte_carlo(
+        circuit,
+        MonteCarloConfig(
+            target_node="vout",
+            n_runs=200,
+            resistor_tol_pct=5.0,
+            distribution="gaussian",
+            seed=42,
+        ),
+    )
+    assert len(res.samples) == 200
+    assert res.nominal_value == pytest.approx(5.0, abs=1e-4)
+    assert res.mean == pytest.approx(5.0, abs=0.05)
+    assert res.std > 0.02
+    assert res.min_val < 5.0 < res.max_val
+    assert res.p5 < res.mean < res.p95
+    assert 0.0 < res.within_5pct_yield <= 100.0
+    # Nominal circuit values must be cleanly restored after sweep
+    assert r1.resistance == pytest.approx(1000.0)
+    assert r2.resistance == pytest.approx(1000.0)
+
+    # 4. MonteCarloDialog GUI & histogram rendering
+    mc_dlg = MonteCarloDialog(lambda: circuit)
+    try:
+        mc_dlg.target_node_combo.setCurrentText("vout")
+        mc_dlg.runs_spin.setValue(60)
+        ui_res = mc_dlg.run_analysis()
+        assert ui_res is not None
+        assert mc_dlg.last_result is ui_res
+        assert "Nominal:" in mc_dlg.stats_summary_label.text()
+        mc_dlg.histogram.resize(440, 220)
+        hist_img = QImage(440, 220, QImage.Format.Format_ARGB32)
+        mc_dlg.histogram.render(hist_img)
+    finally:
+        mc_dlg.close()
+
+
+
 
 

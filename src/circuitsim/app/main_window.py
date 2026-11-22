@@ -209,6 +209,7 @@ class MainWindow(QMainWindow):
         self._prev_error_count: int = 0
         self.instruments_dialog: object | None = None
         self.sweep_dialog: object | None = None
+        self.monte_carlo_dialog: object | None = None
         self.truth_table_dialog: object | None = None
         self._dso_dialogs: dict[str, object] = {}
         self._funcgen_dialogs: dict[str, object] = {}
@@ -630,6 +631,15 @@ class MainWindow(QMainWindow):
         )
         self.act_sweep_analysis.triggered.connect(self.show_sweep_panel)
         sim_menu.addAction(self.act_sweep_analysis)
+
+        self.act_monte_carlo = QAction(
+            "&Monte Carlo Tolerance Analysis...", self
+        )
+        self.act_monte_carlo.setToolTip(
+            "Run N-trial component tolerance sweep with histogram and ±5% yield"
+        )
+        self.act_monte_carlo.triggered.connect(self.show_monte_carlo_dialog)
+        sim_menu.addAction(self.act_monte_carlo)
 
         self.act_curve_tracer = QAction(
             "&I-V Curve Tracer...", self
@@ -1834,6 +1844,22 @@ class MainWindow(QMainWindow):
         dlg.activateWindow()
         return dlg
 
+    def show_monte_carlo_dialog(self):
+        """Open (or focus) the Simulation > Monte Carlo Tolerance Analysis dialog."""
+        from circuitsim.dialogs.monte_carlo_dialog import MonteCarloDialog
+
+        if self.monte_carlo_dialog is None:
+            self.monte_carlo_dialog = MonteCarloDialog(
+                circuit_provider=lambda: self.circuit_scene.extract_connectivity_result().circuit,
+                parent=self,
+            )
+        dlg: MonteCarloDialog = self.monte_carlo_dialog  # type: ignore[assignment]
+        dlg.refresh_nodes()
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        return dlg
+
     def show_sweep_panel(self):
         """Open (or focus) the Parameter Sweep (.STEP) & Monte Carlo Analyzer dialog."""
         from circuitsim.app.sweep_panel import SweepAnalysisDialog
@@ -2289,6 +2315,11 @@ class MainWindow(QMainWindow):
         if getattr(self, "truth_table_dialog", None) is not None:
             try:
                 self.truth_table_dialog.close()  # type: ignore[attr-defined]
+            except RuntimeError:
+                pass
+        if getattr(self, "monte_carlo_dialog", None) is not None:
+            try:
+                self.monte_carlo_dialog.close()  # type: ignore[attr-defined]
             except RuntimeError:
                 pass
         if getattr(self, "_manage_custom_parts_dialog", None) is not None:
