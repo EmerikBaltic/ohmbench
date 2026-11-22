@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QKeyCombination, QPoint, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QKeyCombination, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -179,6 +179,12 @@ class CircuitView(QGraphicsView):
         self._minimap_enabled: bool = False
         self._minimap.hide()
 
+        from circuitsim.app.pip_tray import FloatingInstrumentTray, _DropZoneBanner
+
+        self.pip_tray: FloatingInstrumentTray = FloatingInstrumentTray(self.viewport())
+        self._pip_drop_banner: _DropZoneBanner = _DropZoneBanner(self.viewport())
+        self._pip_drop_banner.hide()
+
     def set_minimap_visible(self, visible: bool) -> None:
         """Toggle the 160x110 px corner schematic overview minimap."""
         self._minimap_enabled = bool(visible)
@@ -196,6 +202,33 @@ class CircuitView(QGraphicsView):
             max(8, vp.width() - self._minimap.width() - 10),
             max(8, vp.height() - self._minimap.height() - 10),
         )
+        if hasattr(self, "pip_tray"):
+            self.pip_tray.reposition()
+        if hasattr(self, "_pip_drop_banner"):
+            bx = max(8, (vp.width() - self._pip_drop_banner.width()) // 2)
+            by = max(8, vp.height() - self._pip_drop_banner.height() - 14)
+            self._pip_drop_banner.move(bx, by)
+
+    def pip_bottom_drop_zone_viewport_rect(self) -> QRect:
+        """Bottom viewport strip (~76 px tall) where dragged instruments snap into PiP."""
+        vp = self.viewport().rect()
+        zone_h = min(76, max(1, vp.height()))
+        return QRect(0, max(0, vp.height() - zone_h), vp.width(), zone_h)
+
+    def is_global_pos_in_pip_drop_zone(self, global_pos: QPoint) -> bool:
+        """Return True when `global_pos` lies within the bottom viewport PiP drop zone."""
+        if not self.viewport().isVisible():
+            return False
+        local = self.viewport().mapFromGlobal(global_pos)
+        return self.pip_bottom_drop_zone_viewport_rect().contains(local)
+
+    def set_pip_drop_zone_active(self, visible: bool, highlighted: bool = False) -> None:
+        """Show/highlight or hide the floating PiP drop-zone banner."""
+        self._reposition_minimap()
+        self._pip_drop_banner.set_highlighted(highlighted)
+        self._pip_drop_banner.setVisible(bool(visible))
+        if visible:
+            self._pip_drop_banner.raise_()
 
     def resizeEvent(self, event) -> None:  # type: ignore[override]
         super().resizeEvent(event)

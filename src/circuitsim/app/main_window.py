@@ -992,6 +992,7 @@ class MainWindow(QMainWindow):
         if not self._confirm_discard_changes("starting a new circuit"):
             return
         self.stop_simulation()
+        self._cleanup_orphan_instrument_uis(clear_all=True)
         self.circuit_scene.clear_schematic()
         self._current_path = None
         self._switch_modified = False
@@ -1025,6 +1026,7 @@ class MainWindow(QMainWindow):
             return False
 
         self.stop_simulation()
+        self._cleanup_orphan_instrument_uis(clear_all=True)
         if doc.view.theme != self.theme.value:
             self.apply_theme(ThemeMode(doc.view.theme))
         idx = self.speed_combo.findData(doc.view.simulation_speed)
@@ -1317,6 +1319,7 @@ class MainWindow(QMainWindow):
             return
 
         self.stop_simulation()
+        self._cleanup_orphan_instrument_uis(clear_all=True)
         if doc.view.theme != self.theme.value:
             self.apply_theme(ThemeMode(doc.view.theme))
         idx = self.speed_combo.findData(doc.view.simulation_speed)
@@ -1588,7 +1591,7 @@ class MainWindow(QMainWindow):
         active_sec_divs: list[float] = []
         for dlg in list(self._dso_dialogs.values()):
             try:
-                if dlg.isVisible():  # type: ignore[attr-defined]
+                if dlg.isVisible() or getattr(dlg, "is_pip_minimized", False):  # type: ignore[attr-defined]
                     active_sec_divs.append(float(dlg.state.horizontal.sec_per_div))  # type: ignore[attr-defined]
             except RuntimeError:
                 pass
@@ -1607,6 +1610,102 @@ class MainWindow(QMainWindow):
         else:
             self.sim_controller.set_timebase(None, points_per_div=100)
 
+    def minimize_instrument_to_pip(self, dlg: object) -> None:
+        """Snap an active DSO or Function Generator dialog into the floating PiP tray."""
+        from circuitsim.app.dso_panel import DSOOscilloscopeDialog
+        from circuitsim.app.funcgen_panel import FunctionGeneratorDialog
+
+        tray = self.circuit_view.pip_tray
+        self.circuit_view.set_pip_drop_zone_active(False)
+        if isinstance(dlg, DSOOscilloscopeDialog):
+            card = tray.add_dso_card(
+                dlg,
+                on_expand=self.restore_instrument_from_pip,
+                on_close=self._close_instrument_from_pip,
+            )
+            dlg.attach_pip_card(card)
+            if dlg.isVisible():
+                dlg.hide()
+            self._sync_dso_timebase_to_worker()
+        elif isinstance(dlg, FunctionGeneratorDialog):
+            card = tray.add_funcgen_card(
+                dlg,
+                on_expand=self.restore_instrument_from_pip,
+                on_close=self._close_instrument_from_pip,
+            )
+            dlg.attach_pip_card(card)
+            if dlg.isVisible():
+                dlg.hide()
+
+    def restore_instrument_from_pip(self, dlg: object) -> None:
+        """Restore a PiP-minimized instrument dialog back to its full panel."""
+        from circuitsim.app.dso_panel import DSOOscilloscopeDialog
+        from circuitsim.app.funcgen_panel import FunctionGeneratorDialog
+
+        self.circuit_view.pip_tray.remove_card_for_dialog(dlg)
+        if isinstance(dlg, DSOOscilloscopeDialog):
+            dlg.detach_pip_card()
+            dlg.refresh_net_labels()
+            if self._sim_state != SimulationState.RUNNING:
+                dlg.capture_from_scene()
+            dlg.show()
+            dlg.raise_()
+            dlg.activateWindow()
+            self._sync_dso_timebase_to_worker()
+        elif isinstance(dlg, FunctionGeneratorDialog):
+            dlg.detach_pip_card()
+            dlg.sync_from_component()
+            dlg.show()
+            dlg.raise_()
+            dlg.activateWindow()
+
+    def _close_instrument_from_pip(self, dlg: object) -> None:
+        """Remove a PiP card and close/unregister its bound instrument dialog."""
+        self.circuit_view.pip_tray.remove_card_for_dialog(dlg)
+        if hasattr(dlg, "detach_pip_card"):
+            dlg.detach_pip_card()  # type: ignore[attr-defined]
+        if hasattr(dlg, "close"):
+            try:
+                dlg.close()  # type: ignore[attr-defined]
+            except RuntimeError:
+                pass
+        self._sync_dso_timebase_to_worker()
+
+    def _on_instrument_drag_move(self, _dlg: object, global_pos: object) -> None:
+        from PySide6.QtCore import QPoint
+
+        if isinstance(global_pos, QPoint) and self.circuit_view.isVisible():
+            inside = self.circuit_view.is_global_pos_in_pip_drop_zone(global_pos)
+            self.circuit_view.set_pip_drop_zone_active(True, highlighted=inside)
+
+    def _on_instrument_drag_release(self, dlg: object, global_pos: object) -> None:
+        from PySide6.QtCore import QPoint
+
+        self.circuit_view.set_pip_drop_zone_active(False)
+        if isinstance(global_pos, QPoint) and self.circuit_view.is_global_pos_in_pip_drop_zone(global_pos):
+            self.minimize_instrument_to_pip(dlg)
+
+    def _cleanup_orphan_instrument_uis(self, *, clear_all: bool = False) -> None:
+        """Close & remove PiP cards/dialogs whose placed component no longer exists."""
+        if clear_all:
+            active_components: set[int] = set()
+        else:
+            active_components = {id(it.component) for it in self.circuit_scene.placed_items}
+
+        for mapping in (self._dso_dialogs, self._funcgen_dialogs):
+            for cname, dlg in list(mapping.items()):
+                comp_obj = getattr(dlg, "osc_component", None) or getattr(dlg, "fg", None)
+                if clear_all or comp_obj is None or id(comp_obj) not in active_components:
+                    self.circuit_view.pip_tray.remove_card_for_dialog(dlg)
+                    mapping.pop(cname, None)
+                    try:
+                        dlg.close()  # type: ignore[attr-defined]
+                    except RuntimeError:
+                        pass
+        if clear_all:
+            self.circuit_view.pip_tray.clear_all()
+        self._sync_dso_timebase_to_worker()
+
     def open_dso_dialog_for_item(self, item: ComponentItem):
         """Open (or focus) the multi-instance DSO-1062D window bound to `item`."""
         from circuitsim.app.dso_panel import DSOOscilloscopeDialog
@@ -1614,6 +1713,9 @@ class MainWindow(QMainWindow):
         cname = item.component.name
         existing = self._dso_dialogs.get(cname)
         if isinstance(existing, DSOOscilloscopeDialog) and existing.osc_component is item.component:
+            if existing.is_pip_minimized:
+                self.restore_instrument_from_pip(existing)
+                return existing
             existing.refresh_net_labels()
             if self._sim_state != SimulationState.RUNNING:
                 existing.capture_from_scene()
@@ -1631,9 +1733,15 @@ class MainWindow(QMainWindow):
             ),
             timebase_changed_callback=self._sync_dso_timebase_to_worker,
             is_simulation_running_provider=lambda: self._sim_state == SimulationState.RUNNING,
-            closed_callback=lambda _d, name=cname: self._dso_dialogs.pop(name, None),
+            closed_callback=lambda d, name=cname: (
+                self.circuit_view.pip_tray.remove_card_for_dialog(d),
+                self._dso_dialogs.pop(name, None),
+            ),
             parent=self,
         )
+        dlg.pip_minimize_requested.connect(self.minimize_instrument_to_pip)
+        dlg.pip_drag_moved.connect(self._on_instrument_drag_move)
+        dlg.pip_drag_released.connect(self._on_instrument_drag_release)
         self._dso_dialogs[cname] = dlg
         dlg.refresh_net_labels()
         if self._sim_state != SimulationState.RUNNING:
@@ -1651,6 +1759,9 @@ class MainWindow(QMainWindow):
         cname = item.component.name
         existing = self._funcgen_dialogs.get(cname)
         if isinstance(existing, FunctionGeneratorDialog) and existing.fg is item.component:
+            if existing.is_pip_minimized:
+                self.restore_instrument_from_pip(existing)
+                return existing
             existing.sync_from_component()
             existing.show()
             existing.raise_()
@@ -1665,9 +1776,15 @@ class MainWindow(QMainWindow):
         dlg = FunctionGeneratorDialog(
             item,
             parameter_changed_callback=_on_fg_changed,
-            closed_callback=lambda _d, name=cname: self._funcgen_dialogs.pop(name, None),
+            closed_callback=lambda d, name=cname: (
+                self.circuit_view.pip_tray.remove_card_for_dialog(d),
+                self._funcgen_dialogs.pop(name, None),
+            ),
             parent=self,
         )
+        dlg.pip_minimize_requested.connect(self.minimize_instrument_to_pip)
+        dlg.pip_drag_moved.connect(self._on_instrument_drag_move)
+        dlg.pip_drag_released.connect(self._on_instrument_drag_release)
         self._funcgen_dialogs[cname] = dlg
         dlg.show()
         dlg.raise_()
@@ -1987,6 +2104,7 @@ class MainWindow(QMainWindow):
         self._refresh_warnings_display()
 
     def _on_circuit_modified(self) -> None:
+        self._cleanup_orphan_instrument_uis(clear_all=False)
         self._update_status_counts()
         selected = [
             it
@@ -2148,6 +2266,7 @@ class MainWindow(QMainWindow):
         self._funcgen_dialogs.clear()
         if hasattr(self, "circuit_view") and self.circuit_view is not None:
             try:
+                self.circuit_view.pip_tray.clear_all()
                 self.circuit_view.set_minimap_visible(False)
             except RuntimeError:
                 pass

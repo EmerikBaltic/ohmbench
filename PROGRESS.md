@@ -737,7 +737,7 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | :--- | :--- | :--- | :--- |
 | `N0` | Create `phase-n-pro-workbench` branch, Phase N queue in `PROGRESS.md` & `tests/test_n_pro_workbench.py` | `[x]` | Done |
 | `N1` | Palette deduplication (single-home catalog hygiene) | `[x]` | Done (`32 passed in 4.03s`) |
-| `N2` | Floating PiP instrument tray (`OSC1` & `FG1`) | `[ ]` | |
+| `N2` | Floating PiP instrument tray (`OSC1` & `FG1`) | `[x]` | Done (`10 passed in 2.97s`) |
 | `N3` | Named net labels (`NetLabel`) & canvas sticky notes (`SchematicNoteItem`) | `[ ]` | |
 | `N4` | DSO-1062D real-time FFT spectrum analyzer + THD % (`MATH MENU`) | `[ ]` | |
 | `N5` | 1-click Monte Carlo tolerance analyzer & E12/E24 standard value snap | `[ ]` | |

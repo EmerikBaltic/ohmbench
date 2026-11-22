@@ -9,9 +9,10 @@ import time
 from typing import Callable
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, QSize, QTimer, Qt, Signal
-from PySide6.QtGui import QBrush, QCloseEvent, QColor, QFont, QImage, QMouseEvent, QPainter, QPen, QPolygonF
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, QTimer, Qt, Signal
+from PySide6.QtGui import QBrush, QCloseEvent, QColor, QCursor, QFont, QImage, QMouseEvent, QMoveEvent, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
+    QApplication,
     QDial,
     QDialog,
     QFileDialog,
@@ -688,6 +689,11 @@ class _DSOScreenWidget(QWidget):
 class DSOOscilloscopeDialog(QDialog):
     """Voltcraft DSO-1062D Benchtop Oscilloscope dialog bound to an `Oscilloscope` item."""
 
+    pip_minimize_requested = Signal(object)
+    pip_restore_requested = Signal(object)
+    pip_drag_moved = Signal(object, object)
+    pip_drag_released = Signal(object, object)
+
     def __init__(
         self,
         osc_item_or_model: object,
@@ -728,6 +734,9 @@ class DSOOscilloscopeDialog(QDialog):
         self._is_closed: bool = False
         self._single_trig_t: float | None = None
         self._single_hold_locked: bool = False
+        self._pip_minimized: bool = False
+        self._pip_card: object | None = None
+        self._is_dragging_window: bool = False
 
         self.setWindowTitle(f"{self.osc_component.name} — DSO-1062D Benchtop Oscilloscope")
         self.setMinimumSize(980, 620)
@@ -744,8 +753,56 @@ class DSOOscilloscopeDialog(QDialog):
         self._sec_div_debounce_timer.setInterval(80)
         self._sec_div_debounce_timer.timeout.connect(self._on_sec_div_debounced)
 
+        self._drag_release_timer = QTimer(self)
+        self._drag_release_timer.setInterval(80)
+        self._drag_release_timer.timeout.connect(self._poll_drag_release)
+
         self._sync_ui_from_state()
         self.refresh_net_labels()
+
+    @property
+    def is_pip_minimized(self) -> bool:
+        return bool(self._pip_minimized)
+
+    def attach_pip_card(self, card: object | None) -> None:
+        self._pip_card = card
+        self._pip_minimized = card is not None
+
+    def detach_pip_card(self) -> None:
+        self._pip_card = None
+        self._pip_minimized = False
+
+    def minimize_to_pip(self) -> None:
+        """Collapse this full benchtop dialog into the floating PiP instrument tray."""
+        if self._is_closed:
+            return
+        self._pip_minimized = True
+        self.hide()
+        self.pip_minimize_requested.emit(self)
+
+    def restore_from_pip(self) -> None:
+        """Restore this dialog from its PiP card back to the full benchtop window."""
+        self._pip_minimized = False
+        self._pip_card = None
+        self.pip_restore_requested.emit(self)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def moveEvent(self, event: QMoveEvent) -> None:  # type: ignore[override]
+        super().moveEvent(event)
+        if not self._is_closed and self.isVisible() and (QApplication.mouseButtons() & Qt.MouseButton.LeftButton):
+            self._is_dragging_window = True
+            self.pip_drag_moved.emit(self, QCursor.pos())
+            if not self._drag_release_timer.isActive():
+                self._drag_release_timer.start()
+
+    def _poll_drag_release(self) -> None:
+        if not (QApplication.mouseButtons() & Qt.MouseButton.LeftButton):
+            self._drag_release_timer.stop()
+            if self._is_dragging_window:
+                self._is_dragging_window = False
+                self.pip_drag_released.emit(self, QCursor.pos())
 
     @property
     def latest_frame(self) -> DSOFrame | None:
@@ -809,10 +866,14 @@ class DSOOscilloscopeDialog(QDialog):
     def closeEvent(self, event: QCloseEvent) -> None:
         self._is_closed = True
         self._dirty = False
+        self._pip_minimized = False
+        self._pip_card = None
         if hasattr(self, "_refresh_timer"):
             self._refresh_timer.stop()
         if hasattr(self, "_sec_div_debounce_timer"):
             self._sec_div_debounce_timer.stop()
+        if hasattr(self, "_drag_release_timer"):
+            self._drag_release_timer.stop()
         if self._closed_callback is not None:
             try:
                 self._closed_callback(self)
@@ -870,6 +931,15 @@ class DSOOscilloscopeDialog(QDialog):
         self.status_badge = QLabel("60MHz  1GSa/s")
         self.status_badge.setStyleSheet("color: #38BDF8; font-weight: bold; font-size: 10px;")
         h_lay.addWidget(self.status_badge)
+        self.btn_pip_minimize = QPushButton("⤓ Mini (PiP)", self)
+        self.btn_pip_minimize.setObjectName("dso_btn_pip_minimize")
+        self.btn_pip_minimize.setToolTip("Minimize to Floating Picture-in-Picture (PiP) card on canvas")
+        self.btn_pip_minimize.setStyleSheet(
+            "QPushButton { background-color: #1E293B; color: #38BDF8; border: 1px solid #38BDF8; border-radius: 4px; padding: 3px 8px; font-weight: bold; }"
+            "QPushButton:hover { background-color: #0284C7; color: #FFFFFF; }"
+        )
+        self.btn_pip_minimize.clicked.connect(self.minimize_to_pip)
+        h_lay.addWidget(self.btn_pip_minimize)
         root.addWidget(header)
 
         # Center split: Left LCD + Softkey F0..F7 column | Right chassis controls
@@ -1653,6 +1723,8 @@ class DSOOscilloscopeDialog(QDialog):
                 setattr(self.osc_component, attr, tuple(float(v / scale) for v in sub))
         if self.osc_item is not None:
             self.osc_item.update()
+        if self._pip_card is not None and hasattr(self._pip_card, "sync_from_dialog"):
+            self._pip_card.sync_from_dialog()  # type: ignore[attr-defined]
 
     def _resolve_active_nets(self) -> dict[str, str]:
         nets: dict[str, str] = {}
@@ -1962,6 +2034,8 @@ class DSOOscilloscopeDialog(QDialog):
             menu_rows=opts,
             menu_visible=self.menu_visible,
         )
+        if self._pip_card is not None and hasattr(self._pip_card, "sync_from_dialog"):
+            self._pip_card.sync_from_dialog()  # type: ignore[attr-defined]
 
     def export_screen_png(self, path: str | Path) -> Path:
         """Render the DSO-1062D LCD widget into a high-contrast PNG screenshot."""
