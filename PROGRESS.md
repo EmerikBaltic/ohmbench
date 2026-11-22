@@ -731,6 +731,20 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `M6` | Persistent User Custom Parts Library (`My Custom Parts` palette + Import/Export) | `[x]` | Done (`13 passed in 3.06s`) |
 | `GATE M` | Phase M regression verification & `checkpoint/M-done` tag | `[x]` | Done (`43 passed in 8.06s`; zero Qt imports in Qt-free layers; post-sweep fixes: synced `Voltmeter`/`Ammeter` `mode` & `measurement_mode` in `meters.py`/`circ_serializer.py`, updated `tests/test_logic_gates_ui_and_io.py:94,145` for intentional `M4` `logic_probe` catalog addition to `"Logic Gates"`) |
 
+## PHASE N QUEUE (PALETTE DEDUP, FLOATING PiP INSTRUMENTS, NET LABELS & NOTES, DSO FFT/THD, MONTE CARLO & E24, HOVER PROBE & CIRCUIT DOCTOR)
+
+| Item | Description | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| `N0` | Create `phase-n-pro-workbench` branch, Phase N queue in `PROGRESS.md` & `tests/test_n_pro_workbench.py` | `[x]` | Done |
+| `N1` | Palette deduplication (single-home catalog hygiene) | `[ ]` | |
+| `N2` | Floating PiP instrument tray (`OSC1` & `FG1`) | `[ ]` | |
+| `N3` | Named net labels (`NetLabel`) & canvas sticky notes (`SchematicNoteItem`) | `[ ]` | |
+| `N4` | DSO-1062D real-time FFT spectrum analyzer + THD % (`MATH MENU`) | `[ ]` | |
+| `N5` | 1-click Monte Carlo tolerance analyzer & E12/E24 standard value snap | `[ ]` | |
+| `N6` | Live hover-probe HUD & smart Circuit Doctor rules | `[ ]` | |
+| `GATE N` | Phase N regression verification & `checkpoint/N-done` tag | `[ ]` | |
+
+
 
 
 
