@@ -352,6 +352,7 @@ class DeleteItemsCommand(QUndoCommand):
         *,
         old_graph: WireGraph,
         new_graph: WireGraph,
+        notes: Sequence[object] = (),
         description: str = "Delete Selection",
     ) -> None:
         super().__init__(description)
@@ -359,6 +360,7 @@ class DeleteItemsCommand(QUndoCommand):
         self.components: tuple[ComponentItem, ...] = tuple(components)
         self.wires: tuple[WireItem, ...] = tuple(wires)
         self.junctions: tuple[PointPx, ...] = tuple(junctions)
+        self.notes: tuple[object, ...] = tuple(notes)
         self.old_graph: WireGraph = old_graph
         self.new_graph: WireGraph = new_graph
 
@@ -367,6 +369,8 @@ class DeleteItemsCommand(QUndoCommand):
             self.scene.clearSelection()
             for comp in self.components:
                 self.scene._remove_component_item(comp, refresh=False)
+            for note in self.notes:
+                self.scene._remove_note_item(note)  # type: ignore[arg-type]
             for jp in self.junctions:
                 self.scene._explicit_junctions.discard(normalize_point_px(jp, snap=True))
             self.scene.set_wire_graph(self.new_graph, refresh=False)
@@ -375,6 +379,8 @@ class DeleteItemsCommand(QUndoCommand):
         with _atomic_scene_graph_edit(self.scene):
             for comp in self.components:
                 self.scene._insert_component_item(comp, select=False, refresh=False)
+            for note in self.notes:
+                self.scene._insert_note_item(note, select=False)  # type: ignore[arg-type]
             for jp in self.junctions:
                 self.scene._explicit_junctions.add(normalize_point_px(jp, snap=True))
             self.scene.set_wire_graph(
@@ -382,6 +388,21 @@ class DeleteItemsCommand(QUndoCommand):
                 refresh=False,
                 preferred_wire_items={w.wire_id: w for w in self.wires},
             )
+
+
+class AddNoteCommand(QUndoCommand):
+    """Undoable command that adds a `SchematicNoteItem` to `CircuitScene`."""
+
+    def __init__(self, scene: CircuitScene, note: object) -> None:
+        super().__init__("Add Text Note")
+        self.scene = scene
+        self.note = note
+
+    def redo(self) -> None:
+        self.scene._insert_note_item(self.note, select=True)  # type: ignore[arg-type]
+
+    def undo(self) -> None:
+        self.scene._remove_note_item(self.note)  # type: ignore[arg-type]
 
 
 class PasteItemsCommand(QUndoCommand):
@@ -497,6 +518,9 @@ class EditComponentParametersCommand(QUndoCommand):
         self.item.live_display_value = None
         self.item.setToolTip(self.item.get_live_tooltip(is_running=False))
         self.item.update()
+        if hasattr(comp, "normalized_net_name"):
+            self.scene.refresh_connectivity_visuals()
+            self.scene.update()
         emitted_params: dict[str, object] = {}
         for k, v in params.items():
             if isinstance(v, bool):

@@ -795,6 +795,20 @@ class SymbolLibrary:
             painter.drawLine(QPointF(-40.0, 0.0), QPointF(-22.0, 0.0))
             painter.drawRoundedRect(QRectF(-22.0, -14.0, 56.0, 28.0), 12.0, 12.0)
 
+        elif component_id == "net_label":
+            # Single-pin port lead (-20 -> -10) + directional port flag polygon
+            painter.drawLine(QPointF(-20.0, 0.0), QPointF(-10.0, 0.0))
+            flag = QPolygonF(
+                [
+                    QPointF(-10.0, -10.0),
+                    QPointF(16.0, -10.0),
+                    QPointF(26.0, 0.0),
+                    QPointF(16.0, 10.0),
+                    QPointF(-10.0, 10.0),
+                ]
+            )
+            painter.drawPolygon(flag)
+
         elif component_id == "function_generator":
             # Benchtop chassis + right-side OUT / GND leads clear of pin labels
             painter.drawLine(QPointF(48.0, -20.0), QPointF(60.0, -20.0))

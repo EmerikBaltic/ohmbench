@@ -554,6 +554,7 @@ class MainWindow(QMainWindow):
             ("dc_voltage", "&Voltage Source (V)", "V", "V"),
             ("dc_current", "Current &Source (I)", "I", "I"),
             ("ground", "&Ground (G)", "G", "G"),
+            ("net_label", "&Net Label / Port", "NET", "Palette/Space"),
         ):
             act = QAction(menu_label, self)
             act.setIconText(tb_text)
@@ -563,6 +564,12 @@ class MainWindow(QMainWindow):
             )
             self.place_menu.addAction(act)
             self.place_actions[comp_id] = act
+
+        self.place_menu.addSeparator()
+        self.act_place_note = QAction("Text &Note (T)", self)
+        self.act_place_note.setToolTip("Place a movable colored sticky note on the canvas (Canvas key: T)")
+        self.act_place_note.triggered.connect(self._place_text_note)
+        self.place_menu.addAction(self.act_place_note)
 
         self.view_menu.addSeparator()
         act_zoom_in = QAction("Zoom &In", self)
@@ -987,6 +994,10 @@ class MainWindow(QMainWindow):
             pan=self.circuit_view.view_center(),
             simulation_speed=str(speed) if speed else SimulationSpeed.REAL_TIME.value,
         )
+
+    def _place_text_note(self) -> None:
+        center = self.circuit_view.view_center()
+        self.circuit_scene.add_note(pos_px=(float(center[0]), float(center[1])))
 
     def _on_new_circuit(self) -> None:
         if not self._confirm_discard_changes("starting a new circuit"):

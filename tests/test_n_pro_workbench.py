@@ -212,3 +212,121 @@ def test_n2_pip_minimize_controls_expand_and_cleanup(qapp: QApplication) -> None
         qapp.processEvents()
 
 
+def test_n3_net_labels_connect_distant_nodes_and_roundtrip(
+    qapp: QApplication, tmp_path
+) -> None:
+    from PySide6.QtCore import QPointF
+
+    from circuitsim.canvas.note_item import SchematicNoteItem
+    from circuitsim.canvas.scene import CircuitScene
+    from circuitsim.canvas.symbol_renderer import SymbolLibrary
+    from circuitsim.components.net_label import NetLabel
+    from circuitsim.components.resistor import Resistor
+    from circuitsim.components.sources import DCVoltageSource
+    from circuitsim.dialogs.quick_edit_dialog import QuickValueDialog
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.engine.solver import MNASolver
+    from circuitsim.io.circ_serializer import load_document, save_document
+    from circuitsim.wiring.serializer import load_document_v2, save_document_v2
+
+    # 1. Headless Circuit virtual net merging + GND NetLabel without a Ground symbol
+    hc = Circuit()
+    v1 = DCVoltageSource("V1", "n_src", "0", voltage=10.0)
+    nl1 = NetLabel("NL1", "n_src", net_name="VCC")
+    nl2 = NetLabel("NL2", "n_mid", net_name="VCC")
+    r1 = Resistor("R1", "n_mid", "n_out", resistance=1000.0)
+    r2 = Resistor("R2", "n_out", "n_ret", resistance=1000.0)
+    nl_gnd = NetLabel("NL_GND", "n_ret", net_name="GND")
+    for c in (v1, nl1, nl2, r1, r2, nl_gnd):
+        hc.add(c)
+    sol_h = MNASolver(hc).solve_dc()
+    assert sol_h.node_voltages["VCC"] == pytest.approx(10.0, abs=1e-4)
+    assert r2.voltage == pytest.approx(5.0, abs=1e-4)
+    assert r1.current == pytest.approx(0.005, abs=1e-6)
+
+    # 2. Scene / WireGraph separated islands joined purely via NetLabels
+    lib = SymbolLibrary()
+    scene = CircuitScene(lib)
+    it_v = scene.place_new_component("dc_voltage", QPointF(-240.0, 0.0))
+    it_g = scene.place_new_component("ground", QPointF(-240.0, 120.0))
+    it_nl_src = scene.place_new_component("net_label", QPointF(-140.0, -40.0))
+
+    # Distant divider island (zero physical wire connecting to source island!)
+    it_nl_load = scene.place_new_component("net_label", QPointF(220.0, -60.0))
+    it_r1 = scene.place_new_component("resistor", QPointF(300.0, 0.0))
+    it_r2 = scene.place_new_component("resistor", QPointF(300.0, 100.0))
+    it_nl_ret = scene.place_new_component("net_label", QPointF(300.0, 200.0))
+
+    scene.edit_component_parameters(it_v, {"dc_voltage": 12.0})
+    scene.edit_component_parameters(it_r1, {"resistance": 1000.0})
+    scene.edit_component_parameters(it_r2, {"resistance": 2000.0})
+
+    # Configure NetLabel names via QuickValueDialog presets
+    qvd = QuickValueDialog(it_nl_ret.component)
+    try:
+        assert qvd.net_label_name_edit is not None
+        qvd.net_label_preset_buttons["GND"].click()
+        assert qvd._apply_current_inputs() is True
+    finally:
+        qvd.close()
+    assert isinstance(it_nl_ret.component, NetLabel)
+    assert it_nl_ret.component.net_name == "GND"
+    assert isinstance(it_nl_src.component, NetLabel)
+    assert isinstance(it_nl_load.component, NetLabel)
+    assert it_nl_src.component.net_name == "VCC"
+    assert it_nl_load.component.net_name == "VCC"
+
+    def _p(it, pin_name: str) -> tuple[float, float]:
+        return it.terminal_scene_positions()[pin_name]
+
+    # Island A wires
+    scene.add_routed_wire(_p(it_v, "pos"), _p(it_nl_src, "pin"))
+    scene.add_routed_wire(_p(it_v, "neg"), _p(it_g, "gnd"))
+
+    # Island B wires (separate island!)
+    scene.add_routed_wire(_p(it_nl_load, "pin"), _p(it_r1, "a"))
+    scene.add_routed_wire(_p(it_r1, "b"), _p(it_r2, "a"))
+    scene.add_routed_wire(_p(it_r2, "b"), _p(it_nl_ret, "pin"))
+
+    conn = scene.extract_connectivity_result()
+    sol_s = MNASolver(conn.circuit).solve_dc()
+    r2_solved = conn.circuit.get_component(it_r2.component.name)
+    assert r2_solved.voltage == pytest.approx(8.0, abs=1e-4)
+    assert sol_s.node_voltages["VCC"] == pytest.approx(12.0, abs=1e-4)
+
+    # 3. Sticky notes creation, edit, undoable deletion, and .circ v1/v2 round-trip
+    n1 = scene.add_note("Vin=12V\nR1=1k, R2=2k", pos_px=(40.0, -80.0), color="amber", font_size=12)
+    n2 = scene.add_note("Initial", pos_px=(180.0, 120.0))
+    n2.apply_edit("Check Vout = 8V", color_key="blue", font_size=14)
+    assert len(scene.note_items) == 2
+
+    # Undoable delete + restore check on note2
+    scene.clearSelection()
+    n2.setSelected(True)
+    assert scene.delete_selected() is True
+    assert len(scene.note_items) == 1
+    scene.undo_stack.undo()
+    assert len(scene.note_items) == 2
+
+    p_v2 = tmp_path / "net_labels_notes_v2.circ"
+    p_v1 = tmp_path / "net_labels_notes_v1.circ"
+    save_document_v2(p_v2, scene.to_document_v2())
+    save_document(p_v1, scene.to_document())
+
+    scene2 = CircuitScene(lib)
+    scene2.load_document(load_document_v2(p_v2))
+    assert len(scene2.note_items) == 2
+    reloaded_texts = {n.text: (n.color_key, n.font_size) for n in scene2.note_items}
+    assert reloaded_texts["Check Vout = 8V"] == ("blue", 14)
+    assert reloaded_texts["Vin=12V\nR1=1k, R2=2k"] == ("amber", 12)
+    conn2 = scene2.extract_connectivity_result()
+    MNASolver(conn2.circuit).solve_dc()
+    assert conn2.circuit.get_component(it_r2.component.name).voltage == pytest.approx(8.0, abs=1e-4)
+
+    scene3 = CircuitScene(lib)
+    scene3.load_document(load_document(p_v1))
+    assert len(scene3.note_items) == 2
+    assert isinstance(n1, SchematicNoteItem)
+
+
+

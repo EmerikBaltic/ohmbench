@@ -24,6 +24,7 @@ from circuitsim.components.mcu import MCUBlock
 from circuitsim.components.meters import Ammeter, Voltmeter
 from circuitsim.components.mosfet import MOSFETBase
 from circuitsim.components.ne555 import NE555
+from circuitsim.components.net_label import NetLabel
 from circuitsim.components.opamp import OpAmp
 from circuitsim.components.oscilloscope import Oscilloscope
 from circuitsim.components.potentiometer import Potentiometer
@@ -68,6 +69,7 @@ _TAG_RELAY = 23
 _TAG_SEQUENTIAL = 24
 _TAG_OSCILLOSCOPE = 25
 _TAG_LOGIC_PROBE = 26
+_TAG_NET_LABEL = 27
 
 
 class IntegrationMethod(str, Enum):
@@ -329,6 +331,10 @@ class MNASolver:
                 oscilloscopes.append(comp)
             elif isinstance(comp, LogicProbe):
                 tagged.append((comp, _TAG_LOGIC_PROBE))
+            elif isinstance(comp, NetLabel):
+                tagged.append((comp, _TAG_NET_LABEL))
+                if comp.is_ground_label:
+                    grounded_nodes.append(comp.node)
             elif isinstance(comp, Potentiometer):
                 tagged.append((comp, _TAG_POTENTIOMETER))
             elif isinstance(comp, DCVoltageSource):
@@ -655,7 +661,7 @@ class MNASolver:
 
         # 2. Stamp conductive and companion two-terminal components.
         for comp in self.circuit.flat_components():
-            if isinstance(comp, Ground):
+            if isinstance(comp, (Ground, NetLabel)):
                 continue
             if isinstance(comp, (Resistor, Fuse, Lightbulb, Voltmeter, Ammeter)):
                 if isinstance(comp, (Voltmeter, Ammeter)) and comp.is_ideal:
@@ -2177,6 +2183,13 @@ class MNASolver:
                 branch_currents[comp.name] = comp.current
                 continue
 
+            if isinstance(comp, NetLabel):
+                comp.voltage = float(node_voltages.get(comp.nodes[0], 0.0))
+                comp.current = 0.0
+                comp.power = 0.0
+                branch_currents[comp.name] = 0.0
+                continue
+
             v_a = node_voltages.get(comp.nodes[0], 0.0)
             v_b = node_voltages.get(comp.nodes[1], 0.0)
             v_ab = v_a - v_b
@@ -2838,6 +2851,13 @@ class MNASolver:
                 branch_currents[comp.name] = comp.current
                 continue
 
+            if tag == _TAG_NET_LABEL:
+                comp.voltage = float(node_voltages.get(comp.nodes[0], 0.0))
+                comp.current = 0.0
+                comp.power = 0.0
+                branch_currents[comp.name] = 0.0
+                continue
+
             v_a = node_voltages.get(comp.nodes[0], 0.0)
             v_b = node_voltages.get(comp.nodes[1], 0.0)
             v_ab = v_a - v_b
@@ -3050,7 +3070,7 @@ class MNASolver:
         for comp in self.circuit.flat_components():
             curr_history[comp.name][0] = comp.current
             volt_history[comp.name][0] = comp.voltage
-            if not self._t0_node_voltages and not isinstance(comp, Ground) and len(comp.nodes) >= 2:
+            if not self._t0_node_voltages and not isinstance(comp, (Ground, NetLabel)) and len(comp.nodes) >= 2:
                 if comp.nodes[1] in gnd_nodes and comp.nodes[0] not in gnd_nodes:
                     node_history[comp.nodes[0]][0] = comp.voltage
 

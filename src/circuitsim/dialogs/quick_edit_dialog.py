@@ -29,6 +29,7 @@ from circuitsim.components.led import LED, LED_COLOUR_PRESETS
 from circuitsim.components.lightbulb import Lightbulb
 from circuitsim.components.logic_gate import LOGIC_FAMILY_PRESETS, LogicGate
 from circuitsim.components.meters import Ammeter, Voltmeter
+from circuitsim.components.net_label import NET_LABEL_PRESETS, NetLabel, normalize_net_label_name
 from circuitsim.components.power import Transformer
 from circuitsim.components.resistor import Resistor
 from circuitsim.components.sources import ACVoltageSource, DCVoltageSource
@@ -128,6 +129,8 @@ class QuickValueDialog(QDialog):
         self.meter_loading_notice_label: QLabel | None = None
         self.meter_ideal_hint_lbl: QLabel | None = None
         self.transformer_ideal_cb: QCheckBox | None = None
+        self.net_label_name_edit: QLineEdit | None = None
+        self.net_label_preset_buttons: dict[str, QPushButton] = {}
         self.gate_family_combo: QComboBox | None = None
         self.gate_initial_combo: QComboBox | None = None
         self.gate_family_hint_lbl: QLabel | None = None
@@ -260,6 +263,31 @@ class QuickValueDialog(QDialog):
                 self._on_transformer_ideal_toggled
             )
             form.addRow("Mode:", self.transformer_ideal_cb)
+
+        if isinstance(component, NetLabel):
+            nl_container = QWidget(self)
+            nl_vbox = QVBoxLayout(nl_container)
+            nl_vbox.setContentsMargins(0, 0, 0, 0)
+            nl_vbox.setSpacing(4)
+            self.net_label_name_edit = QLineEdit(component.net_name, nl_container)
+            self.net_label_name_edit.setObjectName("net_label_name_edit")
+            self.net_label_name_edit.setPlaceholderText("e.g. VCC, VOUT, CLK, GND...")
+            nl_vbox.addWidget(self.net_label_name_edit)
+
+            preset_row = QHBoxLayout()
+            preset_row.setContentsMargins(0, 0, 0, 0)
+            preset_row.setSpacing(4)
+            for preset in NET_LABEL_PRESETS:
+                pbtn = QPushButton(preset, nl_container)
+                pbtn.setObjectName(f"net_preset_{preset}")
+                pbtn.setStyleSheet("padding: 2px 6px; font-size: 10px; font-weight: bold;")
+                pbtn.clicked.connect(
+                    lambda _chk=False, lbl=preset: self.net_label_name_edit.setText(lbl)  # type: ignore[union-attr]
+                )
+                self.net_label_preset_buttons[preset] = pbtn
+                preset_row.addWidget(pbtn)
+            nl_vbox.addLayout(preset_row)
+            form.addRow("Net Name:", nl_container)
 
         for spec in self._param_specs:
             field_container = QWidget(self)
@@ -1082,6 +1110,12 @@ class QuickValueDialog(QDialog):
                     f"{spec.label} cannot be negative (got {raw_text!r}).",
                 )
             parsed_map[spec.key] = val
+
+        if isinstance(self.component, NetLabel) and self.net_label_name_edit is not None:
+            raw_nl = self.net_label_name_edit.text().strip()
+            if not raw_nl:
+                return None, "Net Name cannot be empty."
+            parsed_map["net_name"] = normalize_net_label_name(raw_nl)
 
         if isinstance(self.component, (Voltmeter, Ammeter)):
             mode_combo = getattr(self, "meter_mode_combo", None)

@@ -66,6 +66,7 @@ from circuitsim.components import (
     LogicProbe,
     MOSFETBase,
     NE555,
+    NetLabel,
     OpAmp,
     Oscilloscope,
     Potentiometer,
@@ -120,6 +121,7 @@ COMPONENT_PREFIXES: dict[str, str] = {
     "oscilloscope": "OSC",
     "function_generator": "FG",
     "logic_probe": "LP",
+    "net_label": "NET",
     "custom_macro": "X",
 }
 
@@ -181,6 +183,8 @@ def format_component_value_summary(comp: Component) -> str:
     if isinstance(comp, Oscilloscope):
         return comp.display_value
     if isinstance(comp, LogicProbe):
+        return comp.display_value
+    if isinstance(comp, NetLabel):
         return comp.display_value
     if isinstance(comp, CustomMacroBlock):
         return comp.display_value
@@ -1646,7 +1650,7 @@ class ComponentItem(QGraphicsObject):
             fm = painter.fontMetrics()
 
             # Background plate for name label so non-wire areas remain legible without cutting wires
-            lbl_text = self.component.label or ""
+            lbl_text = "" if isinstance(self.component, NetLabel) else (self.component.label or "")
             if lbl_text.strip():
                 lbl_box = fm.boundingRect(lbl_rect.toRect(), int(text_align), lbl_text)
                 lbl_plate = QRectF(lbl_box).adjusted(-2.0, -1.0, 2.0, 1.0)
@@ -1657,7 +1661,7 @@ class ComponentItem(QGraphicsObject):
 
             if (
                 self.component.show_value
-                and self.component.component_type != "ground"
+                and self.component.component_type not in ("ground", "net_label")
             ):
                 font.setBold(isinstance(self.component, (Voltmeter, Ammeter)))
                 painter.setFont(font)
@@ -1772,6 +1776,26 @@ class ComponentItem(QGraphicsObject):
                 painter.setPen(QColor("#0F172A"))
                 painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
                 painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, st)
+
+            if isinstance(self.component, NetLabel):
+                nl = self.component
+                peer_selected = self.isSelected()
+                sc = self.scene()
+                if not peer_selected and sc is not None:
+                    peer_selected = any(
+                        isinstance(it, ComponentItem)
+                        and isinstance(it.component, NetLabel)
+                        and it.component.normalized_net_name == nl.normalized_net_name
+                        for it in sc.selectedItems()
+                    )
+                bg_hex = "#0EA5E9" if peer_selected else ("#EF4444" if nl.is_ground_label else "#D97706")
+                flag_rect = QRectF(-9.0, -9.0, 32.0, 18.0)
+                painter.setPen(QPen(QColor("#38BDF8" if peer_selected else "#F8FAFC"), 1.6 if peer_selected else 0.8))
+                painter.setBrush(QColor(bg_hex))
+                painter.drawRoundedRect(flag_rect, 3.0, 3.0)
+                painter.setPen(QColor("#FFFFFF"))
+                painter.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
+                painter.drawText(flag_rect, Qt.AlignmentFlag.AlignCenter, nl.net_name[:6])
 
             if (
                 len(self.metadata.terminals) >= 3

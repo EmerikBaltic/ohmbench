@@ -23,6 +23,7 @@ from circuitsim.components.mcu import MCUBlock
 from circuitsim.components.meters import Ammeter, Voltmeter
 from circuitsim.components.mosfet import NMOS, PMOS
 from circuitsim.components.ne555 import NE555
+from circuitsim.components.net_label import NetLabel
 from circuitsim.components.opamp import OpAmp
 from circuitsim.components.oscilloscope import Oscilloscope
 from circuitsim.components.potentiometer import Potentiometer
@@ -48,6 +49,7 @@ KNOWN_COMPONENT_TYPES: tuple[str, ...] = (
     "wav_voltage",
     "dc_current",
     "ground",
+    "net_label",
     "switch",
     "transformer",
     "spdt_relay",
@@ -99,6 +101,8 @@ def create_default_component_model(component_id: str, name: str) -> Component:
         return DCCurrentSource(name, n0, n1, current=0.01)
     if component_id == "ground":
         return Ground(name, "0")
+    if component_id == "net_label":
+        return NetLabel(name, f"{name}_pin", net_name="VCC")
     if component_id == "switch":
         return Switch(name, n0, n1, closed=False)
     if component_id == "transformer":

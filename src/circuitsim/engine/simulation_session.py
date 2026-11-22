@@ -37,6 +37,7 @@ from circuitsim.components.led import LED
 from circuitsim.components.lightbulb import Lightbulb
 from circuitsim.components.logic_gate import LogicGate
 from circuitsim.components.logic_probe import LogicProbe
+from circuitsim.components.net_label import NetLabel
 from circuitsim.components.meters import Ammeter, Voltmeter
 from circuitsim.components.potentiometer import Potentiometer
 from circuitsim.components.power import Fuse
@@ -303,6 +304,8 @@ def format_component_canvas_text(comp: Component) -> str:
         return "H" if comp.output_level else "L"
     if isinstance(comp, LogicProbe):
         return comp.display_value
+    if isinstance(comp, NetLabel):
+        return comp.net_name
     if isinstance(comp, (Voltmeter, Ammeter)):
         return comp.format_reading()
     # Capacitor / Inductor fallback via attribute check to avoid circular import

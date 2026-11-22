@@ -20,6 +20,7 @@ from circuitsim.components.mcu import MCUBlock
 from circuitsim.components.meters import Ammeter, Voltmeter
 from circuitsim.components.mosfet import MOSFETBase
 from circuitsim.components.ne555 import NE555
+from circuitsim.components.net_label import NetLabel
 from circuitsim.components.opamp import OpAmp
 from circuitsim.components.oscilloscope import Oscilloscope
 from circuitsim.components.potentiometer import Potentiometer
@@ -263,7 +264,7 @@ def run_ac_sweep(
             mat_y[idx, idx] += eff_gmin
 
         for comp in circuit.flat_components():
-            if isinstance(comp, Ground) or isinstance(comp, DCCurrentSource):
+            if isinstance(comp, (Ground, NetLabel)) or isinstance(comp, DCCurrentSource):
                 continue
             if isinstance(comp, (Resistor, Fuse, Lightbulb, Voltmeter, Ammeter)):
                 if isinstance(comp, (Voltmeter, Ammeter)) and comp.is_ideal:

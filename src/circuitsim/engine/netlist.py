@@ -19,6 +19,7 @@ from circuitsim.components.mcu import MCUBlock
 from circuitsim.components.meters import Ammeter, Voltmeter
 from circuitsim.components.mosfet import MOSFETBase
 from circuitsim.components.ne555 import NE555
+from circuitsim.components.net_label import NetLabel
 from circuitsim.components.opamp import OpAmp
 from circuitsim.components.oscilloscope import Oscilloscope
 from circuitsim.components.potentiometer import Potentiometer
@@ -91,18 +92,83 @@ class Circuit:
             return self._flat_cache
         raw = list(self._components.values())
         if not any(isinstance(c, CustomMacroBlock) for c in raw):
-            self._flat_cache = raw
-            self._flat_cache_ver = self.version
-            return raw
-        flat: list[Component] = []
-        for comp in raw:
-            if isinstance(comp, CustomMacroBlock):
-                flat.extend(comp.expand_internal_components())
-            else:
-                flat.append(comp)
+            flat = raw
+        else:
+            flat = []
+            for comp in raw:
+                if isinstance(comp, CustomMacroBlock):
+                    flat.extend(comp.expand_internal_components())
+                else:
+                    flat.append(comp)
+        if any(isinstance(c, NetLabel) for c in flat):
+            self._merge_virtual_net_labels(flat)
         self._flat_cache = flat
         self._flat_cache_ver = self.version
         return flat
+
+    @staticmethod
+    def _merge_virtual_net_labels(flat: list[Component]) -> None:
+        """Merge nodes connected via `NetLabel` instances sharing `normalized_net_name`."""
+        uf = _DisjointSet()
+        gnd_nodes: set[str] = {c.node for c in flat if isinstance(c, Ground)}
+        by_label: dict[str, list[NetLabel]] = defaultdict(list)
+        all_nodes: set[str] = set()
+        for c in flat:
+            for n in c.nodes:
+                all_nodes.add(n)
+                uf.find(n)
+            if isinstance(c, NetLabel) and c.normalized_net_name:
+                by_label[c.normalized_net_name].append(c)
+
+        for lbl, nls in by_label.items():
+            anchor = nls[0].node
+            for nl in nls[1:]:
+                uf.union(anchor, nl.node)
+            if nls[0].is_ground_label:
+                gnd_target = "0" if "0" in gnd_nodes or not gnd_nodes else sorted(gnd_nodes)[0]
+                uf.find(gnd_target)
+                uf.union(gnd_target, anchor)
+                gnd_nodes.add(gnd_target)
+
+        root_members: dict[str, list[str]] = defaultdict(list)
+        for n in sorted(all_nodes):
+            root_members[uf.find(n)].append(n)
+
+        gnd_roots = {uf.find(g) for g in gnd_nodes}
+        root_to_canon: dict[str, str] = {}
+        used_names: set[str] = set()
+        for root in sorted(root_members):
+            if root in gnd_roots:
+                canon = "0" if "0" in root_members[root] else root_members[root][0]
+                root_to_canon[root] = canon
+                used_names.add(canon)
+
+        # Assign label-named canonical nodes for non-ground labeled groups
+        label_by_root: dict[str, str] = {}
+        for lbl, nls in sorted(by_label.items()):
+            r = uf.find(nls[0].node)
+            if r not in gnd_roots:
+                label_by_root.setdefault(r, lbl)
+
+        for root, members in sorted(root_members.items()):
+            if root in root_to_canon:
+                continue
+            preferred = label_by_root.get(root)
+            if preferred and preferred not in used_names and (
+                preferred not in all_nodes or uf.find(preferred) == root
+            ):
+                canon = preferred
+            else:
+                canon = next((m for m in members if m not in used_names), members[0])
+            root_to_canon[root] = canon
+            used_names.add(canon)
+
+        alias = {n: root_to_canon[uf.find(n)] for n in all_nodes}
+        if any(alias[n] != n for n in alias):
+            for c in flat:
+                new_nodes = tuple(alias.get(n, n) for n in c.nodes)
+                if new_nodes != tuple(c.nodes):
+                    c.nodes = new_nodes
 
     def add(self, component: Component) -> Component:
         """Add a component to the circuit and increment the topology version."""
@@ -146,7 +212,7 @@ class Circuit:
         return {
             comp.node
             for comp in self.flat_components()
-            if isinstance(comp, Ground)
+            if isinstance(comp, Ground) or (isinstance(comp, NetLabel) and comp.is_ground_label)
         }
 
     def all_nodes(self) -> set[str]:
@@ -191,7 +257,7 @@ class Circuit:
         # Any other inductor with dcr == 0 also acts as a 0 V DC short branch.
         zeroed_vs_branches: list[tuple[str, str, float]] = []
         for comp in self.flat_components():
-            if comp.name == exclude_component or isinstance(comp, (Ground, Capacitor)):
+            if comp.name == exclude_component or isinstance(comp, (Ground, Capacitor, NetLabel)):
                 continue
             if isinstance(comp, (DCVoltageSource, ACVoltageSource)):
                 zeroed_vs_branches.append((comp.nodes[0], comp.nodes[1], comp.r_internal))
@@ -213,7 +279,7 @@ class Circuit:
 
             for comp in self.flat_components():
                 if comp.name == exclude_component or isinstance(
-                    comp, (Ground, Capacitor, DCVoltageSource, ACVoltageSource)
+                    comp, (Ground, Capacitor, DCVoltageSource, ACVoltageSource, NetLabel)
                 ):
                     continue
                 if isinstance(comp, Ammeter) and getattr(comp, "is_ideal", False):
@@ -434,6 +500,8 @@ class Circuit:
                 adjacency[c_pin].add(CANONICAL_GND)
                 adjacency[CANONICAL_GND].add(c_pin)
                 continue
+            if isinstance(comp, NetLabel):
+                continue
             if isinstance(comp, NE555):
                 cgnd = canonical(comp.node_gnd)
                 cvcc = canonical(comp.node_vcc)
@@ -633,7 +701,7 @@ class Circuit:
                     if comp.is_output_pin(pin):
                         driven_seeds.add(canonical(p_node))
                 continue
-            if isinstance(comp, (Oscilloscope, LogicProbe)):
+            if isinstance(comp, (Oscilloscope, LogicProbe, NetLabel)):
                 continue
             if isinstance(comp, NE555):
                 cgnd = canonical(comp.node_gnd)

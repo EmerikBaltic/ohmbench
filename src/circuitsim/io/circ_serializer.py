@@ -153,6 +153,7 @@ _EXTRA_SETTINGS: dict[str, dict[str, str]] = {
     "seven_seg_display": {"v_high": "float", "v_low": "float"},
     "oscilloscope": {"dso_state_json": "str"},
     "logic_probe": {"family": "str"},
+    "net_label": {"net_name": "str"},
 }
 
 # Editable parameters that may legitimately be "none" (feature switched off).
@@ -174,6 +175,16 @@ class ViewState:
 
 
 @dataclass
+class NoteSpec:
+    """Sticky annotation note attached to a schematic document."""
+
+    text: str = "Note"
+    pos_px: tuple[float, float] = (0.0, 0.0)
+    color: str = "amber"
+    font_size: int = 11
+
+
+@dataclass
 class CircuitDocument:
     """Everything stored in a `.circ` file, as plain Python objects."""
 
@@ -181,6 +192,7 @@ class CircuitDocument:
     wires: list[WireSpec] = field(default_factory=list)
     junctions: list[PointPx] = field(default_factory=list)
     view: ViewState = field(default_factory=ViewState)
+    notes: list[NoteSpec] = field(default_factory=list)
 
 
 # ----------------------------------------------------------------------
@@ -261,9 +273,33 @@ def _component_to_dict(spec: PlacedComponentSpec) -> dict[str, Any]:
     }
 
 
+def _note_to_dict(note: NoteSpec) -> dict[str, Any]:
+    return {
+        "text": str(note.text),
+        "pos_px": [float(note.pos_px[0]), float(note.pos_px[1])],
+        "color": str(note.color or "amber").lower(),
+        "font_size": int(max(8, min(32, int(note.font_size)))),
+    }
+
+
+def _note_from_dict(entry: object, index: int) -> NoteSpec:
+    d = _require_dict(entry, f"Note #{index + 1}")
+    text = d.get("text", "")
+    if not isinstance(text, str):
+        raise CircuitFileError(f"Note #{index + 1} text must be a string.")
+    pos = _require_point(d.get("pos_px", [0.0, 0.0]), f"Note #{index + 1} position")
+    color = str(d.get("color", "amber") or "amber").strip().lower()
+    if color not in ("amber", "blue", "green", "slate"):
+        color = "amber"
+    raw_fs = d.get("font_size", 11)
+    if isinstance(raw_fs, bool) or not _is_number(raw_fs):
+        raise CircuitFileError(f"Note #{index + 1} 'font_size' must be a number.")
+    return NoteSpec(text=text, pos_px=pos, color=color, font_size=int(max(8, min(32, int(raw_fs)))))
+
+
 def document_to_dict(doc: CircuitDocument) -> dict[str, Any]:
     """Convert a `CircuitDocument` into a JSON-ready dictionary."""
-    return {
+    out: dict[str, Any] = {
         "format": FORMAT_NAME,
         "schema_version": SCHEMA_VERSION,
         "components": [_component_to_dict(s) for s in doc.placed],
@@ -279,6 +315,9 @@ def document_to_dict(doc: CircuitDocument) -> dict[str, Any]:
             "simulation_speed": doc.view.simulation_speed,
         },
     }
+    if doc.notes:
+        out["notes"] = [_note_to_dict(n) for n in doc.notes]
+    return out
 
 
 def dumps_document(doc: CircuitDocument) -> str:
@@ -497,11 +536,15 @@ def dict_to_document(data: object) -> CircuitDocument:
         x, y = _require_point(j, "A junction")
         junctions.append((int(round(x)), int(round(y))))
 
+    notes_raw = _require_list(d.get("notes", []), "The notes list")
+    notes = [_note_from_dict(e, i) for i, e in enumerate(notes_raw)]
+
     return CircuitDocument(
         placed=placed,
         wires=wires,
         junctions=junctions,
         view=_view_from_dict(d.get("view")),
+        notes=notes,
     )
 
 

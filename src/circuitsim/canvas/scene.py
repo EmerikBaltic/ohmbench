@@ -19,6 +19,7 @@ from circuitsim.components.logic_gate import LogicGate
 from circuitsim.components.power import Fuse
 from circuitsim.canvas.commands import (
     AddComponentCommand,
+    AddNoteCommand,
     AddWireCommand,
     DeleteItemsCommand,
     EditComponentParametersCommand,
@@ -36,6 +37,8 @@ from circuitsim.canvas.component_item import (
     create_default_component_model,
     rect_intersects_segment,
 )
+from circuitsim.canvas.note_item import SchematicNoteItem
+from circuitsim.io.circ_serializer import NoteSpec
 from circuitsim.canvas.connectivity import (
     ConnectivityResult,
     PlacedComponentSpec,
@@ -149,6 +152,7 @@ class CircuitScene(QGraphicsScene):
         self._counters: dict[str, int] = {}
         self._wire_counter: int = 0
         self._placed_items: list[ComponentItem] = []
+        self._note_items: list[SchematicNoteItem] = []
         self._wire_items: list[WireItem] = []
         self._wire_graph: WireGraph = WireGraph()
         self._wire_items_by_id: dict[str, WireItem] = {}
@@ -3183,7 +3187,10 @@ class CircuitScene(QGraphicsScene):
         selected_junctions = [
             it for it in self.selectedItems() if isinstance(it, JunctionItem)
         ]
-        if not selected_comps and not selected_wires and not selected_junctions:
+        selected_notes = [
+            it for it in self.selectedItems() if isinstance(it, SchematicNoteItem)
+        ]
+        if not selected_comps and not selected_wires and not selected_junctions and not selected_notes:
             return False
 
         old_graph = self._wire_graph
@@ -3230,10 +3237,58 @@ class CircuitScene(QGraphicsScene):
                 deleted_explicit_junctions,
                 old_graph=old_graph,
                 new_graph=new_graph,
+                notes=selected_notes,
                 description=description,
             )
         )
         return True
+
+    @property
+    def note_items(self) -> list[SchematicNoteItem]:
+        """Return all placed schematic sticky notes."""
+        return list(self._note_items)
+
+    def _insert_note_item(self, note: SchematicNoteItem, *, select: bool = False) -> None:
+        if note not in self._note_items:
+            self._note_items.append(note)
+        if note.scene() is not self:
+            self.addItem(note)
+        if select:
+            self.clearSelection()
+            note.setSelected(True)
+        self.circuit_modified.emit()
+        self.update()
+
+    def _remove_note_item(self, note: SchematicNoteItem) -> None:
+        if note in self._note_items:
+            self._note_items.remove(note)
+        if note.scene() is self:
+            self.removeItem(note)
+        self.circuit_modified.emit()
+        self.update()
+
+    def add_note(
+        self,
+        text: str = "Double-click to edit note",
+        *,
+        pos_px: tuple[float, float] = (0.0, 0.0),
+        color: str = "amber",
+        font_size: int = 11,
+        undoable: bool = True,
+    ) -> SchematicNoteItem:
+        """Create and insert a draggable schematic sticky note onto the canvas."""
+        note = SchematicNoteItem(
+            text,
+            color_key=color,
+            font_size=font_size,
+            pos_px=pos_px,
+        )
+        note.note_changed.connect(self.circuit_modified.emit)
+        if undoable:
+            self.undo_stack.push(AddNoteCommand(self, note))
+        else:
+            self._insert_note_item(note, select=False)
+        return note
 
     def copy_selected(self) -> bool:
         """Copy selected components, wires, and junctions to the internal clipboard."""
@@ -4079,6 +4134,7 @@ class CircuitScene(QGraphicsScene):
             placed=[item.to_placed_spec() for item in self._placed_items],
             graph=export_graph,
             view=view if view is not None else ViewState(theme=self.theme.value),
+            notes=[n.to_note_spec() for n in self._note_items],
         )
 
     def to_document(self, view: ViewState | None = None) -> CircuitDocument:
@@ -4088,6 +4144,7 @@ class CircuitScene(QGraphicsScene):
             wires=[wire.to_wire_spec() for wire in self._wire_items],
             junctions=sorted(self._explicit_junctions),
             view=view if view is not None else ViewState(theme=self.theme.value),
+            notes=[n.to_note_spec() for n in self._note_items],
         )
 
     def load_document(self, doc: CircuitDocument | CircuitDocumentV2) -> None:
@@ -4138,6 +4195,10 @@ class CircuitScene(QGraphicsScene):
             self.removeItem(wire)
         for item in list(self._placed_items):
             self.removeItem(item)
+        for note in list(self._note_items):
+            if note.scene() is self:
+                self.removeItem(note)
+        self._note_items = []
         self._wire_items = []
         self._wire_items_by_id = {}
         self._placed_items = []
@@ -4149,6 +4210,17 @@ class CircuitScene(QGraphicsScene):
             self.addItem(item)
             if is_v1:
                 self._record_pin_to_pin_bonds_for(item, new_items[:idx])
+
+        for nspec in getattr(doc_v2, "notes", ()):
+            note_item = SchematicNoteItem(
+                nspec.text,
+                color_key=nspec.color,
+                font_size=nspec.font_size,
+                pos_px=nspec.pos_px,
+            )
+            note_item.note_changed.connect(self.circuit_modified.emit)
+            self._note_items.append(note_item)
+            self.addItem(note_item)
 
         self._wire_counter = 0
         self._wire_graph = doc_v2.graph
@@ -4171,6 +4243,10 @@ class CircuitScene(QGraphicsScene):
             self.removeItem(wire)
         for item in list(self._placed_items):
             self.removeItem(item)
+        for note in list(self._note_items):
+            if note.scene() is self:
+                self.removeItem(note)
+        self._note_items.clear()
         self._wire_items.clear()
         self._wire_items_by_id.clear()
         self._wire_graph = WireGraph()

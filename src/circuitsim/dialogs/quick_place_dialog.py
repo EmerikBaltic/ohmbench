@@ -33,6 +33,7 @@ _SEARCH_ALIASES: dict[str, str] = {
     "gate_xnor": "xnor logic gate",
     "dc_voltage": "battery vdc supply source",
     "ac_voltage": "vac sine source",
+    "net_label": "net label port vcc vdd vout vin clk data flag tag",
     "spdt_relay": "relay coil switch",
 }
 

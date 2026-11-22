@@ -40,11 +40,14 @@ from circuitsim.io.circ_serializer import (
     ACCEPTED_FORMAT_NAMES,
     CircuitDocument,
     CircuitFileError,
+    NoteSpec,
     PlacedComponentSpec,
     ViewState,
     _check_header,
     _component_from_dict,
     _component_to_dict,
+    _note_from_dict,
+    _note_to_dict,
     _require_dict,
     _require_list,
     _require_point,
@@ -77,6 +80,7 @@ class CircuitDocumentV2:
     placed: list[PlacedComponentSpec] = field(default_factory=list)
     graph: WireGraph = field(default_factory=WireGraph)
     view: ViewState = field(default_factory=ViewState)
+    notes: list[NoteSpec] = field(default_factory=list)
 
     def build_circuit(
         self, symbol_catalog: Mapping[str, SymbolMetadata] | None = None
@@ -136,7 +140,7 @@ def attachment_from_dict(d: object, who: str) -> Attachment:
 
 def document_to_dict_v2(doc: CircuitDocumentV2) -> dict[str, Any]:
     """Convert CircuitDocumentV2 to JSON-compatible dictionary."""
-    return {
+    out: dict[str, Any] = {
         "format": FORMAT_NAME,
         "schema_version": SCHEMA_VERSION_V2,
         "components": [_component_to_dict(s) for s in doc.placed],
@@ -174,6 +178,9 @@ def document_to_dict_v2(doc: CircuitDocumentV2) -> dict[str, Any]:
             "simulation_speed": doc.view.simulation_speed,
         },
     }
+    if doc.notes:
+        out["notes"] = [_note_to_dict(n) for n in doc.notes]
+    return out
 
 
 def dumps_document_v2(doc: CircuitDocumentV2) -> str:
@@ -276,7 +283,9 @@ def dict_to_document_v2(data: object) -> CircuitDocumentV2:
         raise CircuitFileError(str(exc)) from exc
 
     view = _view_from_dict(data.get("view"))
-    return CircuitDocumentV2(placed=placed, graph=graph, view=view)
+    notes_raw = _require_list(data.get("notes", []), "The notes list")
+    notes = [_note_from_dict(e, i) for i, e in enumerate(notes_raw)]
+    return CircuitDocumentV2(placed=placed, graph=graph, view=view, notes=notes)
 
 
 def loads_document_v2(text: str) -> CircuitDocumentV2:
@@ -526,7 +535,7 @@ def migrate_v1_to_v2(v1_input: CircuitDocument | dict[str, Any] | str | Path) ->
         _normalize(wires_list, junctions_list, affected)
         graph = WireGraph(tuple(wires_list), tuple(junctions_list))
 
-    return CircuitDocumentV2(placed=doc.placed, graph=graph, view=doc.view)
+    return CircuitDocumentV2(placed=doc.placed, graph=graph, view=doc.view, notes=list(doc.notes))
 
 
 # ---------------------------------------------------------------------------
