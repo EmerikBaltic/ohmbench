@@ -544,10 +544,14 @@ class _DSOScreenWidget(QWidget):
                 if self.state.math.operation.upper() == "FFT":
                     freqs = frame.fft_freqs_hz
                     db = frame.fft_mag_db
+                    fft_obj = frame.fft
                     if len(freqs) >= 2:
                         f_max = max(float(freqs[-1]), 1.0)
-                        if frame.fft_peak_hz is not None and frame.fft_peak_hz > 0.0:
-                            f_max = min(f_max, max(frame.fft_peak_hz * 5.0, 5000.0))
+                        f0_hz = fft_obj.fundamental_hz if fft_obj is not None else (frame.fft_peak_hz or 0.0)
+                        if f0_hz > 0.0:
+                            f_max = min(f_max, max(f0_hz * 6.0, 5000.0))
+                        db_min, db_max = -100.0, 20.0
+                        db_span = db_max - db_min
                         pts_fft: list[QPointF] = []
                         for f_val, db_val in zip(freqs, db):
                             if f_val > f_max:
@@ -555,18 +559,66 @@ class _DSOScreenWidget(QWidget):
                             if not (math.isfinite(float(f_val)) and math.isfinite(float(db_val))):
                                 continue
                             px = plot.left() + (float(f_val) / f_max) * plot.width()
-                            norm_y = (float(db_val) - (-80.0)) / 100.0
+                            norm_y = (float(db_val) - db_min) / db_span
                             py = plot.bottom() - max(0.0, min(1.0, norm_y)) * plot.height()
                             pts_fft.append(QPointF(px, py))
                         math_cnt = len(pts_fft)
-                        self._draw_trace(painter, pts_fft, QColor("#E879F9"), 1.6)
-                        if frame.fft_peak_hz is not None:
-                            painter.setPen(QColor("#F0ABFC"))
-                            painter.setFont(QFont("Segoe UI", 8))
+
+                        # Frequency / dBV axis grid tags & fundamental marker
+                        painter.setPen(QColor("#94A3B8"))
+                        painter.setFont(QFont("Consolas", 7))
+                        for db_tick in (0.0, -40.0, -80.0):
+                            ty = plot.bottom() - ((db_tick - db_min) / db_span) * plot.height()
                             painter.drawText(
-                                QRectF(plot.left() + 8.0, plot.top() + 6.0, 220.0, 18.0),
+                                QRectF(plot.left() + 4.0, ty - 7.0, 48.0, 14.0),
+                                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                                f"{db_tick:+.0f}dBV",
+                            )
+                        painter.drawText(
+                            QRectF(plot.left() + 4.0, plot.bottom() - 16.0, 80.0, 14.0),
+                            Qt.AlignmentFlag.AlignLeft,
+                            "0 Hz",
+                        )
+                        painter.drawText(
+                            QRectF(plot.center().x() - 40.0, plot.bottom() - 16.0, 80.0, 14.0),
+                            Qt.AlignmentFlag.AlignCenter,
+                            format_engineering_value(0.5 * f_max, "Hz", sig_figs=3),
+                        )
+                        painter.drawText(
+                            QRectF(plot.right() - 84.0, plot.bottom() - 16.0, 80.0, 14.0),
+                            Qt.AlignmentFlag.AlignRight,
+                            format_engineering_value(f_max, "Hz", sig_figs=3),
+                        )
+
+                        self._draw_trace(painter, pts_fft, QColor("#E879F9"), 1.7)
+
+                        if f0_hz > 0.0:
+                            f0_dbv = fft_obj.fundamental_dbv if fft_obj is not None else 0.0
+                            thd_pct = fft_obj.thd_percent if fft_obj is not None else 0.0
+                            mx = plot.left() + min(1.0, max(0.0, f0_hz / f_max)) * plot.width()
+                            my = plot.bottom() - max(0.0, min(1.0, (f0_dbv - db_min) / db_span)) * plot.height()
+                            diamond = QPolygonF(
+                                [
+                                    QPointF(mx, my - 5.0),
+                                    QPointF(mx + 5.0, my),
+                                    QPointF(mx, my + 5.0),
+                                    QPointF(mx - 5.0, my),
+                                ]
+                            )
+                            painter.setPen(QPen(QColor("#FDE047"), 1.3))
+                            painter.setBrush(QColor("#E879F9"))
+                            painter.drawPolygon(diamond)
+
+                            painter.setPen(QColor("#F0ABFC"))
+                            painter.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
+                            banner_txt = (
+                                f"FFT  f0: {format_engineering_value(f0_hz, 'Hz', sig_figs=4)}"
+                                f" | {f0_dbv:+.1f} dBV | THD: {thd_pct:.2f}%"
+                            )
+                            painter.drawText(
+                                QRectF(plot.left() + 8.0, plot.top() + 6.0, plot.width() - 16.0, 18.0),
                                 Qt.AlignmentFlag.AlignLeft,
-                                f"FFT Peak: {format_engineering_value(frame.fft_peak_hz, 'Hz')}",
+                                banner_txt,
                             )
                 else:
                     segs_m = self._map_yt_segments(frame.times_rel_s, frame.math_v, self.state.math.scale, self.state.math.position_div, plot)
@@ -1272,7 +1324,7 @@ class DSOOscilloscopeDialog(QDialog):
             elif index == 2:
                 s.math.fft_source = "CH2" if s.math.fft_source == "CH1" else "CH1"
             elif index == 3:
-                s.math.fft_window = str(_cycle_choice(s.math.fft_window, ("HANNING", "HAMMING", "BLACKMAN", "RECTANGLE")))
+                s.math.fft_window = str(_cycle_choice(s.math.fft_window, ("HANN", "HAMMING", "BLACKMAN", "RECT")))
             elif index == 4:
                 s.math.scale = _step_table(s.math.scale, DSO_VOLTS_PER_DIV, 1)
             elif index == 5:

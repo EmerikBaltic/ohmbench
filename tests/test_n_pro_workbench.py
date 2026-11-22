@@ -329,4 +329,57 @@ def test_n3_net_labels_connect_distant_nodes_and_roundtrip(
     assert isinstance(n1, SchematicNoteItem)
 
 
+def test_n4_dso_fft_sine_vs_square_thd_and_render(qapp: QApplication) -> None:
+    import math
+
+    import numpy as np
+    from PySide6.QtGui import QImage
+
+    from circuitsim.app.dso_panel import DSOOscilloscopeDialog
+    from circuitsim.components.oscilloscope import Oscilloscope
+    from circuitsim.scope.dso_engine import DSOFFTResult, compute_dso_fft
+
+    # 1. Pure 1 kHz, 1.0 Vrms (sqrt(2) Vpk) sine wave -> f0=1 kHz, 0.0 dBV, THD < 0.5%
+    dt = 1.0 / 50_000.0
+    t = np.arange(0, 4096) * dt
+    sine = math.sqrt(2.0) * np.sin(2.0 * math.pi * 1000.0 * t)
+    res_sine = compute_dso_fft(t, sine, window="HANN")
+    assert isinstance(res_sine, DSOFFTResult)
+    assert res_sine.fundamental_hz == pytest.approx(1000.0, abs=5.0)
+    assert res_sine.fundamental_dbv == pytest.approx(0.0, abs=0.5)
+    assert res_sine.thd_percent < 0.5
+
+    # 2. Pure 1 kHz square wave -> strong odd harmonics (3rd/5th), THD > 35%
+    square = np.where(np.sin(2.0 * math.pi * 1000.0 * t) >= 0.0, 1.0, -1.0)
+    res_sq = compute_dso_fft(t, square, window="HANN")
+    assert res_sq.fundamental_hz == pytest.approx(1000.0, abs=5.0)
+    assert 3 in res_sq.harmonics_dbv and 5 in res_sq.harmonics_dbv
+    assert res_sq.thd_percent > 35.0
+
+    # 3. DSO-1062D MATH MENU FFT mode + live rendering
+    osc = Oscilloscope("OSC1")
+    dlg = DSOOscilloscopeDialog(osc)
+    try:
+        dlg.load_ring_buffer(t, square, np.zeros_like(t))
+        dlg.btn_math_menu.click()
+        dlg.state.math.enabled = True
+        dlg.state.math.operation = "FFT"
+        dlg.state.math.fft_source = "CH1"
+        dlg.state.horizontal.sec_per_div = 2e-3
+        dlg._flush_dirty_frame()
+        frame = dlg.latest_frame
+        assert frame is not None and frame.fft is not None
+        assert frame.fft.fundamental_hz == pytest.approx(1000.0, abs=25.0)
+        assert frame.fft.thd_percent > 35.0
+
+        # Render LCD screen to offscreen image to ensure FFT draw path & axis labels execute cleanly
+        dlg.screen_widget.resize(640, 400)
+        img = QImage(640, 400, QImage.Format.Format_ARGB32)
+        dlg.screen_widget.render(img)
+        assert dlg.screen_widget.last_rendered_point_counts["MATH"] >= 10
+    finally:
+        dlg.close()
+
+
+
 

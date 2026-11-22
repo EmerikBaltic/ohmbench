@@ -207,6 +207,20 @@ class DSOChannelMeasurements:
 
 
 @dataclass(frozen=True)
+class DSOFFTResult:
+    """Real-time DSO FFT spectrum and Total Harmonic Distortion (THD) metrics."""
+
+    freqs_hz: np.ndarray
+    mag_dbv: np.ndarray
+    fundamental_hz: float
+    fundamental_dbv: float
+    thd_percent: float
+    harmonics_dbv: dict[int, float]
+    rbw_hz: float
+    nyquist_hz: float
+
+
+@dataclass(frozen=True)
 class DSOFrame:
     """Processed DSO-1062D frame ready for screen rendering & CSV export."""
 
@@ -231,6 +245,7 @@ class DSOFrame:
     span_s: float = 0.06
     x_norm: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.float64))
     roll_mode: bool = False
+    fft: DSOFFTResult | None = None
 
     @property
     def ch1_measurements(self) -> DSOChannelMeasurements:
@@ -603,56 +618,166 @@ def _measure_dso_channel(times: np.ndarray, sig: np.ndarray) -> DSOChannelMeasur
     )
 
 
+def compute_dso_fft(
+    times: np.ndarray,
+    values: np.ndarray,
+    window: str = "HANN",
+) -> DSOFFTResult:
+    """Compute AC-coupled windowed RMS spectrum (dBV), fundamental f0, harmonics (2..5), and THD %."""
+    t_arr = np.asarray(times, dtype=np.float64)
+    v_arr = np.asarray(values, dtype=np.float64)
+    n = len(v_arr)
+    if n < 8 or len(t_arr) != n:
+        empty = np.empty(0, dtype=np.float64)
+        return DSOFFTResult(
+            freqs_hz=empty,
+            mag_dbv=empty,
+            fundamental_hz=0.0,
+            fundamental_dbv=-120.0,
+            thd_percent=0.0,
+            harmonics_dbv={},
+            rbw_hz=0.0,
+            nyquist_hz=0.0,
+        )
+
+    span = float(t_arr[-1] - t_arr[0])
+    dt = span / max(1, n - 1)
+    if dt <= 0.0:
+        empty = np.empty(0, dtype=np.float64)
+        return DSOFFTResult(
+            freqs_hz=empty,
+            mag_dbv=empty,
+            fundamental_hz=0.0,
+            fundamental_dbv=-120.0,
+            thd_percent=0.0,
+            harmonics_dbv={},
+            rbw_hz=0.0,
+            nyquist_hz=0.0,
+        )
+
+    # Resample onto an exact uniform grid if input times come from variable-step integration
+    diffs = np.diff(t_arr)
+    if np.any(diffs <= 0.0) or float(np.max(np.abs(diffs - dt))) > 1e-3 * dt:
+        t_uni = np.linspace(float(t_arr[0]), float(t_arr[-1]), n, dtype=np.float64)
+        v_uni = np.interp(t_uni, t_arr, v_arr)
+    else:
+        v_uni = v_arr
+
+    ac = v_uni - float(np.mean(v_uni))
+    w_u = str(window or "HANN").strip().upper()
+    if w_u == "HAMMING":
+        win = np.hamming(n)
+        lobe_r = 2
+    elif w_u == "BLACKMAN":
+        win = np.blackman(n)
+        lobe_r = 3
+    elif w_u in ("RECT", "RECTANGLE"):
+        win = np.ones(n, dtype=np.float64)
+        lobe_r = 1
+    else:
+        win = np.hanning(n)
+        lobe_r = 2
+
+    w_sum = max(float(np.sum(win)), 1e-12)
+    w_sq_sum = max(float(np.sum(win * win)), 1e-12)
+    spec = np.fft.rfft(ac * win)
+    mag_vrms = np.abs(spec) * (math.sqrt(2.0) / w_sum)
+    if len(mag_vrms) > 0:
+        mag_vrms[0] *= 0.5
+    mag_dbv = 20.0 * np.log10(np.maximum(mag_vrms, 1e-6))
+    freqs = np.fft.rfftfreq(n, d=dt)
+    nyquist_hz = 0.5 / dt
+    df = float(freqs[1] - freqs[0]) if len(freqs) > 1 else 0.0
+    enbw_bins = (float(n) * w_sq_sum) / (w_sum * w_sum)
+    rbw_hz = enbw_bins * df
+
+    if len(mag_vrms) <= 2:
+        return DSOFFTResult(
+            freqs_hz=freqs,
+            mag_dbv=mag_dbv,
+            fundamental_hz=0.0,
+            fundamental_dbv=-120.0,
+            thd_percent=0.0,
+            harmonics_dbv={},
+            rbw_hz=rbw_hz,
+            nyquist_hz=nyquist_hz,
+        )
+
+    peak_idx = int(np.argmax(mag_vrms[1:]) + 1)
+    if mag_vrms[peak_idx] <= 1e-8:
+        return DSOFFTResult(
+            freqs_hz=freqs,
+            mag_dbv=mag_dbv,
+            fundamental_hz=0.0,
+            fundamental_dbv=-120.0,
+            thd_percent=0.0,
+            harmonics_dbv={},
+            rbw_hz=rbw_hz,
+            nyquist_hz=nyquist_hz,
+        )
+
+    delta = 0.0
+    if 1 <= peak_idx < len(mag_vrms) - 1:
+        y0 = float(mag_vrms[peak_idx - 1])
+        y1 = float(mag_vrms[peak_idx])
+        y2 = float(mag_vrms[peak_idx + 1])
+        denom = y0 - 2.0 * y1 + y2
+        if abs(denom) > 1e-18:
+            delta = max(-0.5, min(0.5, 0.5 * (y0 - y2) / denom))
+    fundamental_hz = max(0.0, float(freqs[peak_idx]) + delta * df)
+
+    def _band_vrms(center_idx: int, min_bin: int = 1) -> float:
+        lo = max(min_bin, center_idx - lobe_r)
+        hi = min(len(spec) - 1, center_idx + lobe_r)
+        if lo > hi:
+            return 0.0
+        p_sum = 0.0
+        for b in range(lo, hi + 1):
+            weight = 1.0 if (b == len(spec) - 1 and (n % 2 == 0)) else 2.0
+            p_sum += weight * float(abs(spec[b]) ** 2)
+        return math.sqrt(max(p_sum / (float(n) * w_sq_sum), 0.0))
+
+    v1_rms = _band_vrms(peak_idx, min_bin=1)
+    fundamental_dbv = 20.0 * math.log10(max(v1_rms, 1e-6))
+
+    harmonics_dbv: dict[int, float] = {}
+    harm_sq_sum = 0.0
+    fund_hi = peak_idx + lobe_r
+    for h in (2, 3, 4, 5):
+        f_h = h * fundamental_hz
+        if f_h <= 0.0 or f_h >= nyquist_hz or df <= 0.0:
+            continue
+        k_guess = int(round(f_h / df))
+        lo_s = max(fund_hi + 1, k_guess - 2)
+        hi_s = min(len(mag_vrms) - 1, k_guess + 2)
+        if lo_s > hi_s:
+            continue
+        rel = int(np.argmax(mag_vrms[lo_s : hi_s + 1]))
+        kh = lo_s + rel
+        vh_rms = _band_vrms(kh, min_bin=fund_hi + 1)
+        harmonics_dbv[h] = 20.0 * math.log10(max(vh_rms, 1e-6))
+        harm_sq_sum += vh_rms * vh_rms
+
+    thd_percent = (100.0 * math.sqrt(harm_sq_sum) / max(v1_rms, 1e-12)) if v1_rms > 1e-8 else 0.0
+    return DSOFFTResult(
+        freqs_hz=freqs,
+        mag_dbv=mag_dbv,
+        fundamental_hz=fundamental_hz,
+        fundamental_dbv=fundamental_dbv,
+        thd_percent=thd_percent,
+        harmonics_dbv=harmonics_dbv,
+        rbw_hz=rbw_hz,
+        nyquist_hz=nyquist_hz,
+    )
+
+
 def _compute_fft_trace(
     times: np.ndarray, sig: np.ndarray, window_name: str = "HANNING"
 ) -> tuple[np.ndarray, np.ndarray, float | None]:
     """Compute AC-coupled windowed magnitude spectrum in dBV and parabolic peak frequency."""
-    n = len(sig)
-    if n < 8 or len(times) != n:
-        empty = np.empty(0, dtype=np.float64)
-        return empty, empty, None
-    dt = float(times[-1] - times[0]) / max(1, n - 1)
-    if dt <= 0.0:
-        empty = np.empty(0, dtype=np.float64)
-        return empty, empty, None
-
-    ac = sig - float(np.mean(sig))
-    w_u = window_name.upper()
-    if w_u == "HAMMING":
-        win = np.hamming(n)
-    elif w_u == "BLACKMAN":
-        win = np.blackman(n)
-    elif w_u == "RECTANGLE":
-        win = np.ones(n, dtype=np.float64)
-    else:
-        win = np.hanning(n)
-
-    w_sum = max(float(np.sum(win)), 1e-12)
-    spec = np.fft.rfft(ac * win)
-    mag = np.abs(spec) * (2.0 / w_sum)
-    if len(mag) > 0:
-        mag[0] *= 0.5
-    mag_db = 20.0 * np.log10(np.maximum(mag, 1e-9))
-    freqs = np.fft.rfftfreq(n, d=dt)
-
-    if len(mag) <= 2:
-        return freqs, mag_db, None
-    peak_idx = int(np.argmax(mag[1:]) + 1)
-    if mag[peak_idx] <= 1e-9:
-        return freqs, mag_db, None
-
-    # Parabolic peak interpolation around `peak_idx` for sub-bin frequency accuracy
-    df = float(freqs[1] - freqs[0]) if len(freqs) > 1 else 0.0
-    delta = 0.0
-    if 1 <= peak_idx < len(mag) - 1:
-        y0 = float(mag[peak_idx - 1])
-        y1 = float(mag[peak_idx])
-        y2 = float(mag[peak_idx + 1])
-        denom = y0 - 2.0 * y1 + y2
-        if abs(denom) > 1e-18:
-            delta = max(-0.5, min(0.5, 0.5 * (y0 - y2) / denom))
-    peak_hz = max(0.0, float(freqs[peak_idx]) + delta * df)
-    return freqs, mag_db, peak_hz
+    res = compute_dso_fft(times, sig, window=window_name)
+    peak_hz = res.fundamental_hz if res.fundamental_hz > 0.0 else None
+    return res.freqs_hz, res.mag_dbv, peak_hz
 
 
 def _build_cursor_readout(cursors: DSOCursorState) -> DSOCursorReadout:
@@ -879,6 +1004,7 @@ def process_dso_capture(
                 span_s=prev_frame.span_s,
                 x_norm=prev_frame.x_norm,
                 roll_mode=prev_frame.roll_mode,
+                fft=prev_frame.fft,
             )
 
     # Guard against short/empty live buffers overwriting an existing valid waveform during rapid toggles
@@ -905,6 +1031,7 @@ def process_dso_capture(
             span_s=prev_frame.span_s,
             x_norm=prev_frame.x_norm,
             roll_mode=prev_frame.roll_mode,
+            fft=prev_frame.fft,
         )
 
     contig = _latest_contiguous_slice(t_arr)
@@ -993,6 +1120,7 @@ def process_dso_capture(
                     span_s=prev_frame.span_s,
                     x_norm=prev_frame.x_norm,
                     roll_mode=prev_frame.roll_mode,
+                    fft=prev_frame.fft,
                 )
             triggered = False
             trigger_status = "Stop"
@@ -1036,6 +1164,7 @@ def process_dso_capture(
                     span_s=prev_frame.span_s,
                     x_norm=prev_frame.x_norm,
                     roll_mode=prev_frame.roll_mode,
+                    fft=prev_frame.fft,
                 )
             triggered = False
             trigger_status = "Wait"
@@ -1119,6 +1248,7 @@ def process_dso_capture(
                 span_s=prev_frame.span_s,
                 x_norm=prev_frame.x_norm,
                 roll_mode=prev_frame.roll_mode,
+                fft=prev_frame.fft,
             )
 
         if trigger_time_s is not None:
@@ -1183,11 +1313,15 @@ def process_dso_capture(
             fft_sig = fft_sig[-8192:]
         else:
             fft_t = t_arr
-        fft_freqs, fft_db, fft_peak = _compute_fft_trace(
-            fft_t, fft_sig, window_name=state.math.fft_window
+        fft_res: DSOFFTResult | None = compute_dso_fft(
+            fft_t, fft_sig, window=state.math.fft_window
         )
+        fft_freqs = fft_res.freqs_hz
+        fft_db = fft_res.mag_dbv
+        fft_peak = fft_res.fundamental_hz if fft_res.fundamental_hz > 0.0 else None
     else:
         empty_fft = np.empty(0, dtype=np.float64)
+        fft_res = None
         fft_freqs, fft_db, fft_peak = empty_fft, empty_fft, None
 
     ch1_meas = _measure_dso_channel(t_win, ch1_win)
@@ -1255,6 +1389,7 @@ def process_dso_capture(
         fft_freqs_hz=fft_freqs,
         fft_mag_db=fft_db,
         fft_peak_hz=fft_peak,
+        fft=fft_res,
         triggered=triggered,
         trigger_status=trigger_status,
         trigger_time_s=trigger_time_s,
