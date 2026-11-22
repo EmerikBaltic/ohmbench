@@ -742,7 +742,7 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `N4` | DSO-1062D real-time FFT spectrum analyzer + THD % (`MATH MENU`) | `[x]` | Done (`17 passed in 5.54s`) |
 | `N5` | 1-click Monte Carlo tolerance analyzer & E12/E24 standard value snap | `[x]` | Done (`6 passed in 2.38s`) |
 | `N6` | Live hover-probe HUD & smart Circuit Doctor rules | `[x]` | Done (`13 passed in 3.72s`) |
-| `GATE N` | Phase N regression verification & `checkpoint/N-done` tag | `[ ]` | |
+| `GATE N` | Phase N regression verification & `checkpoint/N-done` tag | `[x]` | Done (`20+31+43=94` passed across Phase N/M/J/Logic/G/H/Problems/IO suites; zero Qt imports in Qt-free layers; fixed `Key_T` shortcut precedence over rebound shortcuts) |
 
 
 

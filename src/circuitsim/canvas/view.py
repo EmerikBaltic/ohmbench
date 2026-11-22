@@ -1286,11 +1286,6 @@ class CircuitView(QGraphicsView):
         ):
             event.accept()
             return
-        if event.key() == Qt.Key.Key_T and not event.modifiers():
-            pt = self._last_scene_pos
-            self.circuit_scene.add_note(pos_px=(float(pt.x()), float(pt.y())))
-            event.accept()
-            return
         if self._event_matches_shortcut(event, shortcuts.get("wire_mode", DEFAULT_SHORTCUTS["wire_mode"])):
             self.set_wire_mode(not self._wire_mode_enabled)
             event.accept()
@@ -1309,6 +1304,15 @@ class CircuitView(QGraphicsView):
             and "backspace" not in {v.strip().lower() for v in shortcuts.values()}
         ):
             self.circuit_scene.delete_selected(detach_unselected_wires=True)
+            event.accept()
+            return
+        if (
+            event.key() == Qt.Key.Key_T
+            and not event.modifiers()
+            and "t" not in {v.strip().lower() for v in shortcuts.values()}
+        ):
+            pt = self._last_scene_pos
+            self.circuit_scene.add_note(pos_px=(float(pt.x()), float(pt.y())))
             event.accept()
             return
         super().keyPressEvent(event)
