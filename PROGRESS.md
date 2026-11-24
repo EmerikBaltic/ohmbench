@@ -744,6 +744,20 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `N6` | Live hover-probe HUD & smart Circuit Doctor rules | `[x]` | Done (`13 passed in 3.72s`) |
 | `GATE N` | Phase N regression verification & `checkpoint/N-done` tag | `[x]` | Done (`20+31+43=94` passed across Phase N/M/J/Logic/G/H/Problems/IO suites; zero Qt imports in Qt-free layers; fixed `Key_T` shortcut precedence over rebound shortcuts) |
 
+## PHASE O QUEUE (NET LABEL UX FIX, OHMBENCH APP ICON & HIDPI SHARP PALETTE ICONS, JELLYBEAN PART LIBRARY, PUSH-BUTTON/SPDT/CENTER-TAP XFMR, LAB REPORT EXPORT & BOM, BODE METRICS & EE CALCULATORS)
+
+| Item | Description | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| `O0` | Create `phase-o-community-suite` branch, Phase O queue in `PROGRESS.md` & `tests/test_o_community_suite.py` | `[x]` | Done |
+| `O1` | `NetLabel` double-click properties / renaming, peer match counter & built-in explanation | `[ ]` | |
+| `O2` | Custom Ohmbench app icon (`ohmbench.svg`/`.ico`) & razor-sharp 3× HiDPI palette icons | `[ ]` | |
+| `O3` | Built-in real-world "Jellybean" component preset library (`part_presets.py` & `QuickValueDialog`) | `[ ]` | |
+| `O4` | Momentary Push-Button (`NO`/`NC`), 3-pin SPDT toggle switch & 5-pin center-tap transformer | `[ ]` | |
+| `O5` | 1-click lab report exporter (clean light-paper PNG/SVG/clipboard) & auto BOM | `[ ]` | |
+| `O6` | Bode plot auto-metrics (`−3 dB`, BW, margins) & modeless EE pocket calculators | `[ ]` | |
+| `GATE O` | Phase O regression verification & `checkpoint/O-done` tag | `[ ]` | |
+
+
 
 
 
