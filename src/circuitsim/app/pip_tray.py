@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QBoxLayout,
     QFrame,
@@ -20,10 +20,12 @@ from PySide6.QtWidgets import (
 from circuitsim.components.sources import WaveformType
 from circuitsim.dialogs.value_parser import format_engineering_value
 from circuitsim.scope.dso_engine import (
+    DSO_HORIZONTAL_DIVS,
     DSO_SEC_PER_DIV,
     DSO_VOLTS_PER_DIV,
     DSOFrame,
     DSOState,
+    decimate_xy_minmax,
     format_dso_scale_value,
     snap_dso_step,
 )
@@ -146,38 +148,26 @@ class _MiniWaveformCanvas(QWidget):
         s = self._state
         f = self._frame
         t_arr = np.asarray(f.times_rel_s, dtype=np.float64)
-        span_s = max(10.0 * max(float(s.horizontal.sec_per_div), 1e-12), 1e-12)
-        t_min = -0.5 * span_s
-        x_norm = np.clip((t_arr - t_min) / span_s, 0.0, 1.0)
+        span_s = max(float(DSO_HORIZONTAL_DIVS) * max(float(s.horizontal.sec_per_div), 1e-12), 1e-12)
+        if len(f.x_norm) == len(t_arr):
+            x_norm = np.asarray(f.x_norm, dtype=np.float64)
+        else:
+            x_norm = np.clip((t_arr + 0.5 * span_s) / span_s, 0.0, 1.0)
+        max_bins = max(120, int(round(plot.width())))
 
         def _draw_channel(arr: np.ndarray, enabled: bool, vdiv: float, pos_div: float, color: str) -> None:
             if not enabled or len(arr) != len(x_norm) or len(arr) < 2:
                 return
-            y_divs = (np.asarray(arr, dtype=np.float64) / max(float(vdiv), 1e-12)) + float(pos_div)
-            # 6 total vertical divisions visually centered inside mini canvas
+            x_dec, y_dec = decimate_xy_minmax(x_norm, arr, max_bins=max_bins)
+            if len(x_dec) < 2:
+                return
+            y_divs = (y_dec / max(float(vdiv), 1e-12)) + float(pos_div)
             y_norm = np.clip(0.5 - y_divs / 8.0, 0.02, 0.98)
-            stride = max(1, len(x_norm) // 140)
-            pts = [
-                QPointF(
-                    plot.left() + float(x_norm[k]) * plot.width(),
-                    plot.top() + float(y_norm[k]) * plot.height(),
-                )
-                for k in range(0, len(x_norm), stride)
-            ]
-            if (len(x_norm) - 1) % stride != 0:
-                k = len(x_norm) - 1
-                pts.append(
-                    QPointF(
-                        plot.left() + float(x_norm[k]) * plot.width(),
-                        plot.top() + float(y_norm[k]) * plot.height(),
-                    )
-                )
-            path = QPainterPath()
-            path.moveTo(pts[0])
-            for pt in pts[1:]:
-                path.lineTo(pt)
+            px_arr = plot.left() + x_dec * plot.width()
+            py_arr = plot.top() + y_norm * plot.height()
+            poly = QPolygonF(list(map(QPointF, px_arr.tolist(), py_arr.tolist())))
             p.setPen(QPen(QColor(color), 1.5))
-            p.drawPath(path)
+            p.drawPolyline(poly)
 
         _draw_channel(f.ch2_v, s.ch2.enabled, s.ch2.volts_per_div, s.ch2.position_div, "#38BDF8")
         _draw_channel(f.ch1_v, s.ch1.enabled, s.ch1.volts_per_div, s.ch1.position_div, "#FACC15")
@@ -383,6 +373,8 @@ class MiniOscilloscopeCard(QFrame):
         nxt = max(0, min(len(DSO_SEC_PER_DIV) - 1, idx + delta))
         if nxt != idx:
             self.dialog._on_sec_div_dial(nxt)
+            if hasattr(self.dialog, "_sec_div_debounce_timer"):
+                self.dialog._sec_div_debounce_timer.stop()
             self.dialog._on_sec_div_debounced()
         self.sync_from_dialog()
 

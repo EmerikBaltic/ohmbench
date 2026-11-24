@@ -41,9 +41,12 @@ class _SessionThreadWorker(QObject):
         self._outbox_lock = threading.Lock()
         self._outbox_blocks: deque[object] = deque(maxlen=12)
         self._outbox_in_flight: bool = False
+        self._latest_tick_frame: object | None = None
+        self._tick_frame_in_flight: bool = False
+        self._tick_counter: int = 0
         self.session.attach_scope_sink(self._on_sample_block)
         self._tick_timer: QTimer | None = None
-        self.tick_interval_ms: int = 33  # ~30 FPS UI update rate
+        self.tick_interval_ms: int = 16  # ~60 FPS UI update rate
 
     def _on_sample_block(self, block: object) -> None:
         emit_wakeup = False
@@ -62,6 +65,19 @@ class _SessionThreadWorker(QObject):
             self._outbox_in_flight = False
             return blocks
 
+    def drain_latest_tick_frame(self) -> object | None:
+        with self._outbox_lock:
+            frame = self._latest_tick_frame
+            self._latest_tick_frame = None
+            self._tick_frame_in_flight = False
+            return frame
+
+    def _reset_tick_outbox(self) -> None:
+        self._tick_counter = 0
+        with self._outbox_lock:
+            self._latest_tick_frame = None
+            self._tick_frame_in_flight = False
+
     def _ensure_timer(self) -> QTimer:
         if self._tick_timer is None:
             self._tick_timer = QTimer(self)
@@ -78,6 +94,7 @@ class _SessionThreadWorker(QObject):
         min_gen: int = 0,
     ) -> None:
         timer = self._ensure_timer()
+        self._reset_tick_outbox()
         frame = self.session.load_schematic(
             placed_specs,  # type: ignore[arg-type]
             wire_specs,  # type: ignore[arg-type]
@@ -95,6 +112,7 @@ class _SessionThreadWorker(QObject):
     @Slot(object, int)
     def handle_load_connectivity(self, connectivity: object, min_gen: int = 0) -> None:
         timer = self._ensure_timer()
+        self._reset_tick_outbox()
         frame = self.session.load_connectivity(connectivity)  # type: ignore[arg-type]
         self.session._generation = max(self.session._generation, int(min_gen))
         if frame.generation < self.session._generation:
@@ -108,6 +126,7 @@ class _SessionThreadWorker(QObject):
     @Slot()
     def handle_start(self) -> None:
         timer = self._ensure_timer()
+        self._reset_tick_outbox()
         frame = self.session.start()
         if frame.state == SimulationState.RUNNING:
             timer.start()
@@ -119,6 +138,7 @@ class _SessionThreadWorker(QObject):
     def handle_pause(self) -> None:
         timer = self._ensure_timer()
         timer.stop()
+        self._reset_tick_outbox()
         frame = self.session.pause()
         self.frame_emitted.emit(frame)
 
@@ -126,6 +146,7 @@ class _SessionThreadWorker(QObject):
     def handle_stop(self) -> None:
         timer = self._ensure_timer()
         timer.stop()
+        self._reset_tick_outbox()
         frame = self.session.stop()
         self.frame_emitted.emit(frame)
 
@@ -136,6 +157,10 @@ class _SessionThreadWorker(QObject):
     @Slot(object, int)
     def handle_set_timebase(self, seconds_per_div: object, points_per_div: int = 100) -> None:
         sec_div = float(seconds_per_div) if seconds_per_div is not None else None
+        if sec_div is None:
+            self.session.detach_scope_sink(self._on_sample_block)
+        else:
+            self.session.attach_scope_sink(self._on_sample_block)
         self.session.set_timebase(sec_div, points_per_div=int(points_per_div))
 
     @Slot(str, int)
@@ -186,10 +211,23 @@ class _SessionThreadWorker(QObject):
         target_sim_advance = wall_dt * self.session.speed.multiplier
         dt = max(1e-9, self.session.dt)
         steps = max(1, min(2500, int(round(target_sim_advance / dt))))
-        frame = self.session.step_chunk(steps=steps, dt=dt, max_wall_budget_s=0.012)
-        if frame.state != SimulationState.RUNNING and self._tick_timer is not None:
-            self._tick_timer.stop()
-        self.frame_emitted.emit(frame)
+        frame = self.session.step_chunk(steps=steps, dt=dt, max_wall_budget_s=0.004)
+        if frame.state != SimulationState.RUNNING:
+            if self._tick_timer is not None:
+                self._tick_timer.stop()
+            self.frame_emitted.emit(frame)
+            return
+
+        self._tick_counter += 1
+        if self._tick_counter == 1 or self._tick_counter % 3 == 0:
+            emit_wakeup = False
+            with self._outbox_lock:
+                self._latest_tick_frame = frame
+                if not self._tick_frame_in_flight:
+                    self._tick_frame_in_flight = True
+                    emit_wakeup = True
+            if emit_wakeup:
+                self.frame_emitted.emit(None)
 
     @Slot()
     def cleanup_for_shutdown(self) -> None:
@@ -291,6 +329,12 @@ class SimulationWorkerController(QObject):
     @Slot(object)
     def _on_worker_frame(self, frame: object) -> None:
         """Drop stale pre-edit/pre-reset frames using the monotonic generation counter."""
+        if self._is_shut_down:
+            return
+        if frame is None:
+            frame = self._worker.drain_latest_tick_frame()
+            if frame is None:
+                return
         if getattr(frame, "generation", 0) < self._min_generation:
             return
         self.frame_ready.emit(frame)

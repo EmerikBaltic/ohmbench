@@ -256,14 +256,41 @@ class DSOFrame:
         return self.ch2_meas
 
     @property
+    def ch1_x_norm(self) -> np.ndarray:
+        return self.x_norm
+
+    @property
+    def ch2_x_norm(self) -> np.ndarray:
+        return self.x_norm
+
+    @property
     def hw_freq_counter_hz(self) -> float | None:
         return self.trig_freq_hz
 
+    @property
+    def hw_freq_hz(self) -> float | None:
+        return self.trig_freq_hz
+
+
+def _order_bucket_channel_values(
+    vmin: float,
+    vmax: float,
+    idx_min: int,
+    idx_max: int,
+    c_first: float,
+    c_last: float,
+) -> tuple[float, float]:
+    if idx_min < idx_max:
+        return vmin, vmax
+    if idx_max < idx_min:
+        return vmax, vmin
+    return c_first, c_last
+
 
 class DSORingBuffer:
-    """Pre-allocated circular NumPy buffer storing up to `capacity` multi-channel samples."""
+    """Pre-allocated circular NumPy buffer with timebase-adaptive peak-detect ingestion."""
 
-    def __init__(self, capacity: int = 65536) -> None:
+    def __init__(self, capacity: int = 65536, sec_per_div: float | None = None) -> None:
         if capacity < 1:
             raise ValueError(f"DSORingBuffer capacity must be >= 1, got {capacity}.")
         self.capacity: int = int(capacity)
@@ -271,37 +298,83 @@ class DSORingBuffer:
         self._ch1 = np.zeros(self.capacity, dtype=np.float64)
         self._ch2 = np.zeros(self.capacity, dtype=np.float64)
         self._ext = np.zeros(self.capacity, dtype=np.float64)
-        self._out_times = np.zeros(self.capacity, dtype=np.float64)
-        self._out_ch1 = np.zeros(self.capacity, dtype=np.float64)
-        self._out_ch2 = np.zeros(self.capacity, dtype=np.float64)
-        self._out_ext = np.zeros(self.capacity, dtype=np.float64)
+        self._out_times = np.zeros(self.capacity + 2, dtype=np.float64)
+        self._out_ch1 = np.zeros(self.capacity + 2, dtype=np.float64)
+        self._out_ch2 = np.zeros(self.capacity + 2, dtype=np.float64)
+        self._out_ext = np.zeros(self.capacity + 2, dtype=np.float64)
         self._head: int = 0
         self._size: int = 0
 
-    def __len__(self) -> int:
-        return self._size
+        self._sec_per_div: float | None = None
+        self._bucket_dt: float = 0.0
+        self._bucket_origin_t: float | None = None
 
-    def clear(self) -> None:
-        self._head = 0
-        self._size = 0
+        self._open_active: bool = False
+        self._open_bucket_id: int = 0
+        self._open_count: int = 0
+        self._open_t_first: float = 0.0
+        self._open_t_last: float = 0.0
+        self._open_c1_first: float = 0.0
+        self._open_c1_last: float = 0.0
+        self._open_c2_first: float = 0.0
+        self._open_c2_last: float = 0.0
+        self._open_ext_first: float = 0.0
+        self._open_ext_last: float = 0.0
 
-    def last_time(self) -> float | None:
-        if self._size == 0:
-            return None
-        return float(self._times[(self._head - 1) % self.capacity])
+        self._open_c1_min: float = 0.0
+        self._open_c1_max: float = 0.0
+        self._open_c1_t_min: float = 0.0
+        self._open_c1_t_max: float = 0.0
+        self._open_c1_s_min: int = 0
+        self._open_c1_s_max: int = 0
 
-    def last_sample(self) -> tuple[float, float, float, float] | None:
-        if self._size == 0:
-            return None
-        idx = (self._head - 1) % self.capacity
-        return (
-            float(self._times[idx]),
-            float(self._ch1[idx]),
-            float(self._ch2[idx]),
-            float(self._ext[idx]),
-        )
+        self._open_c2_min: float = 0.0
+        self._open_c2_max: float = 0.0
+        self._open_c2_t_min: float = 0.0
+        self._open_c2_t_max: float = 0.0
+        self._open_c2_s_min: int = 0
+        self._open_c2_s_max: int = 0
 
-    def append_sample(self, t: float, ch1: float, ch2: float, ext: float) -> None:
+        self._open_ext_min: float = 0.0
+        self._open_ext_max: float = 0.0
+        self._open_ext_t_min: float = 0.0
+        self._open_ext_t_max: float = 0.0
+        self._open_ext_s_min: int = 0
+        self._open_ext_s_max: int = 0
+
+        if sec_per_div is not None:
+            self.set_timebase(sec_per_div)
+
+    def _reset_open_bucket(self) -> None:
+        self._open_active = False
+        self._open_bucket_id = 0
+        self._open_count = 0
+
+    def set_timebase(self, sec_per_div: float | None) -> None:
+        """Update peak-detect decimation bucket width for `sec_per_div` without clearing history."""
+        self._flush_open_bucket()
+        self._bucket_origin_t = None
+        if sec_per_div is None or float(sec_per_div) <= 0.0:
+            self._sec_per_div = None
+            self._bucket_dt = 0.0
+            return
+        sd = float(sec_per_div)
+        target_history_s = max(24.0 * sd, 0.0)
+        max_buckets = max(1024, self.capacity // 4)
+        self._sec_per_div = sd
+        self._bucket_dt = target_history_s / float(max_buckets)
+
+    def _commit_raw_sample(self, t: float, ch1: float, ch2: float, ext: float) -> None:
+        if self._size > 0:
+            last_t = float(self._times[(self._head - 1) % self.capacity])
+            if t <= last_t:
+                # Overwrite timestamp collisions only if strictly equal? If restart, commit anyway only from caller
+                if t == last_t:
+                    idx_prev = (self._head - 1) % self.capacity
+                    self._ch1[idx_prev] = float(ch1)
+                    self._ch2[idx_prev] = float(ch2)
+                    self._ext[idx_prev] = float(ext)
+                    return
         idx = self._head
         self._times[idx] = float(t)
         self._ch1[idx] = float(ch1)
@@ -311,17 +384,13 @@ class DSORingBuffer:
         if self._size < self.capacity:
             self._size += 1
 
-    def append_chunk(
+    def _commit_raw_chunk(
         self,
-        t: np.ndarray,
-        ch1: np.ndarray,
-        ch2: np.ndarray,
-        ext: np.ndarray,
+        t_arr: np.ndarray,
+        c1_arr: np.ndarray,
+        c2_arr: np.ndarray,
+        e_arr: np.ndarray,
     ) -> None:
-        t_arr = np.asarray(t, dtype=np.float64)
-        c1_arr = np.asarray(ch1, dtype=np.float64)
-        c2_arr = np.asarray(ch2, dtype=np.float64)
-        e_arr = np.asarray(ext, dtype=np.float64)
         n = min(len(t_arr), len(c1_arr), len(c2_arr), len(e_arr))
         if n <= 0:
             return
@@ -349,58 +418,601 @@ class DSORingBuffer:
         self._head = (h + n) % self.capacity
         self._size = min(self.capacity, self._size + n)
 
+    def _open_bucket_points(
+        self,
+    ) -> list[tuple[float, float, float, float]]:
+        if not self._open_active or self._open_count <= 0:
+            return []
+        if self._open_count == 1 or self._open_t_last <= self._open_t_first:
+            return [
+                (
+                    self._open_t_last,
+                    self._open_c1_last,
+                    self._open_c2_last,
+                    self._open_ext_last,
+                )
+            ]
+
+        c1_span = self._open_c1_max - self._open_c1_min
+        c2_span = self._open_c2_max - self._open_c2_min
+        e_span = self._open_ext_max - self._open_ext_min
+
+        if c1_span > 1e-12:
+            if self._open_c1_s_min < self._open_c1_s_max:
+                ta, tb = self._open_c1_t_min, self._open_c1_t_max
+            else:
+                ta, tb = self._open_c1_t_max, self._open_c1_t_min
+        elif c2_span > 1e-12:
+            if self._open_c2_s_min < self._open_c2_s_max:
+                ta, tb = self._open_c2_t_min, self._open_c2_t_max
+            else:
+                ta, tb = self._open_c2_t_max, self._open_c2_t_min
+        elif e_span > 1e-12:
+            if self._open_ext_s_min < self._open_ext_s_max:
+                ta, tb = self._open_ext_t_min, self._open_ext_t_max
+            else:
+                ta, tb = self._open_ext_t_max, self._open_ext_t_min
+        else:
+            ta, tb = self._open_t_first, self._open_t_last
+
+        if tb <= ta:
+            ta, tb = self._open_t_first, self._open_t_last
+        if tb <= ta:
+            return [
+                (
+                    self._open_t_last,
+                    self._open_c1_last,
+                    self._open_c2_last,
+                    self._open_ext_last,
+                )
+            ]
+
+        c1_a, c1_b = _order_bucket_channel_values(
+            self._open_c1_min,
+            self._open_c1_max,
+            self._open_c1_s_min,
+            self._open_c1_s_max,
+            self._open_c1_first,
+            self._open_c1_last,
+        )
+        c2_a, c2_b = _order_bucket_channel_values(
+            self._open_c2_min,
+            self._open_c2_max,
+            self._open_c2_s_min,
+            self._open_c2_s_max,
+            self._open_c2_first,
+            self._open_c2_last,
+        )
+        ea, eb = _order_bucket_channel_values(
+            self._open_ext_min,
+            self._open_ext_max,
+            self._open_ext_s_min,
+            self._open_ext_s_max,
+            self._open_ext_first,
+            self._open_ext_last,
+        )
+        return [(ta, c1_a, c2_a, ea), (tb, c1_b, c2_b, eb)]
+
+    def _flush_open_bucket(self) -> None:
+        pts = self._open_bucket_points()
+        self._reset_open_bucket()
+        for pt in pts:
+            self._commit_raw_sample(pt[0], pt[1], pt[2], pt[3])
+
+    def _start_open_bucket_from_arrays(
+        self,
+        bucket_id: int,
+        t_arr: np.ndarray,
+        c1_arr: np.ndarray,
+        c2_arr: np.ndarray,
+        e_arr: np.ndarray,
+    ) -> None:
+        n = len(t_arr)
+        if n <= 0:
+            self._reset_open_bucket()
+            return
+        self._open_active = True
+        self._open_bucket_id = int(bucket_id)
+        self._open_count = n
+        self._open_t_first = float(t_arr[0])
+        self._open_t_last = float(t_arr[-1])
+        self._open_c1_first = float(c1_arr[0])
+        self._open_c1_last = float(c1_arr[-1])
+        self._open_c2_first = float(c2_arr[0])
+        self._open_c2_last = float(c2_arr[-1])
+        self._open_ext_first = float(e_arr[0])
+        self._open_ext_last = float(e_arr[-1])
+
+        i1_min = int(np.argmin(c1_arr))
+        i1_max = int(np.argmax(c1_arr))
+        self._open_c1_min = float(c1_arr[i1_min])
+        self._open_c1_max = float(c1_arr[i1_max])
+        self._open_c1_t_min = float(t_arr[i1_min])
+        self._open_c1_t_max = float(t_arr[i1_max])
+        self._open_c1_s_min = i1_min
+        self._open_c1_s_max = i1_max
+
+        i2_min = int(np.argmin(c2_arr))
+        i2_max = int(np.argmax(c2_arr))
+        self._open_c2_min = float(c2_arr[i2_min])
+        self._open_c2_max = float(c2_arr[i2_max])
+        self._open_c2_t_min = float(t_arr[i2_min])
+        self._open_c2_t_max = float(t_arr[i2_max])
+        self._open_c2_s_min = i2_min
+        self._open_c2_s_max = i2_max
+
+        ie_min = int(np.argmin(e_arr))
+        ie_max = int(np.argmax(e_arr))
+        self._open_ext_min = float(e_arr[ie_min])
+        self._open_ext_max = float(e_arr[ie_max])
+        self._open_ext_t_min = float(t_arr[ie_min])
+        self._open_ext_t_max = float(t_arr[ie_max])
+        self._open_ext_s_min = ie_min
+        self._open_ext_s_max = ie_max
+
+    def _merge_open_bucket_from_arrays(
+        self,
+        t_arr: np.ndarray,
+        c1_arr: np.ndarray,
+        c2_arr: np.ndarray,
+        e_arr: np.ndarray,
+    ) -> None:
+        n = len(t_arr)
+        if n <= 0:
+            return
+        if not self._open_active:
+            return
+        base_seq = self._open_count
+        self._open_count += n
+        self._open_t_last = float(t_arr[-1])
+        self._open_c1_last = float(c1_arr[-1])
+        self._open_c2_last = float(c2_arr[-1])
+        self._open_ext_last = float(e_arr[-1])
+
+        i1_min = int(np.argmin(c1_arr))
+        v1_min = float(c1_arr[i1_min])
+        if v1_min < self._open_c1_min:
+            self._open_c1_min = v1_min
+            self._open_c1_t_min = float(t_arr[i1_min])
+            self._open_c1_s_min = base_seq + i1_min
+        i1_max = int(np.argmax(c1_arr))
+        v1_max = float(c1_arr[i1_max])
+        if v1_max > self._open_c1_max:
+            self._open_c1_max = v1_max
+            self._open_c1_t_max = float(t_arr[i1_max])
+            self._open_c1_s_max = base_seq + i1_max
+
+        i2_min = int(np.argmin(c2_arr))
+        v2_min = float(c2_arr[i2_min])
+        if v2_min < self._open_c2_min:
+            self._open_c2_min = v2_min
+            self._open_c2_t_min = float(t_arr[i2_min])
+            self._open_c2_s_min = base_seq + i2_min
+        i2_max = int(np.argmax(c2_arr))
+        v2_max = float(c2_arr[i2_max])
+        if v2_max > self._open_c2_max:
+            self._open_c2_max = v2_max
+            self._open_c2_t_max = float(t_arr[i2_max])
+            self._open_c2_s_max = base_seq + i2_max
+
+        ie_min = int(np.argmin(e_arr))
+        ve_min = float(e_arr[ie_min])
+        if ve_min < self._open_ext_min:
+            self._open_ext_min = ve_min
+            self._open_ext_t_min = float(t_arr[ie_min])
+            self._open_ext_s_min = base_seq + ie_min
+        ie_max = int(np.argmax(e_arr))
+        ve_max = float(e_arr[ie_max])
+        if ve_max > self._open_ext_max:
+            self._open_ext_max = ve_max
+            self._open_ext_t_max = float(t_arr[ie_max])
+            self._open_ext_s_max = base_seq + ie_max
+
+    def _reduce_completed_buckets(
+        self,
+        b_ids: np.ndarray,
+        t_c: np.ndarray,
+        c1_c: np.ndarray,
+        c2_c: np.ndarray,
+        e_c: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        m = len(t_c)
+        change = np.flatnonzero(b_ids[1:] != b_ids[:-1]) + 1
+        b_starts = np.concatenate(([0], change))
+        b_ends = np.concatenate((change, [m]))
+
+        # Keep at most the most recent capacity buckets if one huge block spans > capacity buckets
+        max_keep_buckets = self.capacity
+        if len(b_starts) > max_keep_buckets:
+            trim = int(b_starts[-max_keep_buckets])
+            b_ids = b_ids[trim:]
+            t_c = t_c[trim:]
+            c1_c = c1_c[trim:]
+            c2_c = c2_c[trim:]
+            e_c = e_c[trim:]
+            m = len(t_c)
+            change = np.flatnonzero(b_ids[1:] != b_ids[:-1]) + 1
+            b_starts = np.concatenate(([0], change))
+            b_ends = np.concatenate((change, [m]))
+
+        counts = b_ends - b_starts
+        k_b = len(b_starts)
+        arange_m = np.arange(m, dtype=np.int64)
+
+        c1_min = np.minimum.reduceat(c1_c, b_starts)
+        c1_max = np.maximum.reduceat(c1_c, b_starts)
+        c2_min = np.minimum.reduceat(c2_c, b_starts)
+        c2_max = np.maximum.reduceat(c2_c, b_starts)
+        e_min = np.minimum.reduceat(e_c, b_starts)
+        e_max = np.maximum.reduceat(e_c, b_starts)
+
+        idx_c1_min = np.minimum.reduceat(
+            np.where(c1_c == np.repeat(c1_min, counts), arange_m, m), b_starts
+        )
+        idx_c1_max = np.minimum.reduceat(
+            np.where(c1_c == np.repeat(c1_max, counts), arange_m, m), b_starts
+        )
+        idx_c2_min = np.minimum.reduceat(
+            np.where(c2_c == np.repeat(c2_min, counts), arange_m, m), b_starts
+        )
+        idx_c2_max = np.minimum.reduceat(
+            np.where(c2_c == np.repeat(c2_max, counts), arange_m, m), b_starts
+        )
+        idx_e_min = np.minimum.reduceat(
+            np.where(e_c == np.repeat(e_min, counts), arange_m, m), b_starts
+        )
+        idx_e_max = np.minimum.reduceat(
+            np.where(e_c == np.repeat(e_max, counts), arange_m, m), b_starts
+        )
+
+        c1_active = (c1_max - c1_min) > 1e-12
+        c2_active = (c2_max - c2_min) > 1e-12
+        e_active = (e_max - e_min) > 1e-12
+
+        t_first = t_c[b_starts]
+        t_last = t_c[b_ends - 1]
+        c1_min_first = idx_c1_min < idx_c1_max
+        c2_min_first = idx_c2_min < idx_c2_max
+        e_min_first = idx_e_min < idx_e_max
+
+        ia = np.where(
+            c1_active,
+            np.minimum(idx_c1_min, idx_c1_max),
+            np.where(
+                c2_active,
+                np.minimum(idx_c2_min, idx_c2_max),
+                np.where(e_active, np.minimum(idx_e_min, idx_e_max), b_starts),
+            ),
+        )
+        ib = np.where(
+            c1_active,
+            np.maximum(idx_c1_min, idx_c1_max),
+            np.where(
+                c2_active,
+                np.maximum(idx_c2_min, idx_c2_max),
+                np.where(e_active, np.maximum(idx_e_min, idx_e_max), b_ends - 1),
+            ),
+        )
+        ta = t_c[ia]
+        tb = t_c[ib]
+        bad_pair = tb <= ta
+        ta = np.where(bad_pair, t_first, ta)
+        tb = np.where(bad_pair, t_last, tb)
+
+        c1_a = np.where(c1_active, np.where(c1_min_first, c1_min, c1_max), c1_c[b_starts])
+        c1_b = np.where(c1_active, np.where(c1_min_first, c1_max, c1_min), c1_c[b_ends - 1])
+        c2_a = np.where(c2_active, np.where(c2_min_first, c2_min, c2_max), c2_c[b_starts])
+        c2_b = np.where(c2_active, np.where(c2_min_first, c2_max, c2_min), c2_c[b_ends - 1])
+        e_a = np.where(e_active, np.where(e_min_first, e_min, e_max), e_c[b_starts])
+        e_b = np.where(e_active, np.where(e_min_first, e_max, e_min), e_c[b_ends - 1])
+
+        t_out = np.empty(2 * k_b, dtype=np.float64)
+        c1_out = np.empty(2 * k_b, dtype=np.float64)
+        c2_out = np.empty(2 * k_b, dtype=np.float64)
+        e_out = np.empty(2 * k_b, dtype=np.float64)
+
+        t_out[0::2] = ta
+        t_out[1::2] = tb
+        c1_out[0::2] = c1_a
+        c1_out[1::2] = c1_b
+        c2_out[0::2] = c2_a
+        c2_out[1::2] = c2_b
+        e_out[0::2] = e_a
+        e_out[1::2] = e_b
+
+        keep = np.ones(2 * k_b, dtype=bool)
+        keep[1::2] = (counts >= 2) & (tb > ta)
+        if not bool(np.all(keep)):
+            return t_out[keep], c1_out[keep], c2_out[keep], e_out[keep]
+        return t_out, c1_out, c2_out, e_out
+
+    def __len__(self) -> int:
+        extra = 2 if (self._open_active and self._open_count >= 2 and self._open_t_last > self._open_t_first) else (1 if self._open_active and self._open_count >= 1 else 0)
+        return min(self.capacity, self._size) + extra
+
+    def clear(self) -> None:
+        self._head = 0
+        self._size = 0
+        self._bucket_origin_t = None
+        self._reset_open_bucket()
+
+    def last_time(self) -> float | None:
+        if self._open_active and self._open_count > 0:
+            return float(self._open_t_last)
+        if self._size == 0:
+            return None
+        return float(self._times[(self._head - 1) % self.capacity])
+
+    def last_sample(self) -> tuple[float, float, float, float] | None:
+        if self._open_active and self._open_count > 0:
+            return (
+                float(self._open_t_last),
+                float(self._open_c1_last),
+                float(self._open_c2_last),
+                float(self._open_ext_last),
+            )
+        if self._size == 0:
+            return None
+        idx = (self._head - 1) % self.capacity
+        return (
+            float(self._times[idx]),
+            float(self._ch1[idx]),
+            float(self._ch2[idx]),
+            float(self._ext[idx]),
+        )
+
+    def append_sample(
+        self, t: float, ch1: float, ch2: float = 0.0, ext: float = 0.0
+    ) -> None:
+        t_val = float(t)
+        prev_t = self.last_time()
+        if prev_t is not None and t_val < prev_t - 1e-12:
+            self._reset_open_bucket()
+            self._bucket_origin_t = None
+        if self._bucket_dt <= 0.0:
+            self._flush_open_bucket()
+            self._commit_raw_sample(t_val, float(ch1), float(ch2), float(ext))
+            return
+        if not self._open_active and (
+            prev_t is None or (t_val - prev_t) >= self._bucket_dt * 0.999
+        ):
+            self._commit_raw_sample(t_val, float(ch1), float(ch2), float(ext))
+            return
+        self.append_block(
+            np.array([t_val], dtype=np.float64),
+            np.array([float(ch1)], dtype=np.float64),
+            np.array([float(ch2)], dtype=np.float64),
+            np.array([float(ext)], dtype=np.float64),
+        )
+
+    def append_block(
+        self,
+        times: np.ndarray,
+        ch1: np.ndarray,
+        ch2: np.ndarray | None = None,
+        ext: np.ndarray | None = None,
+    ) -> None:
+        t_arr = np.asarray(times, dtype=np.float64)
+        c1_arr = np.asarray(ch1, dtype=np.float64)
+        c2_arr = (
+            np.asarray(ch2, dtype=np.float64)
+            if ch2 is not None
+            else np.zeros_like(c1_arr)
+        )
+        e_arr = (
+            np.asarray(ext, dtype=np.float64)
+            if ext is not None
+            else np.zeros_like(c1_arr)
+        )
+        n = min(len(t_arr), len(c1_arr), len(c2_arr), len(e_arr))
+        if n <= 0:
+            return
+        if len(t_arr) != n:
+            t_arr = t_arr[:n]
+        if len(c1_arr) != n:
+            c1_arr = c1_arr[:n]
+        if len(c2_arr) != n:
+            c2_arr = c2_arr[:n]
+        if len(e_arr) != n:
+            e_arr = e_arr[:n]
+
+        prev_t = self.last_time()
+        is_restart = prev_t is not None and float(t_arr[0]) < prev_t - 1e-12
+        if is_restart:
+            self._reset_open_bucket()
+            self._bucket_origin_t = None
+
+        if self._bucket_dt <= 0.0:
+            self._flush_open_bucket()
+            self._commit_raw_chunk(t_arr, c1_arr, c2_arr, e_arr)
+            return
+
+        # Bypass bucketing cleanly when incoming sample spacing >= _bucket_dt
+        dt_est = (
+            (float(t_arr[-1] - t_arr[0]) / float(n - 1))
+            if n >= 2
+            else (
+                (float(t_arr[0]) - prev_t)
+                if (not is_restart and prev_t is not None)
+                else self._bucket_dt
+            )
+        )
+        if not self._open_active and dt_est >= self._bucket_dt * 0.999:
+            self._commit_raw_chunk(t_arr, c1_arr, c2_arr, e_arr)
+            return
+
+        if not is_restart and prev_t is not None and float(t_arr[0]) <= prev_t + 1e-15:
+            keep_mask = t_arr > prev_t + 1e-15
+            if not bool(np.any(keep_mask)):
+                return
+            t_arr = t_arr[keep_mask]
+            c1_arr = c1_arr[keep_mask]
+            c2_arr = c2_arr[keep_mask]
+            e_arr = e_arr[keep_mask]
+            n = len(t_arr)
+
+        if self._bucket_origin_t is None:
+            self._bucket_origin_t = float(t_arr[0])
+        b_ids = np.floor((t_arr - self._bucket_origin_t) / self._bucket_dt).astype(
+            np.int64
+        )
+        # Force non-decreasing bucket IDs if floating-point rounding causes an edge flip
+        if len(b_ids) > 1 and bool(np.any(b_ids[1:] < b_ids[:-1])):
+            b_ids = np.maximum.accumulate(b_ids)
+
+        pos = 0
+        if self._open_active:
+            if int(b_ids[0]) <= self._open_bucket_id:
+                split_cur = int(np.searchsorted(b_ids, self._open_bucket_id, side="right"))
+                self._merge_open_bucket_from_arrays(
+                    t_arr[:split_cur],
+                    c1_arr[:split_cur],
+                    c2_arr[:split_cur],
+                    e_arr[:split_cur],
+                )
+                pos = split_cur
+                if pos >= n:
+                    return
+            self._flush_open_bucket()
+
+        t_rem = t_arr[pos:]
+        c1_rem = c1_arr[pos:]
+        c2_rem = c2_arr[pos:]
+        e_rem = e_arr[pos:]
+        b_rem = b_ids[pos:]
+        last_bid = int(b_rem[-1])
+        split_open = int(np.searchsorted(b_rem, last_bid, side="left"))
+
+        if split_open > 0:
+            t_comp, c1_comp, c2_comp, e_comp = self._reduce_completed_buckets(
+                b_rem[:split_open],
+                t_rem[:split_open],
+                c1_rem[:split_open],
+                c2_rem[:split_open],
+                e_rem[:split_open],
+            )
+            if len(t_comp) > 0:
+                if self._size > 0 and not is_restart:
+                    last_committed = float(
+                        self._times[(self._head - 1) % self.capacity]
+                    )
+                    if float(t_comp[0]) <= last_committed:
+                        valid_t = t_comp > last_committed
+                        if bool(np.any(valid_t)):
+                            t_comp = t_comp[valid_t]
+                            c1_comp = c1_comp[valid_t]
+                            c2_comp = c2_comp[valid_t]
+                            e_comp = e_comp[valid_t]
+                        else:
+                            t_comp = t_comp[:0]
+                if len(t_comp) > 0:
+                    self._commit_raw_chunk(t_comp, c1_comp, c2_comp, e_comp)
+
+        self._start_open_bucket_from_arrays(
+            last_bid,
+            t_rem[split_open:],
+            c1_rem[split_open:],
+            c2_rem[split_open:],
+            e_rem[split_open:],
+        )
+
+    def append_chunk(
+        self,
+        t: np.ndarray,
+        ch1: np.ndarray,
+        ch2: np.ndarray | None = None,
+        ext: np.ndarray | None = None,
+    ) -> None:
+        self.append_block(t, ch1, ch2, ext)
+
     def set_arrays(
         self,
         t: np.ndarray,
         ch1: np.ndarray,
-        ch2: np.ndarray,
-        ext: np.ndarray,
+        ch2: np.ndarray | None = None,
+        ext: np.ndarray | None = None,
     ) -> None:
         self.clear()
-        self.append_chunk(t, ch1, ch2, ext)
+        t_arr = np.asarray(t, dtype=np.float64)
+        c1_arr = np.asarray(ch1, dtype=np.float64)
+        c2_arr = (
+            np.asarray(ch2, dtype=np.float64)
+            if ch2 is not None
+            else np.zeros_like(c1_arr)
+        )
+        e_arr = (
+            np.asarray(ext, dtype=np.float64)
+            if ext is not None
+            else np.zeros_like(c1_arr)
+        )
+        self._commit_raw_chunk(t_arr, c1_arr, c2_arr, e_arr)
 
     def ordered_arrays(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        if self._size == 0:
+        extra_pts = self._open_bucket_points() if self._open_active else []
+        n_comm = self._size
+        if n_comm == 0 and not extra_pts:
             return (
                 self._out_times[:0],
                 self._out_ch1[:0],
                 self._out_ch2[:0],
                 self._out_ext[:0],
             )
-        start = (self._head - self._size) % self.capacity
-        if start + self._size <= self.capacity:
-            end = start + self._size
+        start = (self._head - n_comm) % self.capacity if n_comm > 0 else 0
+        if n_comm > 0 and start + n_comm <= self.capacity and not extra_pts:
+            end = start + n_comm
             return (
                 self._times[start:end],
                 self._ch1[start:end],
                 self._ch2[start:end],
                 self._ext[start:end],
             )
-        first = self.capacity - start
-        second = self._size - first
-        for src, dst in (
-            (self._times, self._out_times),
-            (self._ch1, self._out_ch1),
-            (self._ch2, self._out_ch2),
-            (self._ext, self._out_ext),
-        ):
-            dst[:first] = src[start:]
-            dst[first : self._size] = src[:second]
+        if n_comm > 0:
+            if start + n_comm <= self.capacity:
+                end = start + n_comm
+                self._out_times[:n_comm] = self._times[start:end]
+                self._out_ch1[:n_comm] = self._ch1[start:end]
+                self._out_ch2[:n_comm] = self._ch2[start:end]
+                self._out_ext[:n_comm] = self._ext[start:end]
+            else:
+                first = self.capacity - start
+                second = n_comm - first
+                for src, dst in (
+                    (self._times, self._out_times),
+                    (self._ch1, self._out_ch1),
+                    (self._ch2, self._out_ch2),
+                    (self._ext, self._out_ext),
+                ):
+                    dst[:first] = src[start:]
+                    dst[first:n_comm] = src[:second]
+        total = n_comm
+        for pt in extra_pts:
+            if total > 0 and pt[0] <= self._out_times[total - 1]:
+                continue
+            self._out_times[total] = pt[0]
+            self._out_ch1[total] = pt[1]
+            self._out_ch2[total] = pt[2]
+            self._out_ext[total] = pt[3]
+            total += 1
         return (
-            self._out_times[: self._size],
-            self._out_ch1[: self._size],
-            self._out_ch2[: self._size],
-            self._out_ext[: self._size],
+            self._out_times[:total],
+            self._out_ch1[:total],
+            self._out_ch2[:total],
+            self._out_ext[:total],
         )
+
+    def snapshot(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Return contiguous chronological `(times, ch1, ch2, ext)` including open bucket."""
+        return self.ordered_arrays()
 
 
 def decimate_xy_minmax(
     x_norm: np.ndarray,
     y: np.ndarray,
+    max_bins: int | None = None,
     *,
     max_columns: int = 600,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Strip non-finite points and compute pixel-column min/max extrema above 2000 samples."""
+    """Strip non-finite points and compute vectorized pixel-width min/max envelopes."""
     n = min(len(x_norm), len(y))
     if n <= 0:
         empty = np.empty(0, dtype=np.float64)
@@ -412,20 +1024,22 @@ def decimate_xy_minmax(
         xv = xv[valid]
         yv = yv[valid]
     m = len(xv)
-    if m <= 2000:
+    bins = max(1, int(max_bins) if max_bins is not None else int(max_columns))
+    if m <= 2 * bins:
         return xv, yv
-    n_cols = min(max(int(max_columns), 64), m // 2, 800)
+    n_cols = min(bins, m // 2)
     edges = np.linspace(0, m, n_cols + 1, dtype=np.int64)
     starts = edges[:-1]
     ends = np.maximum(edges[1:] - 1, starts)
     y_mins = np.minimum.reduceat(yv, starts)
     y_maxs = np.maximum.reduceat(yv, starts)
+    rising = yv[ends] >= yv[starts]
     x_out = np.empty(2 * n_cols, dtype=np.float64)
     y_out = np.empty(2 * n_cols, dtype=np.float64)
     x_out[0::2] = xv[starts]
     x_out[1::2] = xv[ends]
-    y_out[0::2] = y_mins
-    y_out[1::2] = y_maxs
+    y_out[0::2] = np.where(rising, y_mins, y_maxs)
+    y_out[1::2] = np.where(rising, y_maxs, y_mins)
     return x_out, y_out
 
 
@@ -531,6 +1145,18 @@ def _find_edge_crossings(
     if len(cands) == 0:
         return np.empty(0, dtype=np.float64)
 
+    idx_arange = np.arange(len(trig_sig), dtype=np.int64)
+    low_seen = (
+        np.maximum.accumulate(np.where(trig_sig <= low_arm, idx_arange, -1))
+        if want_rise
+        else None
+    )
+    high_seen = (
+        np.maximum.accumulate(np.where(trig_sig >= high_arm, idx_arange, -1))
+        if want_fall
+        else None
+    )
+
     v0 = float(trig_sig[0])
     crossings: list[float] = []
     last_t = -math.inf
@@ -543,34 +1169,36 @@ def _find_edge_crossings(
         ta = float(times[i])
         tb = float(times[i + 1])
         if want_rise and av < level_v <= bv:
+            ls = int(low_seen[i])  # type: ignore[index]
             if last_rise_idx is None:
-                armed = (v0 <= low_arm or v0 < level_v - 0.1 * hyst) or (
-                    float(np.min(trig_sig[: i + 1])) <= low_arm
-                )
+                armed = (v0 <= low_arm or v0 < level_v - 0.1 * hyst) or (ls >= 0)
             else:
-                armed = (i > last_rise_idx) and (
-                    float(np.min(trig_sig[last_rise_idx + 1 : i + 1])) <= low_arm
-                )
+                armed = (i > last_rise_idx) and (ls > last_rise_idx)
             if armed:
-                dv = bv - av
-                frac = max(0.0, min(1.0, ((level_v - av) / dv) if abs(dv) > 1e-18 else 0.0))
+                denom = bv - av
+                frac = (
+                    float(np.clip((level_v - av) / denom, 0.0, 1.0))
+                    if abs(denom) >= 1e-15
+                    else 0.0
+                )
                 tc = ta + frac * (tb - ta)
                 if holdoff_s <= 0.0 or (tc - last_t) >= holdoff_s:
                     crossings.append(tc)
                     last_t = tc
                 last_rise_idx = i
         if want_fall and av > level_v >= bv:
+            hs = int(high_seen[i])  # type: ignore[index]
             if last_fall_idx is None:
-                armed = (v0 >= high_arm or v0 > level_v + 0.1 * hyst) or (
-                    float(np.max(trig_sig[: i + 1])) >= high_arm
-                )
+                armed = (v0 >= high_arm or v0 > level_v + 0.1 * hyst) or (hs >= 0)
             else:
-                armed = (i > last_fall_idx) and (
-                    float(np.max(trig_sig[last_fall_idx + 1 : i + 1])) >= high_arm
-                )
+                armed = (i > last_fall_idx) and (hs > last_fall_idx)
             if armed:
-                dv = bv - av
-                frac = max(0.0, min(1.0, ((level_v - av) / dv) if abs(dv) > 1e-18 else 0.0))
+                denom = bv - av
+                frac = (
+                    float(np.clip((level_v - av) / denom, 0.0, 1.0))
+                    if abs(denom) >= 1e-15
+                    else 0.0
+                )
                 tc = ta + frac * (tb - ta)
                 if holdoff_s <= 0.0 or (tc - last_t) >= holdoff_s:
                     crossings.append(tc)
@@ -586,7 +1214,7 @@ def _measure_dso_channel(times: np.ndarray, sig: np.ndarray) -> DSOChannelMeasur
         return DSOChannelMeasurements(0.0, val, val, val, abs(val), None, None, None)
     n = min(len(times), len(sig))
     if n > 4096:
-        step = n // 4096
+        step = (n // 4096) | 1
         t_m = times[:n:step]
         s_m = sig[:n:step]
         v_max_full = float(np.max(sig[:n]))
@@ -963,16 +1591,13 @@ def process_dso_capture(
     *,
     prev_frame: DSOFrame | None = None,
     live_streaming: bool = False,
+    compute_measurements: bool = True,
+    compute_fft: bool = True,
 ) -> DSOFrame:
     """Process raw captured voltages into a full `DSOFrame` per current `DSOState`."""
     t_arr = np.asarray(times, dtype=np.float64)
     c1_in = np.asarray(ch1_raw, dtype=np.float64)
     c2_in = np.asarray(ch2_raw, dtype=np.float64)
-    ext_in = (
-        np.asarray(ext_raw, dtype=np.float64)
-        if ext_raw is not None
-        else np.zeros_like(c1_in)
-    )
     cursor_ro = _build_cursor_readout(state.cursors)
 
     # Hold existing trace when stopped and not manually forced
@@ -1038,7 +1663,6 @@ def process_dso_capture(
     t_arr = t_arr[contig]
     c1_in = np.clip(np.nan_to_num(c1_in[contig], nan=0.0, posinf=1e6, neginf=-1e6), -1e6, 1e6)
     c2_in = np.clip(np.nan_to_num(c2_in[contig], nan=0.0, posinf=1e6, neginf=-1e6), -1e6, 1e6)
-    ext_in = np.clip(np.nan_to_num(ext_in[contig], nan=0.0, posinf=1e6, neginf=-1e6), -1e6, 1e6)
 
     ch1_cond = _condition_channel(t_arr, c1_in, state.ch1)
     ch2_cond = _condition_channel(t_arr, c2_in, state.ch2)
@@ -1047,7 +1671,14 @@ def process_dso_capture(
     if trig_src_name == "CH2":
         trig_base = ch2_cond
     elif trig_src_name == "EXT":
-        trig_base = ext_in.copy()
+        ext_in = (
+            np.asarray(ext_raw, dtype=np.float64)[contig]
+            if ext_raw is not None
+            else np.zeros_like(c1_in)
+        )
+        trig_base = np.clip(
+            np.nan_to_num(ext_in, nan=0.0, posinf=1e6, neginf=-1e6), -1e6, 1e6
+        )
     else:
         trig_base = ch1_cond
 
@@ -1064,8 +1695,9 @@ def process_dso_capture(
         state.trigger.holdoff_s,
     )
 
+    need_meas = bool(compute_measurements or prev_frame is None)
     trig_freq_hz: float | None = None
-    if len(crossings) >= 2:
+    if need_meas and len(crossings) >= 2:
         diffs = np.diff(crossings)
         pos_diffs = diffs[diffs > 1e-15]
         if len(pos_diffs) > 0:
@@ -1176,6 +1808,9 @@ def process_dso_capture(
             triggered = False
             trigger_status = "Auto"
 
+    if captured_single:
+        need_meas = True
+
     # Roll mode applies ONLY in AUTO mode (slow >= 100 ms/div or free-run untriggered AUTO)
     is_roll_mode = (trig_mode == "AUTO") and (
         (eff_sec_div >= 0.1 and not forced) or (not has_crossing and not forced)
@@ -1262,11 +1897,46 @@ def process_dso_capture(
             t_ref = 0.5 * (t_left + t_right)
 
     if len(t_arr) > 0:
-        mask_w = (t_arr >= (t_left - 1e-12)) & (t_arr <= (t_right + 1e-12))
-        if int(np.sum(mask_w)) >= 1:
-            t_win = t_arr[mask_w]
-            ch1_win = ch1_cond[mask_w]
-            ch2_win = ch2_cond[mask_w]
+        i_start = int(np.searchsorted(t_arr, t_left - 1e-12, side="left"))
+        i_end = int(np.searchsorted(t_arr, t_right + 1e-12, side="right"))
+        if i_end > i_start:
+            t_win = t_arr[i_start:i_end]
+            ch1_win = ch1_cond[i_start:i_end]
+            ch2_win = ch2_cond[i_start:i_end]
+            if (
+                i_start > 0
+                and len(t_win) > 0
+                and t_arr[0] < t_left
+                and t_win[0] > t_left + 1e-12
+            ):
+                ta_b, tb_b = float(t_arr[i_start - 1]), float(t_win[0])
+                frac_b = (t_left - ta_b) / max(tb_b - ta_b, 1e-18)
+                c1_b = float(ch1_cond[i_start - 1]) + frac_b * (
+                    float(ch1_win[0]) - float(ch1_cond[i_start - 1])
+                )
+                c2_b = float(ch2_cond[i_start - 1]) + frac_b * (
+                    float(ch2_win[0]) - float(ch2_cond[i_start - 1])
+                )
+                t_win = np.concatenate(([t_left], t_win))
+                ch1_win = np.concatenate(([c1_b], ch1_win))
+                ch2_win = np.concatenate(([c2_b], ch2_win))
+            if (
+                i_end < len(t_arr)
+                and len(t_win) > 0
+                and t_arr[-1] > t_right
+                and t_win[-1] < t_right - 1e-12
+            ):
+                ta_e, tb_e = float(t_win[-1]), float(t_arr[i_end])
+                frac_e = (t_right - ta_e) / max(tb_e - ta_e, 1e-18)
+                c1_e = float(ch1_win[-1]) + frac_e * (
+                    float(ch1_cond[i_end]) - float(ch1_win[-1])
+                )
+                c2_e = float(ch2_win[-1]) + frac_e * (
+                    float(ch2_cond[i_end]) - float(ch2_win[-1])
+                )
+                t_win = np.concatenate((t_win, [t_right]))
+                ch1_win = np.concatenate((ch1_win, [c1_e]))
+                ch2_win = np.concatenate((ch2_win, [c2_e]))
         else:
             t_win = t_arr
             ch1_win = ch1_cond
@@ -1307,73 +1977,84 @@ def process_dso_capture(
         math_v = ch1_win - ch2_win
 
     if state.math.enabled:
-        fft_sig = ch2_cond if state.math.fft_source.upper() == "CH2" else ch1_cond
-        if len(t_arr) > 8192:
-            fft_t = t_arr[-8192:]
-            fft_sig = fft_sig[-8192:]
+        if not compute_fft and prev_frame is not None and prev_frame.fft is not None:
+            fft_res = prev_frame.fft
+            fft_freqs = prev_frame.fft_freqs_hz
+            fft_db = prev_frame.fft_mag_db
+            fft_peak = prev_frame.fft_peak_hz
         else:
-            fft_t = t_arr
-        fft_res: DSOFFTResult | None = compute_dso_fft(
-            fft_t, fft_sig, window=state.math.fft_window
-        )
-        fft_freqs = fft_res.freqs_hz
-        fft_db = fft_res.mag_dbv
-        fft_peak = fft_res.fundamental_hz if fft_res.fundamental_hz > 0.0 else None
+            fft_sig = ch2_cond if state.math.fft_source.upper() == "CH2" else ch1_cond
+            if len(t_arr) > 8192:
+                fft_t = t_arr[-8192:]
+                fft_sig = fft_sig[-8192:]
+            else:
+                fft_t = t_arr
+            fft_res = compute_dso_fft(
+                fft_t, fft_sig, window=state.math.fft_window
+            )
+            fft_freqs = fft_res.freqs_hz
+            fft_db = fft_res.mag_dbv
+            fft_peak = fft_res.fundamental_hz if fft_res.fundamental_hz > 0.0 else None
     else:
         empty_fft = np.empty(0, dtype=np.float64)
         fft_res = None
         fft_freqs, fft_db, fft_peak = empty_fft, empty_fft, None
 
-    ch1_meas = _measure_dso_channel(t_win, ch1_win)
-    ch2_meas = _measure_dso_channel(t_win, ch2_win)
-    if ch1_meas.freq_hz is None and len(t_arr) >= 8:
-        full1 = _measure_dso_channel(t_arr, ch1_cond)
-        if full1.freq_hz is not None:
-            ch1_meas = DSOChannelMeasurements(
-                v_pp=ch1_meas.v_pp,
-                v_max=ch1_meas.v_max,
-                v_min=ch1_meas.v_min,
-                v_avg=ch1_meas.v_avg,
-                v_rms=ch1_meas.v_rms,
-                freq_hz=full1.freq_hz,
-                period_s=full1.period_s,
-                duty_cycle_pct=ch1_meas.duty_cycle_pct,
-            )
-    if ch2_meas.freq_hz is None and len(t_arr) >= 8:
-        full2 = _measure_dso_channel(t_arr, ch2_cond)
-        if full2.freq_hz is not None:
-            ch2_meas = DSOChannelMeasurements(
-                v_pp=ch2_meas.v_pp,
-                v_max=ch2_meas.v_max,
-                v_min=ch2_meas.v_min,
-                v_avg=ch2_meas.v_avg,
-                v_rms=ch2_meas.v_rms,
-                freq_hz=full2.freq_hz,
-                period_s=full2.period_s,
-                duty_cycle_pct=ch2_meas.duty_cycle_pct,
-            )
+    if not need_meas and prev_frame is not None:
+        ch1_meas = prev_frame.ch1_meas
+        ch2_meas = prev_frame.ch2_meas
+        trig_freq_hz = prev_frame.trig_freq_hz
+    else:
+        ch1_meas = _measure_dso_channel(t_win, ch1_win)
+        ch2_meas = _measure_dso_channel(t_win, ch2_win)
+        if ch1_meas.freq_hz is None and len(t_arr) >= 8:
+            full1 = _measure_dso_channel(t_arr, ch1_cond)
+            if full1.freq_hz is not None:
+                ch1_meas = DSOChannelMeasurements(
+                    v_pp=ch1_meas.v_pp,
+                    v_max=ch1_meas.v_max,
+                    v_min=ch1_meas.v_min,
+                    v_avg=ch1_meas.v_avg,
+                    v_rms=ch1_meas.v_rms,
+                    freq_hz=full1.freq_hz,
+                    period_s=full1.period_s,
+                    duty_cycle_pct=ch1_meas.duty_cycle_pct,
+                )
+        if ch2_meas.freq_hz is None and len(t_arr) >= 8:
+            full2 = _measure_dso_channel(t_arr, ch2_cond)
+            if full2.freq_hz is not None:
+                ch2_meas = DSOChannelMeasurements(
+                    v_pp=ch2_meas.v_pp,
+                    v_max=ch2_meas.v_max,
+                    v_min=ch2_meas.v_min,
+                    v_avg=ch2_meas.v_avg,
+                    v_rms=ch2_meas.v_rms,
+                    freq_hz=full2.freq_hz,
+                    period_s=full2.period_s,
+                    duty_cycle_pct=ch2_meas.duty_cycle_pct,
+                )
 
-    win_crossings = (
-        crossings[(crossings >= t_left - 1e-12) & (crossings <= t_right + 1e-12)]
-        if len(crossings) >= 2
-        else np.empty(0, dtype=np.float64)
-    )
-    if len(win_crossings) >= 2:
-        w_diffs = np.diff(win_crossings)
-        w_pos = w_diffs[w_diffs > 1e-15]
-        if len(w_pos) > 0:
-            mean_wp = float(np.mean(w_pos))
-            if mean_wp > 1e-15 and (1.0 / mean_wp) >= 1.0:
-                trig_freq_hz = 1.0 / mean_wp
-
-    if trig_src_name == "CH1" and ch1_meas.freq_hz is not None and (trig_freq_hz is None or len(win_crossings) < 3):
-        trig_freq_hz = ch1_meas.freq_hz
-    elif trig_src_name == "CH2" and ch2_meas.freq_hz is not None and (trig_freq_hz is None or len(win_crossings) < 3):
-        trig_freq_hz = ch2_meas.freq_hz
-    elif trig_freq_hz is None:
-        trig_freq_hz = (
-            ch2_meas.freq_hz if trig_src_name == "CH2" else ch1_meas.freq_hz
+        win_crossings = (
+            crossings[(crossings >= t_left - 1e-12) & (crossings <= t_right + 1e-12)]
+            if len(crossings) >= 2
+            else np.empty(0, dtype=np.float64)
         )
+        if len(win_crossings) >= 2:
+            w_diffs = np.diff(win_crossings)
+            w_pos = w_diffs[w_diffs > 1e-15]
+            if len(w_pos) > 0:
+                mean_wp = float(np.mean(w_pos))
+                if mean_wp > 1e-15 and (1.0 / mean_wp) >= 1.0:
+                    trig_freq_hz = 1.0 / mean_wp
+
+        if trig_src_name == "CH1" and ch1_meas.freq_hz is not None and (trig_freq_hz is None or len(win_crossings) < 3):
+            trig_freq_hz = ch1_meas.freq_hz
+        elif trig_src_name == "CH2" and ch2_meas.freq_hz is not None and (trig_freq_hz is None or len(win_crossings) < 3):
+            trig_freq_hz = ch2_meas.freq_hz
+        elif trig_freq_hz is None:
+            trig_freq_hz = (
+                ch2_meas.freq_hz if trig_src_name == "CH2" else ch1_meas.freq_hz
+            )
 
     pers_traces: tuple[tuple[np.ndarray, np.ndarray], ...] = ()
     if state.display.persistence:

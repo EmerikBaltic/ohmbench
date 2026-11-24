@@ -880,3 +880,161 @@ def test_l2_65k_decimation_no_hang_and_sec_per_div_speed(qapp) -> None:
         data=np.column_stack([np.full(10, 5.0), np.zeros(10)]),
     )
     dlg.on_sample_block(late_block)
+
+
+def test_o7_subsample_trigger_eliminates_horizontal_jitter() -> None:
+    """O7: Sub-sample linear trigger interpolation keeps crossing locked at x_norm=0.5 across half-sample shift."""
+    from circuitsim.scope.dso_engine import DSOState, process_dso_capture
+
+    dt = 500e-6  # 20 samples per cycle at 100 Hz
+    t_a = np.arange(0.0, 0.24, dt, dtype=np.float64)
+    t_b = t_a + 0.5 * dt
+    ch1_a = 5.0 * np.sin(2.0 * np.pi * 100.0 * t_a)
+    ch1_b = 5.0 * np.sin(2.0 * np.pi * 100.0 * t_b)
+    zeros = np.zeros_like(t_a)
+
+    state = DSOState()
+    state.horizontal.sec_per_div = 5e-3
+    state.horizontal.position_s = 0.0
+    state.trigger.source = "CH1"
+    state.trigger.slope = "RISING"
+    state.trigger.level_v = 0.0
+    state.trigger.mode = "AUTO"
+
+    frame_a = process_dso_capture(t_a, ch1_a, zeros, None, state)
+    frame_b = process_dso_capture(t_b, ch1_b, zeros, None, state)
+
+    def _center_crossing_x(frame) -> float:
+        x = frame.ch1_x_norm
+        v = frame.ch1_v
+        rises = np.flatnonzero((v[:-1] < 0.0) & (v[1:] >= 0.0))
+        assert len(rises) >= 1
+        x_cross = []
+        for idx in rises:
+            dv = float(v[idx + 1] - v[idx])
+            frac = (-float(v[idx]) / dv) if abs(dv) >= 1e-15 else 0.0
+            frac = max(0.0, min(1.0, frac))
+            x_cross.append(float(x[idx] + frac * (x[idx + 1] - x[idx])))
+        return min(x_cross, key=lambda xv: abs(xv - 0.5))
+
+    cx_a = _center_crossing_x(frame_a)
+    cx_b = _center_crossing_x(frame_b)
+    assert cx_a == pytest.approx(0.5, abs=0.002)
+    assert cx_b == pytest.approx(0.5, abs=0.002)
+
+
+def test_o7_slow_timebase_1s_div_fills_all_12_divisions_without_truncation() -> None:
+    """O7: Peak-detect ingestion preserves >= 12 s history and 2 Hz / 10 Vpp metrics at 1 s/div."""
+    from circuitsim.scope.dso_engine import DSORingBuffer, DSOState, process_dso_capture
+
+    buf = DSORingBuffer(capacity=65536)
+    buf.set_timebase(1.0)
+
+    dt = 50e-6
+    total_samples = 300_000  # 15.0 seconds at 50 us
+    chunk_size = 320  # 16 ms chunks
+    freq_hz = 2.0
+
+    for start in range(0, total_samples, chunk_size):
+        end = min(total_samples, start + chunk_size)
+        idx = np.arange(start, end, dtype=np.float64)
+        t_chunk = idx * dt
+        phase = np.sin(2.0 * np.pi * freq_hz * t_chunk)
+        ch1_chunk = np.where(phase >= 0.0, 5.0, -5.0)
+        zeros = np.zeros_like(t_chunk)
+        buf.append_block(t_chunk, ch1_chunk, zeros, zeros)
+
+    t_snap, c1_snap, c2_snap, ext_snap = buf.snapshot()
+    assert len(t_snap) <= 65538
+    assert float(t_snap[-1] - t_snap[0]) >= 12.0
+    assert bool(np.all(np.diff(t_snap) > 0.0))
+
+    state = DSOState()
+    state.horizontal.sec_per_div = 1.0
+    state.trigger.mode = "AUTO"
+    frame = process_dso_capture(t_snap, c1_snap, c2_snap, ext_snap, state)
+
+    assert frame.roll_mode is True
+    assert float(frame.ch1_x_norm[0]) <= 0.02
+    assert float(frame.ch1_x_norm[-1]) >= 0.98
+    assert frame.ch1_meas.v_pp == pytest.approx(10.0, abs=0.2)
+    assert frame.ch1_meas.freq_hz == pytest.approx(2.0, rel=0.05)
+
+
+def test_o7_60fps_cached_graticule_and_throttled_frame_speed(qapp) -> None:
+    """O7: Cached static graticule pixmap, 16 ms refresh cadence, and < 16 ms fast-path frame + paint."""
+    import ast
+    from pathlib import Path
+    import time
+
+    from circuitsim.app.dso_panel import DSOOscilloscopeDialog
+    from circuitsim.app.sim_worker import _SessionThreadWorker
+    from circuitsim.components import Oscilloscope
+    from circuitsim.scope.dso_engine import process_dso_capture
+
+    # Verify dso_engine remains 100% Qt-free
+    eng_path = Path(__file__).resolve().parent.parent / "src" / "circuitsim" / "scope" / "dso_engine.py"
+    tree = ast.parse(eng_path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not alias.name.startswith(("PySide6", "PyQt")), alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            assert not node.module.startswith(("PySide6", "PyQt")), node.module
+
+    worker = _SessionThreadWorker()
+    assert worker.tick_interval_ms == 16
+
+    dlg = DSOOscilloscopeDialog(Oscilloscope("OSC1"))
+    dlg.screen_widget.resize(700, 460)
+    try:
+        assert dlg._refresh_timer.interval() == 16
+
+        t_65k = np.linspace(0.0, 0.12, 65536, dtype=np.float64)
+        ch1_65k = 5.0 * np.sin(2.0 * np.pi * 50.0 * t_65k)
+        zeros_65k = np.zeros_like(t_65k)
+        dlg.load_ring_buffer(t_65k, ch1_65k, zeros_65k, zeros_65k)
+
+        t_buf, c1_buf, c2_buf, ext_buf = dlg._ring_buffer.ordered_arrays()
+        dlg.latest_frame = process_dso_capture(
+            t_buf,
+            c1_buf,
+            c2_buf,
+            ext_buf,
+            dlg.state,
+            prev_frame=dlg._latest_frame,
+            compute_measurements=True,
+            compute_fft=True,
+        )
+        dlg._sync_ui_from_state()
+        dlg.screen_widget.grab()
+
+        cached_pm = dlg.screen_widget._graticule_cache
+        build_count = dlg.screen_widget._graticule_build_count
+        assert cached_pm is not None
+        assert build_count >= 1
+
+        t0 = time.perf_counter()
+        for _ in range(10):
+            t_buf, c1_buf, c2_buf, ext_buf = dlg._ring_buffer.ordered_arrays()
+            dlg.latest_frame = process_dso_capture(
+                t_buf,
+                c1_buf,
+                c2_buf,
+                ext_buf,
+                dlg.state,
+                prev_frame=dlg._latest_frame,
+                compute_measurements=False,
+                compute_fft=False,
+            )
+            dlg._sync_ui_from_state()
+            dlg.screen_widget.grab()
+        avg_ms = ((time.perf_counter() - t0) / 10.0) * 1000.0
+
+        assert dlg.screen_widget._graticule_cache is cached_pm
+        assert dlg.screen_widget._graticule_build_count == build_count
+        assert dlg.screen_widget.last_rendered_point_counts["CH1"] <= 1450
+        assert avg_ms < 16.0, f"Average fast-path frame + grab took {avg_ms:.2f} ms (>= 16.0 ms)"
+    finally:
+        dlg.close()
+        qapp.processEvents()

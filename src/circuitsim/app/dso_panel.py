@@ -10,7 +10,21 @@ from typing import Callable
 
 import numpy as np
 from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, QTimer, Qt, Signal
-from PySide6.QtGui import QBrush, QCloseEvent, QColor, QCursor, QFont, QImage, QMouseEvent, QMoveEvent, QPainter, QPen, QPolygonF
+from PySide6.QtGui import (
+    QBrush,
+    QCloseEvent,
+    QColor,
+    QCursor,
+    QFont,
+    QImage,
+    QMouseEvent,
+    QMoveEvent,
+    QPainter,
+    QPen,
+    QPixmap,
+    QPolygonF,
+    QResizeEvent,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QDial,
@@ -113,6 +127,19 @@ class _DSOScreenWidget(QWidget):
         self._plot_rect: QRectF = QRectF()
         self.top_timebase_text: str = "M 5ms/div"
         self.last_rendered_point_counts: dict[str, int] = {"CH1": 0, "CH2": 0, "MATH": 0}
+        self._graticule_cache: QPixmap | None = None
+        self._graticule_cache_key: tuple[object, ...] | None = None
+        self._graticule_build_count: int = 0
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # type: ignore[override]
+        sz = event.size()
+        if self._graticule_cache_key is None or (
+            self._graticule_cache_key[0] != sz.width()
+            or self._graticule_cache_key[1] != sz.height()
+        ):
+            self._graticule_cache = None
+            self._graticule_cache_key = None
+        super().resizeEvent(event)
 
     def _format_top_timebase_text(self) -> str:
         eff_sec_div = (
@@ -211,6 +238,60 @@ class _DSOScreenWidget(QWidget):
                 self.state.cursors.t2 = t_val
             self.cursors_changed.emit()
 
+    def _ensure_graticule_cache(self, plot: QRectF) -> QPixmap:
+        w = max(1, int(self.width()))
+        h = max(1, int(self.height()))
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        grid_b = round(float(self.state.display.grid_brightness), 3)
+        key = (
+            w,
+            h,
+            round(dpr, 3),
+            round(plot.x(), 2),
+            round(plot.y(), 2),
+            round(plot.width(), 2),
+            round(plot.height(), 2),
+            grid_b,
+        )
+        if self._graticule_cache is not None and self._graticule_cache_key == key:
+            return self._graticule_cache
+
+        pm = QPixmap(max(1, int(round(w * dpr))), max(1, int(round(h * dpr))))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(QColor("#0F172A"))
+        p = QPainter(pm)
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            wf = float(w)
+            hf = float(h)
+            # Top & bottom static bezel strips
+            p.fillRect(QRectF(0.0, 0.0, wf, 26.0), QColor("#141923"))
+            p.setPen(QColor("#334155"))
+            p.drawLine(QPointF(0.0, 26.0), QPointF(wf, 26.0))
+
+            mem_box = QRectF(202.0, 7.0, 90.0, 12.0)
+            p.setPen(QPen(QColor("#475569"), 1.0))
+            p.setBrush(QColor("#0B1120"))
+            p.drawRect(mem_box)
+            p.fillRect(QRectF(mem_box.center().x() - 12.0, 8.0, 24.0, 10.0), QColor("#38BDF8"))
+            p.setPen(QColor("#FACC15"))
+            p.drawLine(QPointF(mem_box.center().x(), 6.0), QPointF(mem_box.center().x(), 20.0))
+
+            y0 = hf - 26.0
+            p.fillRect(QRectF(0.0, y0, wf, 26.0), QColor("#141923"))
+            p.setPen(QColor("#334155"))
+            p.drawLine(QPointF(0.0, y0), QPointF(wf, y0))
+
+            # 12x8 graticule with sub-division ticks
+            self._paint_graticule(p, plot)
+        finally:
+            p.end()
+
+        self._graticule_cache = pm
+        self._graticule_cache_key = key
+        self._graticule_build_count += 1
+        return pm
+
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         try:
@@ -218,17 +299,15 @@ class _DSOScreenWidget(QWidget):
             w = float(self.width())
             h = float(self.height())
 
-            # Dark high-contrast LCD chassis background
-            painter.fillRect(QRectF(0.0, 0.0, w, h), QColor("#0F172A"))
             plot = self._compute_plot_rect()
             self._plot_rect = plot
 
-            # Top status bar
+            # Single blit of cached static chassis, bezel bars, and 12x8 graticule
+            painter.drawPixmap(0, 0, self._ensure_graticule_cache(plot))
+
+            # Dynamic status bar badges & text
             self._paint_top_bar(painter, w)
-            # Bottom status bar
             self._paint_bottom_bar(painter, w, h)
-            # 12x8 graticule with sub-division ticks
-            self._paint_graticule(painter, plot)
 
             # Waveforms + markers inside plot area
             if self.frame is not None:
@@ -246,11 +325,6 @@ class _DSOScreenWidget(QWidget):
             painter.end()
 
     def _paint_top_bar(self, painter: QPainter, w: float) -> None:
-        bar = QRectF(0.0, 0.0, w, 26.0)
-        painter.fillRect(bar, QColor("#141923"))
-        painter.setPen(QColor("#334155"))
-        painter.drawLine(QPointF(0.0, 26.0), QPointF(w, 26.0))
-
         trig_st = self.frame.trigger_status if self.frame is not None else ("Auto" if self.state.running else "Stop")
         if trig_st == "Trig'd":
             pill_col = QColor("#16A34A")
@@ -279,15 +353,6 @@ class _DSOScreenWidget(QWidget):
         painter.setFont(f_reg)
         painter.drawText(QRectF(72.0, 2.0, 124.0, 22.0), Qt.AlignmentFlag.AlignVCenter, tb_text)
 
-        # Miniature memory overview bar
-        mem_box = QRectF(202.0, 7.0, 90.0, 12.0)
-        painter.setPen(QPen(QColor("#475569"), 1.0))
-        painter.setBrush(QColor("#0B1120"))
-        painter.drawRect(mem_box)
-        painter.fillRect(QRectF(mem_box.center().x() - 12.0, 8.0, 24.0, 10.0), QColor("#38BDF8"))
-        painter.setPen(QColor("#FACC15"))
-        painter.drawLine(QPointF(mem_box.center().x(), 6.0), QPointF(mem_box.center().x(), 20.0))
-
         # Window zoom & trigger horizontal delay
         w_str = (
             f"W {format_sdiv(self.state.horizontal.zoom_sec_per_div)}"
@@ -303,9 +368,6 @@ class _DSOScreenWidget(QWidget):
 
     def _paint_bottom_bar(self, painter: QPainter, w: float, h: float) -> None:
         y0 = h - 26.0
-        painter.fillRect(QRectF(0.0, y0, w, 26.0), QColor("#141923"))
-        painter.setPen(QColor("#334155"))
-        painter.drawLine(QPointF(0.0, y0), QPointF(w, y0))
 
         f_bold = QFont("Segoe UI", 8)
         f_bold.setBold(True)
@@ -379,17 +441,43 @@ class _DSOScreenWidget(QWidget):
     def _draw_trace(
         self,
         painter: QPainter,
-        pts: list[QPointF] | list[list[QPointF]],
+        pts: object,
         color: QColor,
         width: float = 1.7,
     ) -> None:
         if not pts:
             return
-        segments: list[list[QPointF]]
-        if isinstance(pts[0], list):
-            segments = [seg for seg in pts if seg]  # type: ignore[assignment]
+        segments: list[list[QPointF]] = []
+        if isinstance(pts, tuple) and len(pts) == 2:
+            raw_x = np.asarray(pts[0], dtype=np.float64)
+            raw_y = np.asarray(pts[1], dtype=np.float64)
+            valid = np.isfinite(raw_x) & np.isfinite(raw_y)
+            if not bool(np.all(valid)):
+                raw_x = raw_x[valid]
+                raw_y = raw_y[valid]
+            if len(raw_x) > 0:
+                segments.append(list(map(QPointF, raw_x.tolist(), raw_y.tolist())))
+        elif isinstance(pts, list):
+            first = pts[0]
+            if isinstance(first, tuple) and len(first) == 2:
+                for x_a, y_a in pts:
+                    raw_x = np.asarray(x_a, dtype=np.float64)
+                    raw_y = np.asarray(y_a, dtype=np.float64)
+                    valid = np.isfinite(raw_x) & np.isfinite(raw_y)
+                    if not bool(np.all(valid)):
+                        raw_x = raw_x[valid]
+                        raw_y = raw_y[valid]
+                    if len(raw_x) > 0:
+                        segments.append(list(map(QPointF, raw_x.tolist(), raw_y.tolist())))
+            elif isinstance(first, list):
+                segments = [seg for seg in pts if seg]  # type: ignore[misc]
+            else:
+                segments = [pts]  # type: ignore[list-item]
         else:
-            segments = [pts]  # type: ignore[list-item]
+            return
+        if not segments:
+            return
+
         is_dots = self.state.display.render_style.upper() == "DOTS"
         was_aa = bool(painter.renderHints() & QPainter.RenderHint.Antialiasing)
         std_pen = QPen(color, width)
@@ -419,14 +507,14 @@ class _DSOScreenWidget(QWidget):
             if bool(painter.renderHints() & QPainter.RenderHint.Antialiasing) != was_aa:
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing, was_aa)
 
-    def _map_yt_segments(
+    def _map_yt_xy_arrays(
         self,
         t_rel: np.ndarray,
         vals: np.ndarray,
         v_div: float,
         pos_div: float,
         plot: QRectF,
-    ) -> list[list[QPointF]]:
+    ) -> list[tuple[np.ndarray, np.ndarray]]:
         n = min(len(t_rel), len(vals))
         if n < 2:
             return []
@@ -455,7 +543,7 @@ class _DSOScreenWidget(QWidget):
         if n - prev_start >= 1:
             bounds.append((prev_start, n))
 
-        max_cols = min(600, max(120, int(round(plot.width()))))
+        max_bins = max(200, int(round(plot.width())))
         safe_vdiv = max(float(v_div), 1e-9)
         y_center = plot.center().y()
         y_half = plot.height() / 2.0
@@ -466,20 +554,37 @@ class _DSOScreenWidget(QWidget):
         x_max_px = plot.right() + 50.0
         y_min_px = plot.top() - 200.0
         y_max_px = plot.bottom() + 200.0
+        is_dots = self.state.display.render_style.upper() == "DOTS"
 
-        segments: list[list[QPointF]] = []
+        xy_segments: list[tuple[np.ndarray, np.ndarray]] = []
         for s_idx, e_idx in bounds:
-            x_dec, y_dec = decimate_xy_minmax(x_arr[s_idx:e_idx], v_slice[s_idx:e_idx], max_columns=max_cols)
+            x_dec, y_dec = decimate_xy_minmax(
+                x_arr[s_idx:e_idx], v_slice[s_idx:e_idx], max_bins=max_bins
+            )
             if len(x_dec) == 0:
                 continue
+            if not is_dots and len(y_dec) >= 4 and float(np.ptp(y_dec)) == 0.0:
+                x_dec = np.array([float(x_dec[0]), float(x_dec[-1])], dtype=np.float64)
+                y_dec = np.array([float(y_dec[0]), float(y_dec[-1])], dtype=np.float64)
             px_arr = np.clip(x_left + x_dec * x_width, x_min_px, x_max_px)
             y_divs = y_dec / safe_vdiv + pos_div
             py_raw = y_center - (y_divs / half_vdivs) * y_half
             py_arr = np.clip(py_raw, y_min_px, y_max_px)
-            seg = [QPointF(float(px), float(py)) for px, py in zip(px_arr.tolist(), py_arr.tolist())]
-            if seg:
-                segments.append(seg)
-        return segments
+            xy_segments.append((px_arr, py_arr))
+        return xy_segments
+
+    def _map_yt_segments(
+        self,
+        t_rel: np.ndarray,
+        vals: np.ndarray,
+        v_div: float,
+        pos_div: float,
+        plot: QRectF,
+    ) -> list[list[QPointF]]:
+        return [
+            list(map(QPointF, px_arr.tolist(), py_arr.tolist()))
+            for px_arr, py_arr in self._map_yt_xy_arrays(t_rel, vals, v_div, pos_div, plot)
+        ]
 
     def _map_yt_points(
         self,
@@ -500,44 +605,48 @@ class _DSOScreenWidget(QWidget):
         try:
             if self.state.horizontal.format_mode.upper() == "XY":
                 n = min(len(frame.ch1_v), len(frame.ch2_v))
-                step = max(1, n // 900)
-                pts: list[QPointF] = []
-                y_min_px = plot.top() - 200.0
-                y_max_px = plot.bottom() + 200.0
-                x_min_px = plot.left() - 200.0
-                x_max_px = plot.right() + 200.0
-                for idx in range(0, n, step):
-                    c1_val = float(frame.ch1_v[idx])
-                    c2_val = float(frame.ch2_v[idx])
-                    if not (math.isfinite(c1_val) and math.isfinite(c2_val)):
-                        continue
-                    x_div = c1_val / max(self.state.ch1.volts_per_div, 1e-9) + self.state.ch1.position_div
-                    y_div = c2_val / max(self.state.ch2.volts_per_div, 1e-9) + self.state.ch2.position_div
-                    px = max(x_min_px, min(x_max_px, plot.center().x() + (x_div / (DSO_HORIZONTAL_DIVS / 2.0)) * (plot.width() / 2.0)))
-                    py = max(y_min_px, min(y_max_px, self._y_from_div(y_div, plot)))
-                    pts.append(QPointF(px, py))
-                self._draw_trace(painter, pts, QColor("#38BDF8"), 1.6)
-                ch1_cnt = len(pts)
+                if n > 0:
+                    step = max(1, n // 900)
+                    c1_xy = np.asarray(frame.ch1_v[:n:step], dtype=np.float64)
+                    c2_xy = np.asarray(frame.ch2_v[:n:step], dtype=np.float64)
+                    valid_xy = np.isfinite(c1_xy) & np.isfinite(c2_xy)
+                    if bool(np.any(valid_xy)):
+                        c1_xy = c1_xy[valid_xy]
+                        c2_xy = c2_xy[valid_xy]
+                        x_div = c1_xy / max(self.state.ch1.volts_per_div, 1e-9) + self.state.ch1.position_div
+                        y_div = c2_xy / max(self.state.ch2.volts_per_div, 1e-9) + self.state.ch2.position_div
+                        px_xy = np.clip(
+                            plot.center().x() + (x_div / (DSO_HORIZONTAL_DIVS / 2.0)) * (plot.width() / 2.0),
+                            plot.left() - 200.0,
+                            plot.right() + 200.0,
+                        )
+                        py_xy = np.clip(
+                            plot.center().y() - (y_div / (DSO_VERTICAL_DIVS / 2.0)) * (plot.height() / 2.0),
+                            plot.top() - 200.0,
+                            plot.bottom() + 200.0,
+                        )
+                        self._draw_trace(painter, (px_xy, py_xy), QColor("#38BDF8"), 1.6)
+                        ch1_cnt = len(px_xy)
                 return
 
             # Persistence ghosts
             for idx_p, (p1, p2) in enumerate(frame.persistence_traces[:-1]):
                 alpha = 40 + idx_p * 25
                 if self.state.ch1.enabled:
-                    segs1 = self._map_yt_segments(frame.times_rel_s, p1, self.state.ch1.volts_per_div, self.state.ch1.position_div, plot)
+                    segs1 = self._map_yt_xy_arrays(frame.times_rel_s, p1, self.state.ch1.volts_per_div, self.state.ch1.position_div, plot)
                     self._draw_trace(painter, segs1, QColor(250, 204, 21, alpha), 1.2)
                 if self.state.ch2.enabled:
-                    segs2 = self._map_yt_segments(frame.times_rel_s, p2, self.state.ch2.volts_per_div, self.state.ch2.position_div, plot)
+                    segs2 = self._map_yt_xy_arrays(frame.times_rel_s, p2, self.state.ch2.volts_per_div, self.state.ch2.position_div, plot)
                     self._draw_trace(painter, segs2, QColor(34, 211, 238, alpha), 1.2)
 
             if self.state.ch1.enabled:
-                segs1 = self._map_yt_segments(frame.times_rel_s, frame.ch1_v, self.state.ch1.volts_per_div, self.state.ch1.position_div, plot)
-                ch1_cnt = sum(len(s) for s in segs1)
+                segs1 = self._map_yt_xy_arrays(frame.times_rel_s, frame.ch1_v, self.state.ch1.volts_per_div, self.state.ch1.position_div, plot)
+                ch1_cnt = sum(len(s[0]) for s in segs1)
                 self._draw_trace(painter, segs1, QColor("#FACC15"), 1.8)
 
             if self.state.ch2.enabled:
-                segs2 = self._map_yt_segments(frame.times_rel_s, frame.ch2_v, self.state.ch2.volts_per_div, self.state.ch2.position_div, plot)
-                ch2_cnt = sum(len(s) for s in segs2)
+                segs2 = self._map_yt_xy_arrays(frame.times_rel_s, frame.ch2_v, self.state.ch2.volts_per_div, self.state.ch2.position_div, plot)
+                ch2_cnt = sum(len(s[0]) for s in segs2)
                 self._draw_trace(painter, segs2, QColor("#22D3EE"), 1.8)
 
             if self.state.math.enabled:
@@ -552,17 +661,14 @@ class _DSOScreenWidget(QWidget):
                             f_max = min(f_max, max(f0_hz * 6.0, 5000.0))
                         db_min, db_max = -100.0, 20.0
                         db_span = db_max - db_min
-                        pts_fft: list[QPointF] = []
-                        for f_val, db_val in zip(freqs, db):
-                            if f_val > f_max:
-                                break
-                            if not (math.isfinite(float(f_val)) and math.isfinite(float(db_val))):
-                                continue
-                            px = plot.left() + (float(f_val) / f_max) * plot.width()
-                            norm_y = (float(db_val) - db_min) / db_span
-                            py = plot.bottom() - max(0.0, min(1.0, norm_y)) * plot.height()
-                            pts_fft.append(QPointF(px, py))
-                        math_cnt = len(pts_fft)
+                        f_arr = np.asarray(freqs, dtype=np.float64)
+                        db_arr = np.asarray(db, dtype=np.float64)
+                        mask_f = (f_arr <= f_max) & np.isfinite(f_arr) & np.isfinite(db_arr)
+                        f_vis = f_arr[mask_f]
+                        db_vis = db_arr[mask_f]
+                        px_fft = plot.left() + (f_vis / f_max) * plot.width()
+                        py_fft = plot.bottom() - np.clip((db_vis - db_min) / db_span, 0.0, 1.0) * plot.height()
+                        math_cnt = len(px_fft)
 
                         # Frequency / dBV axis grid tags & fundamental marker
                         painter.setPen(QColor("#94A3B8"))
@@ -590,7 +696,7 @@ class _DSOScreenWidget(QWidget):
                             format_engineering_value(f_max, "Hz", sig_figs=3),
                         )
 
-                        self._draw_trace(painter, pts_fft, QColor("#E879F9"), 1.7)
+                        self._draw_trace(painter, (px_fft, py_fft), QColor("#E879F9"), 1.7)
 
                         if f0_hz > 0.0:
                             f0_dbv = fft_obj.fundamental_dbv if fft_obj is not None else 0.0
@@ -621,8 +727,8 @@ class _DSOScreenWidget(QWidget):
                                 banner_txt,
                             )
                 else:
-                    segs_m = self._map_yt_segments(frame.times_rel_s, frame.math_v, self.state.math.scale, self.state.math.position_div, plot)
-                    math_cnt = sum(len(s) for s in segs_m)
+                    segs_m = self._map_yt_xy_arrays(frame.times_rel_s, frame.math_v, self.state.math.scale, self.state.math.position_div, plot)
+                    math_cnt = sum(len(s[0]) for s in segs_m)
                     self._draw_trace(painter, segs_m, QColor("#E879F9"), 1.6)
         finally:
             self.last_rendered_point_counts = {"CH1": ch1_cnt, "CH2": ch2_cnt, "MATH": math_cnt}
@@ -777,8 +883,11 @@ class DSOOscilloscopeDialog(QDialog):
         self._saved_setup_slot: str = ""
         self._syncing_dials: bool = False
 
-        self._ring_buffer: DSORingBuffer = DSORingBuffer(capacity=65536)
+        self._ring_buffer: DSORingBuffer = DSORingBuffer(
+            capacity=65536, sec_per_div=self.state.horizontal.sec_per_div
+        )
         self._last_live_t: float | None = None
+        self._last_readout_update_s: float = 0.0
         self._live_step_counter: int = 0
         self._received_sample_blocks: bool = False
         self._cached_nets: dict[str, str] = {}
@@ -789,6 +898,7 @@ class DSOOscilloscopeDialog(QDialog):
         self._pip_minimized: bool = False
         self._pip_card: object | None = None
         self._is_dragging_window: bool = False
+        self._last_running_style: bool | None = None
 
         self.setWindowTitle(f"{self.osc_component.name} — DSO-1062D Benchtop Oscilloscope")
         self.setMinimumSize(980, 620)
@@ -796,7 +906,7 @@ class DSOOscilloscopeDialog(QDialog):
         self._build_ui()
 
         self._refresh_timer = QTimer(self)
-        self._refresh_timer.setInterval(33)
+        self._refresh_timer.setInterval(16)
         self._refresh_timer.timeout.connect(self._on_refresh_timer)
         self._refresh_timer.start()
 
@@ -859,7 +969,7 @@ class DSOOscilloscopeDialog(QDialog):
     @property
     def latest_frame(self) -> DSOFrame | None:
         if self._dirty and not self._is_closed:
-            self._flush_dirty_frame()
+            self._flush_dirty_frame(force_readouts=True)
         return self._latest_frame
 
     @latest_frame.setter
@@ -893,14 +1003,21 @@ class DSOOscilloscopeDialog(QDialog):
     def _on_refresh_timer(self) -> None:
         if self._is_closed or not self._dirty:
             return
-        self._flush_dirty_frame()
+        self._flush_dirty_frame(force_readouts=False)
 
-    def _flush_dirty_frame(self) -> None:
+    def _flush_dirty_frame(self, *, force_readouts: bool = False) -> None:
         if self._is_closed:
             return
         self._dirty = False
         t_arr, c1, c2, ext = self._raw_arrays_for_processing()
         if len(t_arr) >= 2:
+            now = time.perf_counter()
+            due_meas = bool(
+                force_readouts
+                or (self._latest_frame is None)
+                or (self.state.trigger.mode.upper() == "SINGLE")
+                or ((now - self._last_readout_update_s) >= 0.125)
+            )
             self._latest_frame = process_dso_capture(
                 t_arr,
                 c1,
@@ -909,10 +1026,14 @@ class DSOOscilloscopeDialog(QDialog):
                 self.state,
                 prev_frame=self._latest_frame,
                 live_streaming=self._received_sample_blocks,
+                compute_measurements=due_meas,
+                compute_fft=due_meas,
             )
+            if due_meas:
+                self._last_readout_update_s = now
             if self.state.trigger.mode.upper() == "SINGLE" and not self.state.trigger.single_armed:
                 self._single_hold_locked = False
-            self._push_mini_preview()
+            self._push_mini_preview(update_pip=False)
             self._sync_ui_from_state()
 
     def closeEvent(self, event: QCloseEvent) -> None:
@@ -1237,7 +1358,7 @@ class DSOOscilloscopeDialog(QDialog):
                 ("Restore", "Defaults"),
             ]
         if m == "MEASURE":
-            m1 = self.latest_frame.ch1_meas if self.latest_frame else None
+            m1 = self._latest_frame.ch1_meas if self._latest_frame else None
             return [
                 ("Show All", "ON" if s.auto_measure_enabled else "OFF"),
                 ("Source", s.trigger.source if s.trigger.source in ("CH1", "CH2") else "CH1"),
@@ -1383,18 +1504,20 @@ class DSOOscilloscopeDialog(QDialog):
                 s.horizontal.zoom_enabled = not s.horizontal.zoom_enabled
             elif index == 2:
                 s.horizontal.sec_per_div = _step_table(s.horizontal.sec_per_div, DSO_SEC_PER_DIV, -1)
+                self._sync_ring_timebase()
                 self._persist_state_to_component()
                 if len(self._ring_buffer) >= 4:
-                    self._flush_dirty_frame()
+                    self._flush_dirty_frame(force_readouts=True)
                 else:
                     self._sync_ui_from_state()
                 self._sec_div_debounce_timer.start()
                 return
             elif index == 3:
                 s.horizontal.sec_per_div = _step_table(s.horizontal.sec_per_div, DSO_SEC_PER_DIV, 1)
+                self._sync_ring_timebase()
                 self._persist_state_to_component()
                 if len(self._ring_buffer) >= 4:
-                    self._flush_dirty_frame()
+                    self._flush_dirty_frame(force_readouts=True)
                 else:
                     self._sync_ui_from_state()
                 self._sec_div_debounce_timer.start()
@@ -1513,7 +1636,11 @@ class DSOOscilloscopeDialog(QDialog):
         self._reprocess_or_capture()
         self._sync_ui_from_state()
 
+    def _sync_ring_timebase(self) -> None:
+        self._ring_buffer.set_timebase(self.state.horizontal.sec_per_div)
+
     def _notify_timebase_changed(self) -> None:
+        self._sync_ring_timebase()
         if self._timebase_changed_callback is not None:
             try:
                 self._timebase_changed_callback()
@@ -1524,10 +1651,11 @@ class DSOOscilloscopeDialog(QDialog):
         if self._syncing_dials:
             return
         self.state.horizontal.sec_per_div = float(DSO_SEC_PER_DIV[max(0, min(len(DSO_SEC_PER_DIV) - 1, idx))])
+        self._sync_ring_timebase()
         self.knob_status_label.setText(f"Timebase: {format_sdiv(self.state.horizontal.sec_per_div)}/div")
         self._persist_state_to_component()
         if len(self._ring_buffer) >= 4:
-            self._flush_dirty_frame()
+            self._flush_dirty_frame(force_readouts=True)
         else:
             self._sync_ui_from_state()
         self._sec_div_debounce_timer.start()
@@ -1631,7 +1759,8 @@ class DSOOscilloscopeDialog(QDialog):
                 prev_frame=self._latest_frame,
                 live_streaming=False,
             )
-            self._push_mini_preview()
+            self._last_readout_update_s = time.perf_counter()
+            self._push_mini_preview(update_pip=False)
         elif len(self._ring_buffer) >= 16:
             self._reprocess_or_capture()
         elif not self._is_sim_currently_running():
@@ -1757,11 +1886,12 @@ class DSOOscilloscopeDialog(QDialog):
                 prev_frame=self._latest_frame,
                 live_streaming=self._received_sample_blocks,
             )
+            self._last_readout_update_s = time.perf_counter()
             self._push_mini_preview()
         elif self._circuit_provider is not None and not self._is_sim_currently_running():
             self.capture_from_scene()
 
-    def _push_mini_preview(self) -> None:
+    def _push_mini_preview(self, *, update_pip: bool = True) -> None:
         if self._latest_frame is None:
             return
         for attr, arr, vdiv in (
@@ -1775,7 +1905,7 @@ class DSOOscilloscopeDialog(QDialog):
                 setattr(self.osc_component, attr, tuple(float(v / scale) for v in sub))
         if self.osc_item is not None:
             self.osc_item.update()
-        if self._pip_card is not None and hasattr(self._pip_card, "sync_from_dialog"):
+        if update_pip and self._pip_card is not None and hasattr(self._pip_card, "sync_from_dialog"):
             self._pip_card.sync_from_dialog()  # type: ignore[attr-defined]
 
     def _resolve_active_nets(self) -> dict[str, str]:
@@ -1873,7 +2003,8 @@ class DSOOscilloscopeDialog(QDialog):
             prev_frame=self._latest_frame,
             live_streaming=False,
         )
-        self._push_mini_preview()
+        self._last_readout_update_s = time.perf_counter()
+        self._push_mini_preview(update_pip=False)
         self._sync_ui_from_state()
         return self._latest_frame
 
@@ -2055,12 +2186,18 @@ class DSOOscilloscopeDialog(QDialog):
             c2_idx = DSO_VOLTS_PER_DIV.index(snap_dso_step(s.ch2.volts_per_div, DSO_VOLTS_PER_DIV))
             self.ch1_vdiv_dial.setValue(c1_idx)
             self.ch2_vdiv_dial.setValue(c2_idx)
-            self.ch1_vdiv_readout.setText(f"{format_vdiv(s.ch1.volts_per_div)}/div")
-            self.ch2_vdiv_readout.setText(f"{format_vdiv(s.ch2.volts_per_div)}/div")
+            c1_txt = f"{format_vdiv(s.ch1.volts_per_div)}/div"
+            if self.ch1_vdiv_readout.text() != c1_txt:
+                self.ch1_vdiv_readout.setText(c1_txt)
+            c2_txt = f"{format_vdiv(s.ch2.volts_per_div)}/div"
+            if self.ch2_vdiv_readout.text() != c2_txt:
+                self.ch2_vdiv_readout.setText(c2_txt)
 
             sd_idx = DSO_SEC_PER_DIV.index(snap_dso_step(s.horizontal.sec_per_div, DSO_SEC_PER_DIV))
             self.sec_div_dial.setValue(sd_idx)
-            self.sec_div_readout.setText(f"{format_sdiv(s.horizontal.sec_per_div)}/div")
+            sd_txt = f"{format_sdiv(s.horizontal.sec_per_div)}/div"
+            if self.sec_div_readout.text() != sd_txt:
+                self.sec_div_readout.setText(sd_txt)
             self.horiz_pos_dial.setValue(
                 max(-50, min(50, int(round((s.horizontal.position_s / max(s.horizontal.sec_per_div, 1e-12)) * 10.0))))
             )
@@ -2069,12 +2206,17 @@ class DSOOscilloscopeDialog(QDialog):
             self.trig_level_dial.setValue(
                 max(-100, min(100, int(round((s.trigger.level_v / max(ref_ch.volts_per_div, 1e-9)) * 20.0))))
             )
-            self.trig_lvl_readout.setText(format_vdiv(s.trigger.level_v))
+            tl_txt = format_vdiv(s.trigger.level_v)
+            if self.trig_lvl_readout.text() != tl_txt:
+                self.trig_lvl_readout.setText(tl_txt)
 
-            if s.running:
-                self.btn_run_stop.setStyleSheet("background-color: #22C55E; color: #0F172A; font-weight: bold;")
-            else:
-                self.btn_run_stop.setStyleSheet("background-color: #EF4444; color: #FFFFFF; font-weight: bold;")
+            run_state = bool(s.running)
+            if self._last_running_style is not run_state:
+                self._last_running_style = run_state
+                if run_state:
+                    self.btn_run_stop.setStyleSheet("background-color: #22C55E; color: #0F172A; font-weight: bold;")
+                else:
+                    self.btn_run_stop.setStyleSheet("background-color: #EF4444; color: #FFFFFF; font-weight: bold;")
         finally:
             self._syncing_dials = False
 
