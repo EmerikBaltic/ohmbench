@@ -239,11 +239,17 @@ class ComponentPaletteWidget(QWidget):
                 part_item = QTreeWidgetItem(cat_item, [meta.display_name])
                 part_item.setData(0, Qt.ItemDataRole.UserRole, comp_id)
                 part_item.setSizeHint(0, QSize(180, 26))
-                part_item.setToolTip(
-                    0,
-                    f"{meta.display_name} ({comp_id})\n"
-                    "Drag onto the canvas or double-click to place at center.",
-                )
+                if comp_id == "net_label":
+                    tip_txt = (
+                        "Net Label (Virtual Wire) — Connects all labels sharing the same name "
+                        "without drawing wires. Double-click to rename."
+                    )
+                else:
+                    tip_txt = (
+                        f"{meta.display_name} ({comp_id})\n"
+                        "Drag onto the canvas or double-click to place at center."
+                    )
+                part_item.setToolTip(0, tip_txt)
                 part_item.setIcon(
                     0,
                     self.symbol_library.create_palette_icon(

@@ -408,6 +408,15 @@ class ComponentItem(QGraphicsObject):
                     f"CH1: {format_engineering_value(osc.v_ch1, 'V')} | CH2: {format_engineering_value(osc.v_ch2, 'V')}"
                 )
             return "\n".join(lines)
+        if isinstance(self.component, NetLabel):
+            nl = self.component
+            lines = [
+                f"{nl.name} — Net Label: {nl.net_name}",
+                "Net Label (Virtual Wire) — Connects all labels sharing the same name without drawing wires. Double-click to rename.",
+            ]
+            if is_running:
+                lines.append(f"Node Voltage: {format_engineering_value(nl.voltage, 'V')}")
+            return "\n".join(lines)
         if isinstance(self.component, LED):
             led = self.component
             lines: list[str] = []
@@ -1789,13 +1798,14 @@ class ComponentItem(QGraphicsObject):
                         for it in sc.selectedItems()
                     )
                 bg_hex = "#0EA5E9" if peer_selected else ("#EF4444" if nl.is_ground_label else "#D97706")
-                flag_rect = QRectF(-9.0, -9.0, 32.0, 18.0)
+                flag_w = max(32.0, min(72.0, len(nl.net_name) * 6.5 + 10.0))
+                flag_rect = QRectF(-9.0, -9.0, flag_w, 18.0)
                 painter.setPen(QPen(QColor("#38BDF8" if peer_selected else "#F8FAFC"), 1.6 if peer_selected else 0.8))
                 painter.setBrush(QColor(bg_hex))
                 painter.drawRoundedRect(flag_rect, 3.0, 3.0)
                 painter.setPen(QColor("#FFFFFF"))
                 painter.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
-                painter.drawText(flag_rect, Qt.AlignmentFlag.AlignCenter, nl.net_name[:6])
+                painter.drawText(flag_rect, Qt.AlignmentFlag.AlignCenter, nl.net_name[:10])
 
             if (
                 len(self.metadata.terminals) >= 3

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Callable
 import math
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -82,11 +82,13 @@ class QuickValueDialog(QDialog):
         component: Component,
         *,
         on_apply: Callable[[dict[str, float], bool], None] | None = None,
+        scene: object | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.component: Component = component
         self._on_apply = on_apply
+        self._scene = scene
         self._param_specs: tuple[ComponentParameter, ...] = (
             component.get_editable_parameters()
         )
@@ -95,17 +97,25 @@ class QuickValueDialog(QDialog):
         self.snap_buttons: dict[str, QPushButton] = {}
         self.applied_values: dict[str, float] = {}
 
-        self.setWindowTitle(f"Edit {component.name} ({component.component_type})")
+        if isinstance(component, NetLabel):
+            self.setWindowTitle(f"Net Label Properties — {component.name}")
+        else:
+            self.setWindowTitle(f"Edit {component.name} ({component.component_type})")
         self.setMinimumWidth(380)
 
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(14, 14, 14, 14)
         root_layout.setSpacing(10)
 
-        header = QLabel(
-            f"<b>{component.name}</b> — Enter values using engineering prefixes "
-            "(`p`, `n`, `u`, `m`, `k`/`K`, `M`/`meg`, `G`):"
+        header_text = (
+            f"<b>{component.name}</b> — Enter a virtual net name (case-insensitive) or choose a preset:"
+            if isinstance(component, NetLabel)
+            else (
+                f"<b>{component.name}</b> — Enter values using engineering prefixes "
+                "(`p`, `n`, `u`, `m`, `k`/`K`, `M`/`meg`, `G`):"
+            )
         )
+        header = QLabel(header_text)
         header.setWordWrap(True)
         root_layout.addWidget(header)
 
@@ -134,6 +144,8 @@ class QuickValueDialog(QDialog):
         self.transformer_ideal_cb: QCheckBox | None = None
         self.net_label_name_edit: QLineEdit | None = None
         self.net_label_preset_buttons: dict[str, QPushButton] = {}
+        self.net_label_peer_count_label: QLabel | None = None
+        self.net_label_explanation_label: QLabel | None = None
         self.gate_family_combo: QComboBox | None = None
         self.gate_initial_combo: QComboBox | None = None
         self.gate_family_hint_lbl: QLabel | None = None
@@ -271,7 +283,7 @@ class QuickValueDialog(QDialog):
             nl_container = QWidget(self)
             nl_vbox = QVBoxLayout(nl_container)
             nl_vbox.setContentsMargins(0, 0, 0, 0)
-            nl_vbox.setSpacing(4)
+            nl_vbox.setSpacing(6)
             self.net_label_name_edit = QLineEdit(component.net_name, nl_container)
             self.net_label_name_edit.setObjectName("net_label_name_edit")
             self.net_label_name_edit.setPlaceholderText("e.g. VCC, VOUT, CLK, GND...")
@@ -290,7 +302,38 @@ class QuickValueDialog(QDialog):
                 self.net_label_preset_buttons[preset] = pbtn
                 preset_row.addWidget(pbtn)
             nl_vbox.addLayout(preset_row)
+
+            self.net_label_peer_count_label = QLabel("", nl_container)
+            self.net_label_peer_count_label.setObjectName("net_label_peer_count_label")
+            self.net_label_peer_count_label.setStyleSheet(
+                "color: #38BDF8; font-size: 11px; font-weight: 600;"
+            )
+            self.net_label_peer_count_label.setWordWrap(True)
+            nl_vbox.addWidget(self.net_label_peer_count_label)
+
+            self.net_label_explanation_label = QLabel(
+                "<b>What is a Net Label?</b> A Net Label acts like an invisible wire. "
+                "Any Net Labels with the same name (case-insensitive) are electrically "
+                "connected together with zero resistance — no physical wire needed.<br>"
+                "<i>Tip: Naming a label <b>GND</b> or <b>0</b> connects it directly to Ground.</i>",
+                nl_container,
+            )
+            self.net_label_explanation_label.setObjectName("net_label_explanation_label")
+            self.net_label_explanation_label.setWordWrap(True)
+            self.net_label_explanation_label.setStyleSheet(
+                "background: rgba(56, 189, 248, 0.10); "
+                "border: 1px solid rgba(56, 189, 248, 0.35); "
+                "border-radius: 5px; padding: 8px; font-size: 11px;"
+            )
+            nl_vbox.addWidget(self.net_label_explanation_label)
             form.addRow("Net Name:", nl_container)
+
+            self.net_label_name_edit.textChanged.connect(self._update_net_label_peer_counter)
+            self.net_label_name_edit.returnPressed.connect(self._on_ok_clicked)
+            self._update_net_label_peer_counter(component.net_name)
+            self.net_label_name_edit.selectAll()
+            self.net_label_name_edit.setFocus()
+            QTimer.singleShot(0, self._focus_net_label_input)
 
         for spec in self._param_specs:
             field_container = QWidget(self)
@@ -1243,6 +1286,46 @@ class QuickValueDialog(QDialog):
         edit.setText(formatted)
         self._clear_error()
         return snapped
+
+    def _focus_net_label_input(self) -> None:
+        if self.net_label_name_edit is not None:
+            self.net_label_name_edit.setFocus()
+            self.net_label_name_edit.selectAll()
+
+    def _update_net_label_peer_counter(self, text: str) -> None:
+        if self.net_label_peer_count_label is None:
+            return
+        raw = str(text or "").strip()
+        norm = raw.upper()
+        if not raw:
+            self.net_label_peer_count_label.setText("Enter a non-empty net name.")
+            return
+        peers = 0
+        if self._scene is not None and hasattr(self._scene, "placed_items"):
+            for it in getattr(self._scene, "placed_items", ()):
+                c = getattr(it, "component", None)
+                if (
+                    isinstance(c, NetLabel)
+                    and c is not self.component
+                    and c.normalized_net_name == norm
+                ):
+                    peers += 1
+        if norm in ("GND", "0") and peers == 0:
+            self.net_label_peer_count_label.setText(
+                f"Connects '{raw}' directly to Ground (0 V)."
+            )
+        elif peers == 1:
+            self.net_label_peer_count_label.setText(
+                f"Connects to 1 other '{raw}' label in this circuit."
+            )
+        elif peers > 1:
+            self.net_label_peer_count_label.setText(
+                f"Connects to {peers} other '{raw}' labels in this circuit."
+            )
+        else:
+            self.net_label_peer_count_label.setText(
+                f"Place another '{raw}' label anywhere to connect wirelessly."
+            )
 
     def _show_error(self, message: str) -> None:
         self.error_label.setText(message)

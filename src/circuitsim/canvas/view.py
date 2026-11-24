@@ -29,6 +29,7 @@ from circuitsim.canvas.symbol_geometry import GRID_PITCH_PX, snap_to_grid
 from circuitsim.canvas.wire_item import JunctionItem, WireItem
 from circuitsim.components.mcu import MCUBlock
 from circuitsim.components.function_generator import FunctionGenerator
+from circuitsim.components.net_label import NetLabel
 from circuitsim.components.oscilloscope import Oscilloscope
 from circuitsim.components.potentiometer import Potentiometer
 from circuitsim.components.power import Fuse
@@ -533,7 +534,7 @@ class CircuitView(QGraphicsView):
             return self.open_oscilloscope_dialog(item)
         if isinstance(comp, FunctionGenerator):
             return self.open_function_generator_dialog(item)
-        if not comp.get_editable_parameters() and not isinstance(comp, Switch):
+        if not comp.get_editable_parameters() and not isinstance(comp, (Switch, NetLabel)):
             return False
 
         def _on_apply(parsed_map: dict[str, float], show_val: bool) -> None:
@@ -541,7 +542,12 @@ class CircuitView(QGraphicsView):
                 item, parsed_map, show_value=show_val
             )
 
-        dlg = QuickValueDialog(comp, on_apply=_on_apply, parent=self.window())
+        dlg = QuickValueDialog(
+            comp,
+            on_apply=_on_apply,
+            scene=self.circuit_scene,
+            parent=self.window(),
+        )
         dlg.exec()
         if isinstance(comp, Switch):
             item.animate_switch_state(comp.closed)
@@ -1024,7 +1030,12 @@ class CircuitView(QGraphicsView):
 
         if len(selected_comps) == 1:
             target_comp = selected_comps[0]
-            act_edit = QAction("Properties...\tDouble-Click", menu)
+            edit_caption = (
+                "Rename / Properties...\tDouble-Click"
+                if isinstance(target_comp.component, NetLabel)
+                else "Properties...\tDouble-Click"
+            )
+            act_edit = QAction(edit_caption, menu)
             act_edit.triggered.connect(
                 lambda: self.open_quick_edit_for_item(target_comp)
             )

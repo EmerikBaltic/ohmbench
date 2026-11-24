@@ -1525,7 +1525,9 @@ class MainWindow(QMainWindow):
             isinstance(param_map, dict)
             and self._sim_state in (SimulationState.RUNNING, SimulationState.PAUSED)
         ):
-            if len(param_map) > 1:
+            if "net_name" in param_map:
+                self._sync_schematic_to_worker()
+            elif len(param_map) > 1:
                 self.sim_controller.update_component_parameter(
                     comp_name, "__batch__", dict(param_map)
                 )
@@ -2242,6 +2244,12 @@ class MainWindow(QMainWindow):
             extra_live = "\n  • Info: Transformers block steady DC; use an AC Voltage Source to transform voltage."
         elif comp.component_type == "seven_seg_display":
             extra_live = "\n  • Pinout: 4-bit Hex/BCD inputs: D0(1), D1(2), D2(4), D3(8) — no GND pin needed"
+        elif comp.component_type == "net_label":
+            net_nm = getattr(comp, "net_name", "VCC")
+            extra_live = (
+                f"\n  • Virtual Wire: Connects all Net Labels named '{net_nm}' "
+                "(case-insensitive) with 0 Ω — no physical wire needed. Double-click to rename."
+            )
         if item.diagnostic_message:
             extra_live += f"\n  • Diagnostic: {item.diagnostic_message}"
 

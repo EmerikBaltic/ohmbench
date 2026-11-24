@@ -749,7 +749,7 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | Item | Description | Status | Notes |
 | :--- | :--- | :--- | :--- |
 | `O0` | Create `phase-o-community-suite` branch, Phase O queue in `PROGRESS.md` & `tests/test_o_community_suite.py` | `[x]` | Done |
-| `O1` | `NetLabel` double-click properties / renaming, peer match counter & built-in explanation | `[ ]` | |
+| `O1` | `NetLabel` double-click properties / renaming, peer match counter & built-in explanation | `[x]` | Done (`9 passed in 2.69s`) |
 | `O2` | Custom Ohmbench app icon (`ohmbench.svg`/`.ico`) & razor-sharp 3× HiDPI palette icons | `[ ]` | |
 | `O3` | Built-in real-world "Jellybean" component preset library (`part_presets.py` & `QuickValueDialog`) | `[ ]` | |
 | `O4` | Momentary Push-Button (`NO`/`NC`), 3-pin SPDT toggle switch & 5-pin center-tap transformer | `[ ]` | |

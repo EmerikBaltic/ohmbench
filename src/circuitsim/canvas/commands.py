@@ -517,6 +517,7 @@ class EditComponentParametersCommand(QUndoCommand):
         comp.show_value = show_val
         self.item.live_display_value = None
         self.item.setToolTip(self.item.get_live_tooltip(is_running=False))
+        self.item.prepareGeometryChange()
         self.item.update()
         if hasattr(comp, "normalized_net_name"):
             self.scene.refresh_connectivity_visuals()
