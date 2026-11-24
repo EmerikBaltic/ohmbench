@@ -93,6 +93,7 @@ def run_demo() -> int:
 def run_gui() -> int:
     """Launch the interactive PySide6 desktop main window."""
     from PySide6.QtWidgets import QApplication
+    from circuitsim.app.app_icon import load_app_icon
     from circuitsim.app.crash_handler import install_global_exception_hook
     from circuitsim.app.main_window import MainWindow
     from circuitsim.app.settings import (
@@ -103,6 +104,7 @@ def run_gui() -> int:
 
     configure_qt_identity()
     app = QApplication.instance() or QApplication(sys.argv)
+    app.setWindowIcon(load_app_icon())
     migrate_legacy_data_files(get_default_data_dir())
     install_global_exception_hook()
     window = MainWindow()

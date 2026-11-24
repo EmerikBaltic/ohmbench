@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from circuitsim.app.app_icon import get_app_icon_paths, load_app_icon
 from circuitsim.app.palette_dock import ComponentPaletteWidget
 from circuitsim.app.problems_panel import ProblemsDock
 from circuitsim.app.settings import AppSettings, DEFAULT_SHORTCUTS
@@ -170,6 +171,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} — {APP_SUBTITLE}")
+        self.setWindowIcon(load_app_icon())
         self.resize(1360, 840)
 
         self.settings: AppSettings = (
@@ -1179,7 +1181,14 @@ class MainWindow(QMainWindow):
 
     def _show_about_dialog(self) -> None:
         version = get_app_version()
+        png_path = get_app_icon_paths().get("png")
+        logo_html = (
+            f"<p><img src='{png_path.as_posix()}' width='48' height='48'></p>"
+            if png_path is not None and png_path.is_file()
+            else ""
+        )
         text = (
+            f"{logo_html}"
             f"<h3>{APP_NAME} v{version}</h3>"
             f"<p>{APP_DESCRIPTION}</p>"
             f"<p><b>License:</b> {LICENSE_NAME}</p>"

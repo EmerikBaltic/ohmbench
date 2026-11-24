@@ -90,3 +90,67 @@ def test_o1_net_label_double_click_rename_dialog_and_explanation(
     assert "virtual wire" in tip or "invisible wire" in tip
     view.close()
 
+
+def test_o2_app_icon_and_hidpi_sharp_palette_icons(
+    qapp: QApplication, tmp_path
+) -> None:
+    from pathlib import Path
+
+    import numpy as np
+    from PySide6.QtCore import QSize
+
+    from circuitsim.app.app_icon import get_app_icon_paths, load_app_icon
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.app.settings import AppSettings
+    from circuitsim.app.themes import ThemeMode
+    from circuitsim.canvas.symbol_renderer import SymbolLibrary
+    from circuitsim.components.factory import KNOWN_COMPONENT_TYPES
+
+    paths = get_app_icon_paths()
+    assert paths["svg"].is_file() and paths["svg"].stat().st_size > 100
+    assert paths["png"].is_file() and paths["png"].stat().st_size > 500
+    assert paths["ico"].is_file() and paths["ico"].stat().st_size > 500
+
+    icon = load_app_icon()
+    assert not icon.isNull()
+
+    spec_text = (
+        Path(__file__).resolve().parents[1] / "packaging" / "ohmbench.spec"
+    ).read_text(encoding="utf-8")
+    assert "ohmbench.ico" in spec_text
+
+    win = MainWindow(settings=AppSettings(data_dir=tmp_path / "settings"))
+    try:
+        assert not win.windowIcon().isNull()
+        assert win.palette_widget.tree.iconSize() == QSize(44, 28)
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._switch_modified = False
+        win.close()
+        qapp.processEvents()
+
+    lib = SymbolLibrary()
+    for theme in (ThemeMode.DARK, ThemeMode.LIGHT):
+        for cid in KNOWN_COMPONENT_TYPES:
+            p_icon = lib.create_palette_icon(cid, theme=theme, size=(44, 28))
+            assert not p_icon.isNull()
+            pm = p_icon.pixmap(QSize(44, 28), 3.0)
+            assert pm.width() == 132 and pm.height() == 84
+            assert pm.devicePixelRatio() == pytest.approx(3.0)
+
+            img = pm.toImage()
+            buf = img.constBits()
+            arr = np.frombuffer(
+                buf, dtype=np.uint8, count=img.height() * img.bytesPerLine()
+            ).reshape(img.height(), img.bytesPerLine())
+            rgba = arr[:, : img.width() * 4].reshape(img.height(), img.width(), 4)
+            alpha = rgba[:, :, 3]
+            non_zero = int((alpha > 20).sum())
+            assert non_zero > 40, f"{cid} palette icon looks empty ({non_zero} px)"
+            # Verify no hard clipping on the outer 1-px border
+            assert int((alpha[0, :] > 128).sum()) == 0, f"{cid} clipped top edge"
+            assert int((alpha[-1, :] > 128).sum()) == 0, f"{cid} clipped bottom edge"
+            assert int((alpha[:, 0] > 128).sum()) == 0, f"{cid} clipped left edge"
+            assert int((alpha[:, -1] > 128).sum()) == 0, f"{cid} clipped right edge"
+
+
