@@ -30,7 +30,7 @@ if TYPE_CHECKING:
         PointPx,
         WireSpec,
     )
-from circuitsim.components.base import Component
+from circuitsim.components.base import Component, coerce_component_parameter_value
 from circuitsim.components.capacitor import Capacitor
 from circuitsim.components.function_generator import FunctionGenerator
 from circuitsim.components.led import LED
@@ -1049,7 +1049,7 @@ class SimulationSession:
                         try:
                             comp.set_parameter_value(k, v)  # type: ignore[arg-type]
                         except (KeyError, TypeError):
-                            setattr(comp, k, v)
+                            setattr(comp, k, coerce_component_parameter_value(comp, k, v))
         elif param_key == "is_ideal":
             comp.is_ideal = bool(raw_value)
         elif param_key == "family" and isinstance(comp, LogicGate):
@@ -1058,7 +1058,11 @@ class SimulationSession:
             try:
                 comp.set_parameter_value(param_key, raw_value)  # type: ignore[arg-type]
             except (KeyError, TypeError):
-                setattr(comp, param_key, raw_value)
+                setattr(
+                    comp,
+                    param_key,
+                    coerce_component_parameter_value(comp, param_key, raw_value),
+                )
         if isinstance(comp, Fuse):
             comp.max_current = comp.rating_amps
             if comp.rating_amps > prev_rating:

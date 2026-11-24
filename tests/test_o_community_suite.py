@@ -702,6 +702,131 @@ def test_o2b_palette_icons_never_overflow_row_and_have_clean_margins(
             qapp.processEvents()
 
 
+def test_o7c_counter4bit_float_count_and_open_circuit_no_crash(
+    qapp: QApplication, tmp_path
+) -> None:
+    """O7c: Coerce float initial_count/count to int and open .circ files with Counter4Bit safely."""
+    import ast
+    import json
+    from pathlib import Path
+
+    from PySide6.QtCore import QPointF
+
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.app.settings import AppSettings
+    from circuitsim.canvas.connectivity import PlacedComponentSpec
+    from circuitsim.components.mcu import MCUBlock
+    from circuitsim.components.sequential import (
+        Counter4Bit,
+        DFlipFlop,
+        JKFlipFlop,
+        SevenSegDisplay,
+    )
+    from circuitsim.io.circ_serializer import (
+        CircuitDocument,
+        dumps_document,
+        loads_document,
+    )
+
+    # 0. Verify Qt-free guarantee on sequential.py, base.py, and circ_serializer.py
+    repo_root = Path(__file__).resolve().parent.parent
+    for rel_path in (
+        "src/circuitsim/components/sequential.py",
+        "src/circuitsim/components/base.py",
+        "src/circuitsim/io/circ_serializer.py",
+    ):
+        tree = ast.parse((repo_root / rel_path).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert not alias.name.startswith(("PySide6", "PyQt")), alias.name
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                assert not node.module.startswith(("PySide6", "PyQt")), node.module
+
+    # 1. Direct Counter4Bit / sequential / MCU float resilience
+    cnt = Counter4Bit("CNT4", initial_count=3.0)
+    assert isinstance(cnt.initial_count, int) and cnt.initial_count == 3
+    assert isinstance(cnt.count, int) and cnt.count == 3
+
+    cnt.initial_count = 7.0  # type: ignore[assignment]
+    cnt.count = 7.0  # type: ignore[assignment]
+    cnt.reset_state()
+    cnt._sync_outputs()
+    assert isinstance(cnt.count, int) and cnt.count == 7
+    assert cnt.display_value == "0x7 (0111)"
+
+    dff = DFlipFlop("DFF1", initial_q=1.0)  # type: ignore[arg-type]
+    assert dff.initial_q is True and dff.state_q is True
+    jk = JKFlipFlop("JK1", initial_q=1.0)  # type: ignore[arg-type]
+    assert jk.initial_q is True and jk.state_q is True
+    seg = SevenSegDisplay("SEG1")
+    seg.value_nibble = 10.0  # type: ignore[assignment]
+    assert isinstance(seg.value_nibble, int) and seg.decoded_hex_char == "A"
+    mcu = MCUBlock("U1", adc_bits=10.0)  # type: ignore[arg-type]
+    mcu.adc_bits = 12.0  # type: ignore[assignment]
+    assert isinstance(mcu.adc_bits, int) and mcu.adc_bits == 12
+    assert mcu.read_adc("A0") == 0
+
+    # 2. .circ serializer preserves int AND accepts legacy float initial_count JSON
+    raw_doc = CircuitDocument(
+        placed=[PlacedComponentSpec(component=cnt, center_px=(100.0, 100.0))]
+    )
+    saved_json = dumps_document(raw_doc)
+    payload = json.loads(saved_json)
+    assert isinstance(payload["components"][0]["settings"]["initial_count"], int)
+    assert payload["components"][0]["settings"]["initial_count"] == 7
+
+    payload["components"][0]["settings"]["initial_count"] = 9.0
+    loaded_legacy = loads_document(json.dumps(payload))
+    loaded_cnt = loaded_legacy.placed[0].component
+    assert isinstance(loaded_cnt, Counter4Bit)
+    assert isinstance(loaded_cnt.initial_count, int) and loaded_cnt.initial_count == 9
+    assert isinstance(loaded_cnt.count, int) and loaded_cnt.count == 9
+
+    # 3. MainWindow place, edit_component_parameters(float), save, open_path() -> stop_simulation()
+    win = MainWindow(settings=AppSettings(data_dir=tmp_path / "settings"))
+    try:
+        scene = win.circuit_scene
+        c_item = scene.place_new_component("counter_4bit", QPointF(0, 0))
+        scene.place_new_component("seven_seg_display", QPointF(160, 0))
+        scene.place_new_component("d_flipflop", QPointF(0, 120))
+        scene.place_new_component("jk_flipflop", QPointF(160, 120))
+        assert isinstance(c_item.component, Counter4Bit)
+
+        scene.edit_component_parameters(c_item, {"initial_count": 5.0, "count": 5.0})
+        assert isinstance(c_item.component.initial_count, int)
+        assert isinstance(c_item.component.count, int)
+        assert c_item.component.initial_count == 5
+
+        circ_path = tmp_path / "cnt4_test.circ"
+        assert win.save_to_path(circ_path) is True
+
+        # Inject legacy float value into v2 saved file to exercise open_path() under both integer and float files
+        raw_v2 = json.loads(circ_path.read_text(encoding="utf-8"))
+        for comp_entry in raw_v2["components"]:
+            if comp_entry["type"] == "counter_4bit":
+                comp_entry["settings"]["initial_count"] = 6.0
+        legacy_path = tmp_path / "cnt4_legacy_float.circ"
+        legacy_path.write_text(json.dumps(raw_v2, indent=2), encoding="utf-8")
+
+        assert win.open_path(circ_path) is True
+        assert win.open_path(legacy_path) is True
+
+        opened_cnt = next(
+            it.component
+            for it in win.circuit_scene.placed_items
+            if isinstance(it.component, Counter4Bit)
+        )
+        assert isinstance(opened_cnt.initial_count, int)
+        assert isinstance(opened_cnt.count, int)
+        assert opened_cnt.count == 6
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._switch_modified = False
+        win.close()
+        qapp.processEvents()
+
+
 
 
 

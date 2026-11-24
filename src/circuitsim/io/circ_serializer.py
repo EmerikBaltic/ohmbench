@@ -44,6 +44,7 @@ from circuitsim.components.factory import (
     create_default_component_model,
 )
 from circuitsim.components.logic_gate import LogicGate
+from circuitsim.components.sequential import DigitalSequentialBlock
 
 FORMAT_NAME: str = "circuitsim"
 ACCEPTED_FORMAT_NAMES: tuple[str, ...] = ("circuitsim", "ohmbench")
@@ -52,7 +53,7 @@ VALID_ROTATIONS: tuple[int, ...] = (0, 90, 180, 270)
 VALID_THEMES: tuple[str, ...] = ("dark", "light")
 
 # Settings that are not in `get_editable_parameters()` but must survive a save.
-# kind: "float", "float_or_none", "bool", "str"
+# kind: "int", "float", "float_or_none", "bool", "str"
 _EXTRA_SETTINGS: dict[str, dict[str, str]] = {
     "switch": {
         "closed": "bool",
@@ -245,7 +246,12 @@ def _component_to_dict(spec: PlacedComponentSpec) -> dict[str, Any]:
     parameters: dict[str, Any] = {}
     for p in comp.get_editable_parameters():
         raw = getattr(comp, p.key)
-        parameters[p.key] = None if raw is None else float(raw)
+        if raw is None:
+            parameters[p.key] = None
+        elif isinstance(raw, int) and not isinstance(raw, bool):
+            parameters[p.key] = int(raw)
+        else:
+            parameters[p.key] = float(raw)
 
     settings: dict[str, Any] = {}
     for key, kind in _EXTRA_SETTINGS.get(ctype, {}).items():
@@ -254,6 +260,8 @@ def _component_to_dict(spec: PlacedComponentSpec) -> dict[str, Any]:
             settings[key] = bool(raw)
         elif kind == "str":
             settings[key] = str(getattr(raw, "value", raw))
+        elif kind == "int":
+            settings[key] = 0 if raw is None else int(round(float(raw)))
         else:
             settings[key] = None if raw is None else float(raw)
     if ctype == "custom_macro" and hasattr(comp, "macro_def"):
@@ -375,6 +383,11 @@ def _apply_setting(comp: Component, ctype: str, key: str, kind: str, value: Any,
             raise CircuitFileError(
                 f"{who}: '{value}' is not a valid value for '{key}'."
             ) from exc
+    elif kind == "int":
+        if _is_number(value):
+            setattr(comp, key, int(round(float(value))))
+        else:
+            raise CircuitFileError(f"{who}: setting '{key}' must be an integer.")
     else:
         if value is None and kind == "float_or_none":
             setattr(comp, key, None)
@@ -459,7 +472,7 @@ def _component_from_dict(entry: object, index: int) -> PlacedComponentSpec:
             raise CircuitFileError(f"{who} has an unknown setting '{key}'.")
         _apply_setting(comp, ctype, key, allowed_extra[key], value, who)
 
-    if isinstance(comp, LogicGate):
+    if isinstance(comp, (LogicGate, DigitalSequentialBlock)):
         comp.reset_state()
 
     center = _require_point(d.get("center_px"), f"{who}: 'center_px'")

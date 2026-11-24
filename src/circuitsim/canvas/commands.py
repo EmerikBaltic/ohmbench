@@ -9,6 +9,7 @@ from PySide6.QtCore import QPointF
 from PySide6.QtGui import QUndoCommand
 
 from circuitsim.canvas.connectivity import PointPx, normalize_point_px
+from circuitsim.components.base import coerce_component_parameter_value
 from circuitsim.components.logic_gate import LogicGate
 
 if TYPE_CHECKING:
@@ -500,7 +501,7 @@ class EditComponentParametersCommand(QUndoCommand):
                 if k in param_keys:
                     comp.set_parameter_value(k, raw_val)  # type: ignore[arg-type]
                 elif hasattr(comp, k):
-                    setattr(comp, k, raw_val)
+                    setattr(comp, k, coerce_component_parameter_value(comp, k, raw_val))
             if comp.component_type == "fuse":
                 comp.max_current = float(getattr(comp, "rating_amps", comp.max_current))
                 if not getattr(comp, "is_blown", False):
@@ -527,7 +528,10 @@ class EditComponentParametersCommand(QUndoCommand):
             if isinstance(v, bool):
                 emitted_params[k] = v
             elif isinstance(v, (int, float)):
-                emitted_params[k] = float(v)
+                coerced = coerce_component_parameter_value(comp, k, v)
+                emitted_params[k] = (
+                    coerced if isinstance(coerced, int) else float(v)
+                )
             else:
                 emitted_params[k] = v
         self.scene.component_parameters_edited.emit(comp.name, emitted_params)

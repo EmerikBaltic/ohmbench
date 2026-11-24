@@ -27,6 +27,26 @@ _SEVEN_SEG_TABLE: dict[int, tuple[str, ...]] = {
 }
 
 
+def _coerce_nibble(value: object) -> int:
+    """Coerce any numeric, bool, or engineering-string value into a 4-bit integer `0..15`."""
+    if isinstance(value, bool):
+        return 1 if value else 0
+    if isinstance(value, int):
+        return value & 0xF
+    if isinstance(value, float):
+        return int(round(value)) & 0xF
+    return int(round(parse_engineering_value(str(value)))) & 0xF
+
+
+def _coerce_bool(value: object) -> bool:
+    """Coerce bool, numeric, or logic-state string to a Python `bool`."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(int(round(value)))
+    return str(value).strip().lower() in ("1", "true", "high", "yes", "on")
+
+
 class DigitalSequentialBlock(Component):
     """Shared CMOS sequential digital macromodel base class (10 MOhm inputs, 25 Ohm outputs)."""
 
@@ -118,9 +138,25 @@ class DFlipFlop(DigitalSequentialBlock):
             node_q_bar or f"{name}_Q_BAR",
         )
         super().__init__(name, nodes, **kwargs)
-        self.initial_q: bool = bool(initial_q)
-        self.state_q: bool = bool(initial_q)
+        self._initial_q: bool = _coerce_bool(initial_q)
+        self._state_q: bool = self._initial_q
         self._sync_outputs()
+
+    @property
+    def initial_q(self) -> bool:
+        return self._initial_q
+
+    @initial_q.setter
+    def initial_q(self, value: object) -> None:
+        self._initial_q = _coerce_bool(value)
+
+    @property
+    def state_q(self) -> bool:
+        return self._state_q
+
+    @state_q.setter
+    def state_q(self, value: object) -> None:
+        self._state_q = _coerce_bool(value)
 
     @property
     def component_type(self) -> str:
@@ -131,13 +167,13 @@ class DFlipFlop(DigitalSequentialBlock):
         return f"Q={'1' if self.state_q else '0'}"
 
     def _sync_outputs(self) -> bool:
-        c1 = self._update_drive("Q", self.state_q)
-        c2 = self._update_drive("Q_BAR", not self.state_q)
+        c1 = self._update_drive("Q", bool(self._state_q))
+        c2 = self._update_drive("Q_BAR", not bool(self._state_q))
         return c1 or c2
 
     def reset_state(self) -> None:
         super().reset_state()
-        self.state_q = self.initial_q
+        self._state_q = bool(self._initial_q)
         self._sync_outputs()
 
     def step_sequential(self, node_voltages: Mapping[str, float]) -> bool:
@@ -191,9 +227,25 @@ class JKFlipFlop(DigitalSequentialBlock):
             node_q_bar or f"{name}_Q_BAR",
         )
         super().__init__(name, nodes, **kwargs)
-        self.initial_q: bool = bool(initial_q)
-        self.state_q: bool = bool(initial_q)
+        self._initial_q: bool = _coerce_bool(initial_q)
+        self._state_q: bool = self._initial_q
         self._sync_outputs()
+
+    @property
+    def initial_q(self) -> bool:
+        return self._initial_q
+
+    @initial_q.setter
+    def initial_q(self, value: object) -> None:
+        self._initial_q = _coerce_bool(value)
+
+    @property
+    def state_q(self) -> bool:
+        return self._state_q
+
+    @state_q.setter
+    def state_q(self, value: object) -> None:
+        self._state_q = _coerce_bool(value)
 
     @property
     def component_type(self) -> str:
@@ -204,13 +256,13 @@ class JKFlipFlop(DigitalSequentialBlock):
         return f"Q={'1' if self.state_q else '0'}"
 
     def _sync_outputs(self) -> bool:
-        c1 = self._update_drive("Q", self.state_q)
-        c2 = self._update_drive("Q_BAR", not self.state_q)
+        c1 = self._update_drive("Q", bool(self._state_q))
+        c2 = self._update_drive("Q_BAR", not bool(self._state_q))
         return c1 or c2
 
     def reset_state(self) -> None:
         super().reset_state()
-        self.state_q = self.initial_q
+        self._state_q = bool(self._initial_q)
         self._sync_outputs()
 
     def step_sequential(self, node_voltages: Mapping[str, float]) -> bool:
@@ -259,7 +311,7 @@ class Counter4Bit(DigitalSequentialBlock):
         node_q2: str | None = None,
         node_q3: str | None = None,
         *,
-        initial_count: int = 0,
+        initial_count: int | float | str = 0,
         **kwargs: Any,
     ) -> None:
         nodes = (
@@ -271,9 +323,25 @@ class Counter4Bit(DigitalSequentialBlock):
             node_q3 or f"{name}_Q3",
         )
         super().__init__(name, nodes, **kwargs)
-        self.initial_count: int = int(initial_count) & 0xF
-        self.count: int = self.initial_count
+        self._initial_count: int = _coerce_nibble(initial_count)
+        self._count: int = self._initial_count
         self._sync_outputs()
+
+    @property
+    def initial_count(self) -> int:
+        return self._initial_count
+
+    @initial_count.setter
+    def initial_count(self, value: object) -> None:
+        self._initial_count = _coerce_nibble(value)
+
+    @property
+    def count(self) -> int:
+        return self._count
+
+    @count.setter
+    def count(self, value: object) -> None:
+        self._count = _coerce_nibble(value)
 
     @property
     def component_type(self) -> str:
@@ -281,18 +349,20 @@ class Counter4Bit(DigitalSequentialBlock):
 
     @property
     def display_value(self) -> str:
-        return f"0x{self.count:X} ({self.count:04b})"
+        cnt = _coerce_nibble(self._count)
+        return f"0x{cnt:X} ({cnt:04b})"
 
     def _sync_outputs(self) -> bool:
+        cnt = _coerce_nibble(self._count)
         changed = False
         for bit_idx, pin in enumerate(self.OUTPUT_PINS):
-            if self._update_drive(pin, bool((self.count >> bit_idx) & 1)):
+            if self._update_drive(pin, bool((cnt >> bit_idx) & 1)):
                 changed = True
         return changed
 
     def reset_state(self) -> None:
         super().reset_state()
-        self.count = self.initial_count
+        self._count = _coerce_nibble(self._initial_count)
         self._sync_outputs()
 
     def step_sequential(self, node_voltages: Mapping[str, float]) -> bool:
@@ -302,9 +372,9 @@ class Counter4Bit(DigitalSequentialBlock):
         self._prev_clk = curr_clk
 
         if rst_hi:
-            self.count = 0
+            self._count = 0
         elif rising:
-            self.count = (self.count + 1) & 0xF
+            self._count = (_coerce_nibble(self._count) + 1) & 0xF
         return self._sync_outputs()
 
     def to_dict(self) -> dict[str, Any]:
@@ -314,7 +384,7 @@ class Counter4Bit(DigitalSequentialBlock):
             "v_threshold": self.v_threshold,
             "r_in": self.r_in,
             "r_out": self.r_out,
-            "initial_count": self.initial_count,
+            "initial_count": _coerce_nibble(self._initial_count),
         }
 
 
@@ -341,9 +411,20 @@ class SevenSegDisplay(DigitalSequentialBlock):
         )
         kwargs.setdefault("v_threshold", 2.0)
         super().__init__(name, nodes, **kwargs)
-        self.value_nibble: int = 0
+        self._value_nibble: int = 0
         self.decoded_hex_char: str = "0"
         self.active_segments: tuple[str, ...] = _SEVEN_SEG_TABLE[0]
+
+    @property
+    def value_nibble(self) -> int:
+        return self._value_nibble
+
+    @value_nibble.setter
+    def value_nibble(self, value: object) -> None:
+        nib = _coerce_nibble(value)
+        self._value_nibble = nib
+        self.decoded_hex_char = f"{nib:X}"
+        self.active_segments = _SEVEN_SEG_TABLE[nib]
 
     @property
     def component_type(self) -> str:
@@ -356,19 +437,15 @@ class SevenSegDisplay(DigitalSequentialBlock):
     def reset_state(self) -> None:
         super().reset_state()
         self.value_nibble = 0
-        self.decoded_hex_char = "0"
-        self.active_segments = _SEVEN_SEG_TABLE[0]
 
     def step_sequential(self, node_voltages: Mapping[str, float]) -> bool:
-        prev_nibble = self.value_nibble
+        prev_nibble = self._value_nibble
         nibble = 0
         for bit_idx, pin in enumerate(self.PIN_NAMES):
             if self._read_bit(node_voltages, pin):
                 nibble |= 1 << bit_idx
         self.value_nibble = nibble
-        self.decoded_hex_char = f"{nibble:X}"
-        self.active_segments = _SEVEN_SEG_TABLE[nibble]
-        return nibble != prev_nibble
+        return self._value_nibble != prev_nibble
 
     def to_dict(self) -> dict[str, Any]:
         return {

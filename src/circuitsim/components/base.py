@@ -10,6 +10,31 @@ from circuitsim.dialogs.value_parser import (
     parse_engineering_value,
 )
 
+INT_PARAMETER_KEYS: frozenset[str] = frozenset(
+    ("initial_count", "count", "modulus", "bits", "adc_bits")
+)
+
+
+def is_integer_parameter(comp: object | None, key: str) -> bool:
+    """Return True if attribute `key` on `comp` is an integer (excluding bool)."""
+    if key in INT_PARAMETER_KEYS:
+        return True
+    if comp is None:
+        return False
+    cur = getattr(comp, key, None)
+    return isinstance(cur, int) and not isinstance(cur, bool)
+
+
+def coerce_component_parameter_value(
+    comp: object | None, key: str, value: object
+) -> object:
+    """Preserve `int` when `key` represents an integer parameter on `comp`."""
+    if isinstance(value, bool):
+        return int(value) if is_integer_parameter(comp, key) else value
+    if isinstance(value, (int, float)) and is_integer_parameter(comp, key):
+        return int(round(float(value)))
+    return value
+
 
 @dataclass(frozen=True)
 class ComponentParameter:
@@ -367,7 +392,7 @@ class Component(ABC):
             return "0"
         return format_engineering_value(float(val), unit="")
 
-    def set_parameter_value(self, key: str, raw_value: float | str) -> float:
+    def set_parameter_value(self, key: str, raw_value: float | str) -> int | float:
         """Validate and set parameter `key` using the case-sensitive engineering parser."""
         params = {p.key: p for p in self.get_editable_parameters()}
         if key not in params:
@@ -389,8 +414,9 @@ class Component(ABC):
                 f"{spec.label} cannot be negative (got {raw_value!r})."
             )
 
-        setattr(self, key, parsed)
-        return parsed
+        value = coerce_component_parameter_value(self, key, parsed)
+        setattr(self, key, value)
+        return value  # type: ignore[return-value]
 
     def reset_state(self) -> None:
         """Reset transient or thermal state back to initial conditions."""

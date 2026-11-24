@@ -61,7 +61,7 @@ from circuitsim.canvas.symbol_geometry import (
 )
 from circuitsim.canvas.symbol_renderer import SymbolLibrary
 from circuitsim.canvas.wire_item import JunctionItem, WireItem
-from circuitsim.components.base import Component
+from circuitsim.components.base import Component, coerce_component_parameter_value
 from circuitsim.components.switch import Switch
 from circuitsim.dialogs.value_parser import format_engineering_value
 from circuitsim.engine.netlist import Circuit
@@ -3729,7 +3729,7 @@ class CircuitScene(QGraphicsScene):
                     comp.set_parameter_value(k, old_params[k])  # type: ignore[arg-type]
                 elif hasattr(comp, k):
                     old_params[k] = getattr(comp, k)
-                    parsed_new[k] = raw_val
+                    parsed_new[k] = coerce_component_parameter_value(comp, k, raw_val)
             if isinstance(comp, Fuse):
                 comp.is_blown = bool(was_blown)
                 comp.max_current = old_max_i

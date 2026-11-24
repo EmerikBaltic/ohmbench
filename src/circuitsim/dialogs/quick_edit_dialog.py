@@ -23,7 +23,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from circuitsim.components.base import Component, ComponentParameter
+from circuitsim.components.base import (
+    Component,
+    ComponentParameter,
+    coerce_component_parameter_value,
+)
 from circuitsim.components.capacitor import Capacitor
 from circuitsim.components.center_tap_transformer import CenterTapTransformer
 from circuitsim.components.inductor import Inductor
@@ -1232,7 +1236,9 @@ class QuickValueDialog(QDialog):
                     None,
                     f"{spec.label} cannot be negative (got {raw_text!r}).",
                 )
-            parsed_map[spec.key] = val
+            parsed_map[spec.key] = coerce_component_parameter_value(
+                self.component, spec.key, val
+            )
 
         if isinstance(self.component, NetLabel) and self.net_label_name_edit is not None:
             raw_nl = self.net_label_name_edit.text().strip()
@@ -1480,7 +1486,11 @@ class QuickValueDialog(QDialog):
                 if k in param_keys:
                     self.component.set_parameter_value(k, v)
                 elif hasattr(self.component, k):
-                    setattr(self.component, k, v)
+                    setattr(
+                        self.component,
+                        k,
+                        coerce_component_parameter_value(self.component, k, v),
+                    )
             self.component.show_value = show_val
 
         if (
