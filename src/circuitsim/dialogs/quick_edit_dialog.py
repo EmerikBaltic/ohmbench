@@ -31,6 +31,7 @@ from circuitsim.components.lightbulb import Lightbulb
 from circuitsim.components.logic_gate import LOGIC_FAMILY_PRESETS, LogicGate
 from circuitsim.components.meters import Ammeter, Voltmeter
 from circuitsim.components.net_label import NET_LABEL_PRESETS, NetLabel, normalize_net_label_name
+from circuitsim.components.part_presets import find_part_preset, get_presets_for_type
 from circuitsim.components.power import Transformer
 from circuitsim.components.resistor import Resistor
 from circuitsim.components.sources import ACVoltageSource, DCVoltageSource
@@ -146,6 +147,9 @@ class QuickValueDialog(QDialog):
         self.net_label_preset_buttons: dict[str, QPushButton] = {}
         self.net_label_peer_count_label: QLabel | None = None
         self.net_label_explanation_label: QLabel | None = None
+        self.part_preset_combo: QComboBox | None = None
+        self._selected_part_preset_number: str | None = None
+        self._updating_part_preset: bool = False
         self.gate_family_combo: QComboBox | None = None
         self.gate_initial_combo: QComboBox | None = None
         self.gate_family_hint_lbl: QLabel | None = None
@@ -184,6 +188,28 @@ class QuickValueDialog(QDialog):
 
         form = QFormLayout()
         form.setSpacing(8)
+
+        part_presets = get_presets_for_type(component.component_type)
+        if part_presets:
+            self.part_preset_combo = QComboBox(self)
+            self.part_preset_combo.setObjectName("part_preset_combo")
+            self.part_preset_combo.addItem("Custom / Manual", None)
+            existing_model = str(getattr(component, "model_name", "") or "").strip()
+            selected_idx = 0
+            for idx, preset in enumerate(part_presets, start=1):
+                self.part_preset_combo.addItem(
+                    f"{preset.part_number} — {preset.description}",
+                    preset.part_number,
+                )
+                alias = str(preset.extra_attrs.get("model_name", "") or "").strip()
+                if existing_model and existing_model in (preset.part_number, alias):
+                    selected_idx = idx
+                    self._selected_part_preset_number = alias or preset.part_number
+            self.part_preset_combo.setCurrentIndex(selected_idx)
+            self.part_preset_combo.currentIndexChanged.connect(
+                self._on_part_preset_changed
+            )
+            form.addRow("Part Library:", self.part_preset_combo)
 
         if isinstance(component, (Voltmeter, Ammeter)):
             self.meter_preset_combo = QComboBox(self)
@@ -1269,6 +1295,20 @@ class QuickValueDialog(QDialog):
                 if key == "max_power" and isinstance(self.component, Resistor):
                     parsed_map["power_rating"] = val
 
+        if self.part_preset_combo is not None:
+            part_num = self.part_preset_combo.currentData()
+            if part_num:
+                preset = find_part_preset(self.component.component_type, str(part_num))
+                if preset is not None:
+                    if isinstance(self.component, LED) and "color" in preset.extra_attrs:
+                        parsed_map["color_name"] = str(
+                            preset.extra_attrs.get("color_name", "Custom")
+                        )
+                        parsed_map["color"] = str(preset.extra_attrs["color"])
+                    parsed_map["model_name"] = str(
+                        preset.extra_attrs.get("model_name", preset.part_number)
+                    )
+
         return parsed_map, None
 
     def snap_parameter_to_e_series(self, key: str, series: str = "E24") -> float | None:
@@ -1286,6 +1326,39 @@ class QuickValueDialog(QDialog):
         edit.setText(formatted)
         self._clear_error()
         return snapped
+
+    def _on_part_preset_changed(self, _index: int = 0) -> None:
+        if self._updating_part_preset or self.part_preset_combo is None:
+            return
+        part_num = self.part_preset_combo.currentData()
+        if not part_num:
+            self._selected_part_preset_number = None
+            return
+        preset = find_part_preset(self.component.component_type, str(part_num))
+        if preset is None:
+            return
+        self._updating_part_preset = True
+        try:
+            self._selected_part_preset_number = str(
+                preset.extra_attrs.get("model_name", preset.part_number)
+            )
+            if self.led_color_combo is not None and "color_name" in preset.extra_attrs:
+                self.led_color_combo.setCurrentText(str(preset.extra_attrs["color_name"]))
+            for k, val in preset.parameters.items():
+                formatted = (
+                    f"{val:.4g}"
+                    if (val != 0.0 and (abs(val) < 1e-12 or abs(val) >= 1e12))
+                    else format_engineering_value(val, "", sig_figs=4).strip()
+                )
+                if k in self.inputs:
+                    self.inputs[k].setText(formatted)
+                if k in ("max_power", "max_power_w") and self.max_power_edit is not None:
+                    self.max_power_edit.setText(formatted)
+                if k == "max_current" and self.max_current_edit is not None:
+                    self.max_current_edit.setText(formatted)
+            self._clear_error()
+        finally:
+            self._updating_part_preset = False
 
     def _focus_net_label_input(self) -> None:
         if self.net_label_name_edit is not None:

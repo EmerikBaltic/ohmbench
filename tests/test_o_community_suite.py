@@ -154,3 +154,115 @@ def test_o2_app_icon_and_hidpi_sharp_palette_icons(
             assert int((alpha[:, -1] > 128).sum()) == 0, f"{cid} clipped right edge"
 
 
+def test_o3_jellybean_presets_populate_and_affect_physics(
+    qapp: QApplication,
+) -> None:
+    from circuitsim.canvas.component_item import format_component_value_summary
+    from circuitsim.components.bjt import NPNBJT
+    from circuitsim.components.diode import Diode, ZenerDiode
+    from circuitsim.components.ground import Ground
+    from circuitsim.components.led import LED
+    from circuitsim.components.mosfet import PMOS
+    from circuitsim.components.opamp import OpAmp
+    from circuitsim.components.part_presets import apply_part_preset, get_presets_for_type
+    from circuitsim.components.resistor import Resistor
+    from circuitsim.components.sources import DCVoltageSource
+    from circuitsim.dialogs.quick_edit_dialog import QuickValueDialog
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.engine.solver import MNASolver
+
+    # 1. All 8 semiconductor/active component families expose presets
+    for ctype in (
+        "diode",
+        "zener_diode",
+        "led",
+        "npn_bjt",
+        "pnp_bjt",
+        "nmos",
+        "pmos",
+        "opamp",
+    ):
+        assert len(get_presets_for_type(ctype)) >= 2, f"Missing presets for {ctype}"
+
+    # 2. QuickValueDialog combo populates fields and applies model_name + ratings cleanly
+    d_fast = Diode("D1", "n_a", "0")
+    dlg_d = QuickValueDialog(d_fast)
+    try:
+        assert dlg_d.part_preset_combo is not None
+        idx_schottky = dlg_d.part_preset_combo.findData("1N5819")
+        assert idx_schottky > 0
+        dlg_d.part_preset_combo.setCurrentIndex(idx_schottky)
+        dlg_d._on_ok_clicked()
+    finally:
+        dlg_d.close()
+    assert d_fast.model_name == "1N5819"
+    assert d_fast.bv == pytest.approx(40.0)
+    assert format_component_value_summary(d_fast) == "1N5819"
+
+    # Zener setter must preserve part number (1N4733A) and update canvas summary
+    dz = ZenerDiode("DZ1", "0", "out")
+    dlg_z = QuickValueDialog(dz)
+    try:
+        assert dlg_z.part_preset_combo is not None
+        idx_z = dlg_z.part_preset_combo.findData("1N4733A (5.1V)")
+        assert idx_z > 0
+        dlg_z.part_preset_combo.setCurrentIndex(idx_z)
+        dlg_z._on_ok_clicked()
+    finally:
+        dlg_z.close()
+    assert dz.v_z == pytest.approx(5.1)
+    assert dz.model_name == "1N4733A"
+    assert "1N4733A" in format_component_value_summary(dz)
+
+    # LED IR custom color & forward voltage 1.2 V
+    led = LED("LED1", "a", "0")
+    dlg_l = QuickValueDialog(led)
+    try:
+        assert dlg_l.part_preset_combo is not None
+        idx_ir = dlg_l.part_preset_combo.findData("IR (1.2V)")
+        assert idx_ir > 0
+        dlg_l.part_preset_combo.setCurrentIndex(idx_ir)
+        dlg_l._on_ok_clicked()
+    finally:
+        dlg_l.close()
+    assert led.forward_voltage == pytest.approx(1.2)
+    assert led.model_name == "IR (1.2V)"
+    assert "IR (1.2V)" in format_component_value_summary(led)
+
+    # NPN BJT, PMOS & OpAmp direct + dialog application
+    q_npn = NPNBJT("Q1", "b", "c", "e")
+    apply_part_preset(q_npn, "BC547B")
+    assert q_npn.beta_f == pytest.approx(290.0)
+    assert "BC547B" in format_component_value_summary(q_npn)
+
+    m_pmos = PMOS("M1", "g", "d", "s")
+    apply_part_preset(m_pmos, "BS250")
+    assert m_pmos.v_th == pytest.approx(-2.2)
+    assert "BS250" in format_component_value_summary(m_pmos)
+
+    u_op = OpAmp("U1", "p", "n", "o")
+    apply_part_preset(u_op, "LM358")
+    assert u_op.v_rail_neg == pytest.approx(0.0)
+    assert u_op.v_rail_pos == pytest.approx(5.0)
+    assert "LM358" in format_component_value_summary(u_op)
+
+    # 3. Physics check: 1N5819 Schottky has significantly lower Vf than 1N4148 Silicon at ~8-9 mA
+    def _solve_diode_vf(part_num: str) -> float:
+        c = Circuit()
+        c.add(Ground("GND1", "0"))
+        c.add(DCVoltageSource("V1", "in", "0", voltage=5.0))
+        c.add(Resistor("R1", "in", "anode", resistance=470.0))
+        d = Diode("D1", "anode", "0")
+        apply_part_preset(d, part_num)
+        c.add(d)
+        res = MNASolver(c).solve_dc()
+        return float(res.node_voltages["anode"])
+
+    vf_4148 = _solve_diode_vf("1N4148")
+    vf_5819 = _solve_diode_vf("1N5819")
+    assert 0.55 < vf_4148 < 0.85
+    assert 0.15 < vf_5819 < 0.45
+    assert vf_5819 < vf_4148 - 0.15
+
+
+

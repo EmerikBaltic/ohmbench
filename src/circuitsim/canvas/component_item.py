@@ -165,16 +165,28 @@ def format_component_value_summary(comp: Component) -> str:
             return "BURNED OUT"
         return f"{comp.rated_power:g}W / {comp.rated_voltage:g}V"
     if isinstance(comp, ZenerDiode):
+        if comp.model_name and not comp.model_name.endswith("V"):
+            return f"{comp.model_name} ({comp.v_z:g}V)"
         return f"{comp.v_z:g} V"
+    if isinstance(comp, LED):
+        if getattr(comp, "model_name", ""):
+            return str(comp.model_name)
+        return ""
     if isinstance(comp, Diode):
         return comp.model_name
     if isinstance(comp, BJTBase):
+        if comp.model_name:
+            return f"{comp.model_name} (β={comp.beta_f:g})"
         return f"β={comp.beta_f:g}"
     if isinstance(comp, MOSFETBase):
+        if comp.model_name:
+            return f"{comp.model_name} (Vth={comp.v_th:g}V)"
         return f"Vth={comp.v_th:g}V"
     if isinstance(comp, Comparator):
         return comp.display_value
     if isinstance(comp, OpAmp):
+        if comp.model_name and comp.model_name != "IdealOpAmp":
+            return f"{comp.model_name} (A={comp.a_ol:.0e})"
         return f"A={comp.a_ol:.0e}"
     if isinstance(comp, NE555):
         return comp.display_value
