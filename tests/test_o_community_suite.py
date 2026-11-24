@@ -122,7 +122,7 @@ def test_o2_app_icon_and_hidpi_sharp_palette_icons(
     win = MainWindow(settings=AppSettings(data_dir=tmp_path / "settings"))
     try:
         assert not win.windowIcon().isNull()
-        assert win.palette_widget.tree.iconSize() == QSize(44, 28)
+        assert win.palette_widget.tree.iconSize() == QSize(40, 22)
     finally:
         win.circuit_scene.undo_stack.setClean()
         win._switch_modified = False
@@ -132,10 +132,10 @@ def test_o2_app_icon_and_hidpi_sharp_palette_icons(
     lib = SymbolLibrary()
     for theme in (ThemeMode.DARK, ThemeMode.LIGHT):
         for cid in KNOWN_COMPONENT_TYPES:
-            p_icon = lib.create_palette_icon(cid, theme=theme, size=(44, 28))
+            p_icon = lib.create_palette_icon(cid, theme=theme, size=(40, 22))
             assert not p_icon.isNull()
-            pm = p_icon.pixmap(QSize(44, 28), 3.0)
-            assert pm.width() == 132 and pm.height() == 84
+            pm = p_icon.pixmap(QSize(40, 22), 3.0)
+            assert pm.width() == 120 and pm.height() == 66
             assert pm.devicePixelRatio() == pytest.approx(3.0)
 
             img = pm.toImage()
@@ -630,6 +630,77 @@ def test_o6_bode_3db_metrics_and_ee_calculators(
         win._switch_modified = False
         win.close()
         qapp.processEvents()
+
+
+def test_o2b_palette_icons_never_overflow_row_and_have_clean_margins(
+    qapp: QApplication,
+) -> None:
+    import numpy as np
+    from PySide6.QtCore import QSize, Qt
+
+    from circuitsim.app.palette_dock import ComponentPaletteWidget
+    from circuitsim.app.themes import DARK_PALETTE, LIGHT_PALETTE, ThemeMode, build_stylesheet
+    from circuitsim.canvas.symbol_renderer import SymbolLibrary
+
+    lib = SymbolLibrary()
+    for theme, qss_palette in (
+        (ThemeMode.DARK, DARK_PALETTE),
+        (ThemeMode.LIGHT, LIGHT_PALETTE),
+    ):
+        palette = ComponentPaletteWidget(lib, theme=theme)
+        palette.setStyleSheet(build_stylesheet(qss_palette))
+        palette.resize(260, 720)
+        palette.show()
+        qapp.processEvents()
+        try:
+            tree = palette.tree
+            assert tree.iconSize() == QSize(40, 22)
+            tested_count = 0
+
+            for i in range(tree.topLevelItemCount()):
+                cat_item = tree.topLevelItem(i)
+                assert cat_item is not None
+                cat_item.setExpanded(True)
+                qapp.processEvents()
+
+                for j in range(cat_item.childCount()):
+                    item = cat_item.child(j)
+                    assert item is not None
+                    cid = str(item.data(0, Qt.ItemDataRole.UserRole) or "")
+                    row_rect = tree.visualItemRect(item)
+                    assert row_rect.height() >= tree.iconSize().height() + 6, (
+                        f"{cid} row height {row_rect.height()} too small for icon {tree.iconSize().height()}"
+                    )
+
+                    pm = item.icon(0).pixmap(QSize(40, 22), 3.0)
+                    assert not pm.isNull()
+                    assert pm.width() == 120 and pm.height() == 66
+                    img = pm.toImage()
+                    buf = img.constBits()
+                    arr = np.frombuffer(
+                        buf, dtype=np.uint8, count=img.height() * img.bytesPerLine()
+                    ).reshape(img.height(), img.bytesPerLine())
+                    rgba = arr[:, : img.width() * 4].reshape(img.height(), img.width(), 4)
+                    alpha = rgba[:, :, 3]
+
+                    assert int(alpha[:3, :].max()) == 0, f"{cid} overflows top 3 px rows"
+                    assert int(alpha[-3:, :].max()) == 0, f"{cid} overflows bottom 3 px rows"
+
+                    ys, _xs = np.where(alpha > 16)
+                    assert len(ys) > 25, f"{cid} has too few opaque pixels"
+                    weights = alpha[alpha > 16].astype(np.float64)
+                    y_com = float(np.dot(ys, weights) / weights.sum())
+                    center_y = (img.height() - 1) / 2.0
+                    assert abs(y_com - center_y) <= 0.25 * (img.height() / 2.0), (
+                        f"{cid} vertically off-center (y_com={y_com:.1f} vs {center_y:.1f})"
+                    )
+                    tested_count += 1
+
+            assert tested_count >= 30
+        finally:
+            palette.close()
+            qapp.processEvents()
+
 
 
 

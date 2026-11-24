@@ -751,6 +751,7 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `O0` | Create `phase-o-community-suite` branch, Phase O queue in `PROGRESS.md` & `tests/test_o_community_suite.py` | `[x]` | Done |
 | `O1` | `NetLabel` double-click properties / renaming, peer match counter & built-in explanation | `[x]` | Done (`9 passed in 2.69s`) |
 | `O2` | Custom Ohmbench app icon (`ohmbench.svg`/`.ico`) & razor-sharp 3× HiDPI palette icons | `[x]` | Done (`32 passed in 4.15s`) |
+| `O2b` | Hotfix palette icon sizing (`40×22` @ 3× DPR), CoM centering & `QTreeWidget` row height alignment (`30 px`) | `[x]` | Done (`25 passed in 4.11s` across `test_o_community_suite`, `test_n_pro_workbench`, `test_led_symbol_and_palette`) |
 | `O3` | Built-in real-world "Jellybean" component preset library (`part_presets.py` & `QuickValueDialog`) | `[x]` | Done (`17 passed in 4.70s`) |
 | `O4` | Momentary Push-Button (`NO`/`NC`), 3-pin SPDT toggle switch & 5-pin center-tap transformer | `[x]` | Done (`12 passed in 3.39s`) |
 | `O5` | 1-click lab report exporter (clean light-paper PNG/SVG/clipboard) & auto BOM | `[x]` | Done (`10 passed in 2.53s`) |

@@ -71,13 +71,13 @@ class _PaletteTreeWidget(QTreeWidget):
         self.symbol_library: SymbolLibrary = symbol_library
         self.theme: ThemeMode = ThemeMode.DARK
         self.setHeaderHidden(True)
-        self.setIconSize(QSize(44, 28))
+        self.setIconSize(QSize(40, 22))
         self.setDragEnabled(True)
         self.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setAnimated(True)
         self.setIndentation(12)
-        self.setUniformRowHeights(True)
+        self.setUniformRowHeights(False)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -199,12 +199,13 @@ class ComponentPaletteWidget(QWidget):
             custom_entries = list(self.user_library.list_parts())  # type: ignore[attr-defined]
             cat_item = QTreeWidgetItem(self.tree, ["My Custom Parts"])
             cat_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            cat_item.setSizeHint(0, QSize(0, 26))
             cat_item.setExpanded(True)
             for entry in custom_entries:
                 comp_role = f"custom:{entry.part_id}"
                 part_item = QTreeWidgetItem(cat_item, [entry.name])
                 part_item.setData(0, Qt.ItemDataRole.UserRole, comp_role)
-                part_item.setSizeHint(0, QSize(180, 30))
+                part_item.setSizeHint(0, QSize(0, 30))
                 kind_lbl = "Macro" if entry.kind == "macro" else f"Preset ({entry.base_component_type})"
                 tip = f"{entry.name} [{kind_lbl}]"
                 if entry.description:
@@ -219,7 +220,7 @@ class ComponentPaletteWidget(QWidget):
                 part_item.setIcon(
                     0,
                     self.symbol_library.create_palette_icon(
-                        icon_id, theme=self.theme, size=(44, 28)
+                        icon_id, theme=self.theme, size=(40, 22)
                     ),
                 )
 
@@ -239,13 +240,14 @@ class ComponentPaletteWidget(QWidget):
             )
             cat_item = QTreeWidgetItem(self.tree, [category])
             cat_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            cat_item.setSizeHint(0, QSize(0, 26))
             cat_item.setExpanded(True)
 
             for comp_id in comp_ids:
                 meta = catalog[comp_id]
                 part_item = QTreeWidgetItem(cat_item, [meta.display_name])
                 part_item.setData(0, Qt.ItemDataRole.UserRole, comp_id)
-                part_item.setSizeHint(0, QSize(180, 30))
+                part_item.setSizeHint(0, QSize(0, 30))
                 if comp_id == "net_label":
                     tip_txt = (
                         "Net Label (Virtual Wire) — Connects all labels sharing the same name "
@@ -260,7 +262,7 @@ class ComponentPaletteWidget(QWidget):
                 part_item.setIcon(
                     0,
                     self.symbol_library.create_palette_icon(
-                        comp_id, theme=self.theme, size=(44, 28)
+                        comp_id, theme=self.theme, size=(40, 22)
                     ),
                 )
 
