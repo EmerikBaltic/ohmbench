@@ -754,7 +754,7 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `O3` | Built-in real-world "Jellybean" component preset library (`part_presets.py` & `QuickValueDialog`) | `[x]` | Done (`17 passed in 4.70s`) |
 | `O4` | Momentary Push-Button (`NO`/`NC`), 3-pin SPDT toggle switch & 5-pin center-tap transformer | `[x]` | Done (`12 passed in 3.39s`) |
 | `O5` | 1-click lab report exporter (clean light-paper PNG/SVG/clipboard) & auto BOM | `[x]` | Done (`10 passed in 2.53s`) |
-| `O6` | Bode plot auto-metrics (`−3 dB`, BW, margins) & modeless EE pocket calculators | `[ ]` | |
+| `O6` | Bode plot auto-metrics (`−3 dB`, BW, margins) & modeless EE pocket calculators | `[x]` | Done (`12 passed in 2.67s`) |
 | `GATE O` | Phase O regression verification & `checkpoint/O-done` tag | `[ ]` | |
 
 

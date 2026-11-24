@@ -215,6 +215,7 @@ class MainWindow(QMainWindow):
         self.sweep_dialog: object | None = None
         self.monte_carlo_dialog: object | None = None
         self.truth_table_dialog: object | None = None
+        self.calculators_dialog: object | None = None
         self._dso_dialogs: dict[str, object] = {}
         self._funcgen_dialogs: dict[str, object] = {}
 
@@ -697,6 +698,13 @@ class MainWindow(QMainWindow):
         )
         self.act_auto_bom.triggered.connect(self.show_bom_dialog)
         sim_menu.addAction(self.act_auto_bom)
+
+        self.act_calculators = QAction("EE Pocket &Calculators...", self)
+        self.act_calculators.setToolTip(
+            "Modeless LED resistor, E24 divider, RC/RLC filter, and 555 timer calculators"
+        )
+        self.act_calculators.triggered.connect(self.show_calculators_dialog)
+        sim_menu.addAction(self.act_calculators)
 
         # Help menu
         help_menu = menu_bar.addMenu("&Help")
@@ -1240,6 +1248,18 @@ class MainWindow(QMainWindow):
         comps = [item.component for item in self.circuit_scene.placed_items]
         dlg = BOMDialog(comps, parent=self)
         dlg.exec()
+
+    def show_calculators_dialog(self) -> object:
+        from circuitsim.dialogs.calculators_dialog import CalculatorsDialog
+
+        if self.calculators_dialog is None or not isinstance(
+            self.calculators_dialog, CalculatorsDialog
+        ):
+            self.calculators_dialog = CalculatorsDialog(parent=self)
+        self.calculators_dialog.show()
+        self.calculators_dialog.raise_()
+        self.calculators_dialog.activateWindow()
+        return self.calculators_dialog
 
     def _on_report_issue(self) -> None:
         QDesktopServices.openUrl(QUrl(ISSUES_URL))

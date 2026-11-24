@@ -519,6 +519,120 @@ def test_o5_bom_grouping_and_clean_light_schematic_export(
         rep_dlg.close()
 
 
+def test_o6_bode_3db_metrics_and_ee_calculators(
+    qapp: QApplication, tmp_path
+) -> None:
+    import math
+    import numpy as np
+
+    from circuitsim.app.instruments_panel import BenchtopInstrumentsDialog
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.app.settings import AppSettings
+    from circuitsim.components.capacitor import Capacitor
+    from circuitsim.components.ground import Ground
+    from circuitsim.components.inductor import Inductor
+    from circuitsim.components.resistor import Resistor
+    from circuitsim.components.sources import ACVoltageSource
+    from circuitsim.dialogs.calculators_dialog import CalculatorsDialog
+    from circuitsim.engine.ac_analysis import compute_bode_metrics, run_ac_sweep
+    from circuitsim.engine.calculators import (
+        design_led_resistor,
+        design_ne555_timer,
+        design_rc_rlc_filter,
+        design_voltage_divider,
+    )
+    from circuitsim.engine.netlist import Circuit
+
+    # 1. RC Low-Pass filter -3 dB cutoff accuracy (R=1k, C=159.155 nF -> fc = 1000 Hz)
+    c_rc = Circuit()
+    c_rc.add(Ground("G1", "0"))
+    c_rc.add(ACVoltageSource("V1", "vin", "0", amplitude=1.0, frequency=1000.0))
+    c_rc.add(Resistor("R1", "vin", "vout", resistance=1000.0))
+    c_rc.add(Capacitor("C1", "vout", "0", capacitance=1.0 / (2.0 * math.pi * 1000.0 * 1000.0)))
+    ac_rc = run_ac_sweep(c_rc, f_start=10.0, f_stop=1e5, points_per_decade=50)
+    freqs, db_arr, deg_arr = ac_rc.bode("vout")
+    m_rc = compute_bode_metrics(freqs, db_arr, deg_arr)
+    assert m_rc.classification == "lowpass"
+    assert m_rc.f_high_3db_hz is not None
+    assert m_rc.f_high_3db_hz == pytest.approx(1000.0, rel=0.02)
+    assert m_rc.peak_gain_db == pytest.approx(0.0, abs=0.05)
+
+    # 2. Series RLC Bandpass filter: R=50, L=10mH, C=100nF -> BW = R / (2*pi*L) = 795.77 Hz
+    c_rlc = Circuit()
+    c_rlc.add(Ground("G1", "0"))
+    c_rlc.add(ACVoltageSource("V1", "vin", "0", amplitude=1.0, frequency=1000.0))
+    c_rlc.add(Inductor("L1", "vin", "n1", inductance=10e-3))
+    c_rlc.add(Capacitor("C1", "n1", "vout", capacitance=100e-9))
+    c_rlc.add(Resistor("R1", "vout", "0", resistance=50.0))
+    ac_rlc = run_ac_sweep(c_rlc, f_start=500.0, f_stop=50_000.0, points_per_decade=80)
+    m_rlc = compute_bode_metrics(*ac_rlc.bode("vout"))
+    assert m_rlc.classification == "bandpass"
+    assert m_rlc.f_low_3db_hz is not None and m_rlc.f_high_3db_hz is not None
+    assert m_rlc.bandwidth_hz is not None
+    expected_bw = 50.0 / (2.0 * math.pi * 10e-3)
+    assert m_rlc.bandwidth_hz == pytest.approx(expected_bw, rel=0.05)
+
+    # 3. Synthetic Gain/Phase margins check
+    f_syn = np.logspace(1, 5, 400)
+    db_syn = 20.0 - 20.0 * np.log10(f_syn / 100.0)  # crosses 0 dB at 1000 Hz
+    ph_syn = -90.0 - 90.0 * (f_syn / 3000.0)  # at 1000Hz: -120 deg -> PM=60; at 3000Hz: -180 deg -> db=-9.54 -> GM=+9.54
+    m_syn = compute_bode_metrics(f_syn, db_syn, ph_syn)
+    assert m_syn.unity_gain_freq_hz == pytest.approx(1000.0, rel=0.02)
+    assert m_syn.phase_margin_deg == pytest.approx(60.0, abs=1.5)
+    assert m_syn.gain_margin_db == pytest.approx(20.0 * math.log10(3.0), abs=0.4)
+
+    # 4. BenchtopInstrumentsDialog renders Bode metrics in readout label
+    inst_dlg = BenchtopInstrumentsDialog()
+    try:
+        inst_dlg.run_ac_analysis(c_rc, probe_node="vout", f_start=10.0, f_stop=1e5, points_per_decade=40)
+        assert inst_dlg.latest_bode_metrics is not None
+        assert "fH(-3dB)" in inst_dlg.bode_readout_label.text()
+    finally:
+        inst_dlg.close()
+
+    # 5. EE Pocket Calculators physics & Modeless CalculatorsDialog + MainWindow integration
+    led_des = design_led_resistor(5.0, 2.0, 0.02, series="E24")
+    assert led_des.r_exact_ohm == pytest.approx(150.0)
+    assert led_des.r_standard_ohm == pytest.approx(150.0)
+    assert led_des.recommended_rating_w >= 0.125
+
+    div_opts = design_voltage_divider(12.0, 3.3, r_scale_ohm=10_000.0, series="E24", top_n=3)
+    assert len(div_opts) == 3
+    assert div_opts[0].error_pct < 1.0
+    assert div_opts[0].v_out_actual == pytest.approx(3.3, abs=0.05)
+
+    flt_res = design_rc_rlc_filter(r_ohm=1000.0, f_target_hz=1000.0, solve_for="c")
+    assert flt_res.c_f == pytest.approx(1.0 / (2.0 * math.pi * 1e6), rel=1e-4)
+    assert flt_res.f_c_hz == pytest.approx(1000.0, rel=1e-4)
+
+    t_ast = design_ne555_timer(mode="astable", r_a_ohm=10_000.0, r_b_ohm=10_000.0, c_f=10e-6)
+    expected_f = 1.0 / (math.log(2.0) * 30_000.0 * 10e-6)
+    assert t_ast.freq_hz == pytest.approx(expected_f, rel=1e-4)
+    assert t_ast.duty_pct == pytest.approx(200.0 / 3.0, rel=1e-3)
+
+    t_mono = design_ne555_timer(mode="monostable", r_a_ohm=100_000.0, c_f=10e-6)
+    assert t_mono.t_high_s == pytest.approx(math.log(3.0) * 1.0, rel=1e-4)
+
+    win = MainWindow(settings=AppSettings(data_dir=tmp_path / "settings"))
+    try:
+        calc_dlg = win.show_calculators_dialog()
+        assert isinstance(calc_dlg, CalculatorsDialog)
+        assert calc_dlg.isModal() is False
+        assert calc_dlg.tabs.count() == 4
+        assert "150" in calc_dlg.led_result_label.text()
+        calc_dlg.led_vs_edit.setText("9")
+        assert "360" in calc_dlg.led_result_label.text()
+        calc_dlg.t555_mode_combo.setCurrentIndex(1)
+        assert "One-Shot" in calc_dlg.t555_result_label.text()
+        calc_dlg.close()
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._switch_modified = False
+        win.close()
+        qapp.processEvents()
+
+
+
 
 
 
