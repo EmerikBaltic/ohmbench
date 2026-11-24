@@ -755,7 +755,7 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `O4` | Momentary Push-Button (`NO`/`NC`), 3-pin SPDT toggle switch & 5-pin center-tap transformer | `[x]` | Done (`12 passed in 3.39s`) |
 | `O5` | 1-click lab report exporter (clean light-paper PNG/SVG/clipboard) & auto BOM | `[x]` | Done (`10 passed in 2.53s`) |
 | `O6` | Bode plot auto-metrics (`−3 dB`, BW, margins) & modeless EE pocket calculators | `[x]` | Done (`12 passed in 2.67s`) |
-| `GATE O` | Phase O regression verification & `checkpoint/O-done` tag | `[ ]` | |
+| `GATE O` | Phase O regression verification & `checkpoint/O-done` tag | `[x]` | Done (`21+25+45=91` passed across `test_o_community_suite`, `test_n_pro_workbench`, `test_m_workbench_final`, `test_app_info`, `test_led_symbol_and_palette`, `test_f9_share_kicad_export`, `test_f6_instruments_and_ac`, `test_i_advanced_workbench`, `test_circ_io`, `test_led_stray_background_and_bounding_rect`; zero Qt imports across `components/`, `engine/`, `scope/`, `io/`, `wiring/`) |
 
 
 
