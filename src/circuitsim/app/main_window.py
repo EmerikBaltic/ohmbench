@@ -47,6 +47,8 @@ from circuitsim.canvas.component_item import (
 )
 from circuitsim.canvas.export import (
     ExportOptionsDialog,
+    ExportReportDialog,
+    copy_clean_schematic_to_clipboard,
     export_schematic_to_image,
     export_schematic_to_svg,
 )
@@ -294,6 +296,23 @@ class MainWindow(QMainWindow):
         )
         self.act_export_svg.triggered.connect(self._on_export_svg)
         file_menu.addAction(self.act_export_svg)
+
+        self.act_export_report = QAction("Export Clean Schematic for &Report...", self)
+        self.act_export_report.setToolTip(
+            "Export clean black-on-white 1x/2x/3x PNG, vector SVG, or copy for lab reports"
+        )
+        self.act_export_report.triggered.connect(self._on_export_report)
+        file_menu.addAction(self.act_export_report)
+
+        self.act_copy_clean_schematic = QAction(
+            "Copy Clean Schematic to C&lipboard", self
+        )
+        self.act_copy_clean_schematic.setShortcut(QKeySequence("Ctrl+Shift+C"))
+        self.act_copy_clean_schematic.setToolTip(
+            "Copy clean high-DPI white-background schematic image to clipboard (Ctrl+Shift+C)"
+        )
+        self.act_copy_clean_schematic.triggered.connect(self._on_copy_clean_schematic)
+        file_menu.addAction(self.act_copy_clean_schematic)
 
         file_menu.addSeparator()
         self.act_import_spice = QAction("Import &SPICE Model / Subcircuit...", self)
@@ -671,6 +690,13 @@ class MainWindow(QMainWindow):
         )
         self.act_truth_table.triggered.connect(self.show_truth_table_dialog)
         sim_menu.addAction(self.act_truth_table)
+
+        self.act_auto_bom = QAction("&Bill of Materials (BOM)...", self)
+        self.act_auto_bom.setToolTip(
+            "View grouped circuit parts table and export BOM to CSV or Markdown"
+        )
+        self.act_auto_bom.triggered.connect(self.show_bom_dialog)
+        sim_menu.addAction(self.act_auto_bom)
 
         # Help menu
         help_menu = menu_bar.addMenu("&Help")
@@ -1175,6 +1201,45 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(
                 self, "Export Error", f"Failed to export SVG:\n{exc}"
             )
+
+    def _on_export_report(self) -> None:
+        if (
+            not self.circuit_scene.placed_items
+            and not self.circuit_scene.placed_wires
+            and not getattr(self.circuit_scene, "note_items", ())
+        ):
+            QMessageBox.information(
+                self, "Export Clean Schematic", "Circuit is empty. Nothing to export."
+            )
+            return
+        stem = self._current_path.stem if self._current_path else "schematic_report"
+        dlg = ExportReportDialog(self.circuit_scene, default_stem=stem, parent=self)
+        if dlg.exec() == ExportReportDialog.DialogCode.Accepted:
+            if dlg.copied_to_clipboard:
+                self.statusBar().showMessage(
+                    "Copied clean white-paper schematic to clipboard.", 3000
+                )
+            elif dlg.last_output_path:
+                self.statusBar().showMessage(
+                    f"Exported lab-report schematic: {dlg.last_output_path}", 3000
+                )
+
+    def _on_copy_clean_schematic(self) -> None:
+        img = copy_clean_schematic_to_clipboard(self.circuit_scene, dpi_scale=2)
+        if img is None:
+            self.statusBar().showMessage("Nothing on schematic to copy.", 2500)
+            return
+        self.statusBar().showMessage(
+            f"Copied clean 2x schematic ({img.width()}×{img.height()} px) to clipboard.",
+            3000,
+        )
+
+    def show_bom_dialog(self) -> None:
+        from circuitsim.dialogs.bom_dialog import BOMDialog
+
+        comps = [item.component for item in self.circuit_scene.placed_items]
+        dlg = BOMDialog(comps, parent=self)
+        dlg.exec()
 
     def _on_report_issue(self) -> None:
         QDesktopServices.openUrl(QUrl(ISSUES_URL))

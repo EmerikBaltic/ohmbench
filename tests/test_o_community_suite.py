@@ -416,5 +416,109 @@ def test_o4_push_button_spdt_switch_and_center_tap_transformer(
     assert isinstance(loaded_by_type["center_tap_transformer"], CenterTapTransformer)
 
 
+def test_o5_bom_grouping_and_clean_light_schematic_export(
+    qapp: QApplication, tmp_path
+) -> None:
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QColor
+
+    from circuitsim.app.themes import ThemeMode
+    from circuitsim.canvas.export import (
+        ExportReportDialog,
+        compute_schematic_bounds,
+        copy_clean_schematic_to_clipboard,
+        export_publication_png,
+        export_publication_svg,
+    )
+    from circuitsim.canvas.scene import CircuitScene
+    from circuitsim.canvas.symbol_renderer import SymbolLibrary
+    from circuitsim.components.diode import Diode
+    from circuitsim.components.ground import Ground
+    from circuitsim.components.meters import Voltmeter
+    from circuitsim.components.net_label import NetLabel
+    from circuitsim.components.resistor import Resistor
+    from circuitsim.dialogs.bom_dialog import BOMDialog
+    from circuitsim.io.bom import bom_to_csv, bom_to_markdown, generate_bom
+
+    # 1. Qt-free BOM grouping, natural designator sort, and instrument filtering
+    comps = [
+        Resistor("R10", "a", "b", resistance=1000.0),
+        Resistor("R2", "b", "c", resistance=1000.0),
+        Resistor("R1", "c", "d", resistance=1000.0),
+        Resistor("R3", "d", "0", resistance=4700.0),
+        Diode("D1", "a", "0", model_name="1N5819"),
+        Ground("GND1", "0"),
+        NetLabel("NET1", "a", net_name="VCC"),
+        Voltmeter("VM1", "a", "0"),
+    ]
+    rows_no_inst = generate_bom(comps, include_instruments=False)
+    assert [r.component_type for r in rows_no_inst].count("ground") == 0
+    assert [r.component_type for r in rows_no_inst].count("net_label") == 0
+    assert [r.component_type for r in rows_no_inst].count("voltmeter") == 0
+    assert len(rows_no_inst) == 3
+    r_1k = next(r for r in rows_no_inst if r.designators[0] == "R1")
+    assert r_1k.quantity == 3
+    assert r_1k.designators == ("R1", "R2", "R10")
+
+    rows_with_inst = generate_bom(comps, include_instruments=True)
+    assert len(rows_with_inst) == 4
+    assert any(r.component_type == "voltmeter" for r in rows_with_inst)
+
+    csv_text = bom_to_csv(rows_no_inst)
+    md_text = bom_to_markdown(rows_no_inst)
+    assert "R1, R2, R10" in csv_text
+    assert "1N5819" in csv_text
+    assert "| 3 | R1, R2, R10 |" in md_text
+    assert "1N5819" in md_text
+
+    # 2. BOMDialog UI + Copy Markdown
+    bom_dlg = BOMDialog(comps)
+    try:
+        assert bom_dlg.table.rowCount() == 3
+        assert "5 parts" in bom_dlg.summary_label.text()
+        bom_dlg.include_instruments_cb.setChecked(True)
+        assert bom_dlg.table.rowCount() == 4
+        bom_dlg.btn_copy_md.click()
+        assert "R1, R2, R10" in QApplication.clipboard().text()
+    finally:
+        bom_dlg.close()
+
+    # 3. Clean light-paper export from dark theme, note bounds, and clipboard copy
+    lib = SymbolLibrary()
+    scene = CircuitScene(lib, theme=ThemeMode.DARK)
+    it_r = scene.place_new_component("resistor", QPointF(0.0, 0.0))
+    it_r.setSelected(True)
+    scene.add_note("Lab Note: Vin = 5V", pos_px=(340.0, 220.0))
+    bounds = compute_schematic_bounds(scene)
+    assert bounds is not None
+    assert bounds.right() >= 340.0
+    assert bounds.bottom() >= 220.0
+
+    clip_img = copy_clean_schematic_to_clipboard(scene, dpi_scale=2)
+    assert clip_img is not None
+    assert clip_img.width() > 300
+    corner = QColor(clip_img.pixel(2, 2))
+    assert (corner.red(), corner.green(), corner.blue()) == (255, 255, 255)
+    assert scene.theme == ThemeMode.DARK
+    assert not QApplication.clipboard().image().isNull()
+
+    png_out = tmp_path / "clean_report.png"
+    svg_out = tmp_path / "clean_report.svg"
+    assert export_publication_png(scene, png_out, scale=2.0) is True
+    assert png_out.is_file() and png_out.stat().st_size > 200
+    assert export_publication_svg(scene, svg_out) is True
+    assert "<svg" in svg_out.read_text(encoding="utf-8")
+
+    rep_dlg = ExportReportDialog(scene, default_stem="lab1")
+    try:
+        assert rep_dlg.light_paper_cb.isChecked() is True
+        assert rep_dlg.selected_dpi_scale() == 2
+        rep_dlg.btn_copy_clip.click()
+        assert rep_dlg.copied_to_clipboard is True
+    finally:
+        rep_dlg.close()
+
+
+
 
 
