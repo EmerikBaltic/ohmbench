@@ -47,6 +47,7 @@ from circuitsim.components import (
     Ammeter,
     BJTBase,
     Capacitor,
+    CenterTapTransformer,
     Comparator,
     Component,
     Counter4Bit,
@@ -70,8 +71,10 @@ from circuitsim.components import (
     OpAmp,
     Oscilloscope,
     Potentiometer,
+    PushButton,
     Resistor,
     SPDTRelay,
+    SPDTSwitch,
     SevenSegDisplay,
     Switch,
     Transformer,
@@ -91,9 +94,12 @@ COMPONENT_PREFIXES: dict[str, str] = {
     "dc_current": "I",
     "ground": "GND",
     "switch": "SW",
+    "push_button": "PB",
+    "spdt_switch": "SW",
     "spdt_relay": "K",
     "fuse": "F",
     "transformer": "T",
+    "center_tap_transformer": "T",
     "diode": "D",
     "zener_diode": "DZ",
     "npn_bjt": "Q",
@@ -154,11 +160,15 @@ def format_component_value_summary(comp: Component) -> str:
         if comp.arcing and not comp.closed:
             return "ARC!"
         return "ON" if comp.closed else "OFF"
+    if isinstance(comp, PushButton):
+        return comp.display_value
+    if isinstance(comp, SPDTSwitch):
+        return comp.display_value
     if isinstance(comp, Fuse):
         return comp.display_value
     if isinstance(comp, SPDTRelay):
         return comp.display_value
-    if isinstance(comp, Transformer):
+    if isinstance(comp, (Transformer, CenterTapTransformer)):
         return comp.display_value
     if isinstance(comp, Lightbulb):
         if comp.burned_out:
@@ -361,6 +371,10 @@ class ComponentItem(QGraphicsObject):
             return "blown" if self.component.is_blown else "intact"
         if isinstance(self.component, SPDTRelay):
             return "closed" if self.component.energized else "open"
+        if self.component.component_type == "push_button":
+            return "closed" if getattr(self.component, "is_closed", False) else "open"
+        if self.component.component_type == "spdt_switch":
+            return str(getattr(self.component, "position", "A"))
         if isinstance(self.component, Lightbulb):
             if self.component.burned_out:
                 return "burned_out"
@@ -1010,6 +1024,10 @@ class ComponentItem(QGraphicsObject):
             return {"a": "A", "w": "W", "b": "B"}
         if ctype == "transformer":
             return {"p1": "P1", "p2": "P2", "s1": "S1", "s2": "S2"}
+        if ctype == "center_tap_transformer":
+            return {"p1": "P1", "p2": "P2", "s1": "S1", "ct": "CT", "s2": "S2"}
+        if ctype == "spdt_switch":
+            return {"com": "COM", "a": "A", "b": "B"}
         if ctype == "oscilloscope":
             return {"CH1": "CH1", "CH2": "CH2", "EXT_TRIG": "EXT_TRIG", "GND": "GND"}
         if ctype == "function_generator":
@@ -1057,6 +1075,15 @@ class ComponentItem(QGraphicsObject):
             if ctype == "transformer":
                 lx = -24.0 if lx0 < 0 else 24.0
                 ly = -33.0 if ly0 < 0 else 33.0
+            elif ctype == "center_tap_transformer":
+                lx = -26.0 if lx0 < 0 else 26.0
+                if abs(ly0) < 1.0:
+                    ly = -8.0
+                else:
+                    ly = ly0 + (-8.0 if ly0 < 0 else 8.0)
+            elif ctype == "spdt_switch":
+                lx = -26.0 if lx0 < 0 else 26.0
+                ly = -8.0 if abs(ly0) < 1.0 else (ly0 - 8.0 if ly0 < 0 else ly0 + 8.0)
             elif ctype == "seven_seg_display":
                 lx = -27.0
                 ly = ly0 * 0.9
@@ -1206,10 +1233,16 @@ class ComponentItem(QGraphicsObject):
             return ("7SEG-HEX", {"D0": "D0", "D1": "D1", "D2": "D2", "D3": "D3"})
         if ctype == "switch":
             return ("SPST", {"a": "1", "b": "2"})
+        if ctype == "push_button":
+            return ("PB-TACT", {"a": "1", "b": "2"})
+        if ctype == "spdt_switch":
+            return ("SW-SPDT", {"com": "COM", "a": "A", "b": "B"})
         if ctype == "fuse":
             return ("FUSE-5x20", {"a": "1", "b": "2"})
         if ctype == "transformer":
             return ("XFMR-4P", {"p1": "P1", "p2": "P2", "s1": "S1", "s2": "S2"})
+        if ctype == "center_tap_transformer":
+            return ("XFMR-5P", {"p1": "P1", "p2": "P2", "s1": "S1", "ct": "CT", "s2": "S2"})
         if ctype == "spdt_relay":
             return ("RELAY-5P", {"coil_pos": "+COIL", "coil_neg": "-COIL", "com": "COM", "no": "NO", "nc": "NC"})
         if ctype == "oscilloscope":

@@ -12,6 +12,7 @@ from scipy.linalg import lu_factor, lu_solve
 
 from circuitsim.components.bjt import BJTBase
 from circuitsim.components.capacitor import Capacitor
+from circuitsim.components.center_tap_transformer import CenterTapTransformer
 from circuitsim.components.diode import Diode
 from circuitsim.components.function_generator import FunctionGenerator
 from circuitsim.components.ground import Ground
@@ -29,6 +30,7 @@ from circuitsim.components.opamp import OpAmp
 from circuitsim.components.oscilloscope import Oscilloscope
 from circuitsim.components.potentiometer import Potentiometer
 from circuitsim.components.power import Fuse, SPDTRelay, Transformer
+from circuitsim.components.push_button import PushButton
 from circuitsim.components.resistor import Resistor
 from circuitsim.components.sequential import DigitalSequentialBlock
 from circuitsim.components.sources import (
@@ -37,6 +39,7 @@ from circuitsim.components.sources import (
     DCVoltageSource,
 )
 from circuitsim.components.base import Component
+from circuitsim.components.spdt_switch import SPDTSwitch
 from circuitsim.components.switch import Switch
 from circuitsim.dialogs.value_parser import format_engineering_value
 from circuitsim.engine.errors import CircuitWarning, SingularMatrixError
@@ -70,6 +73,8 @@ _TAG_SEQUENTIAL = 24
 _TAG_OSCILLOSCOPE = 25
 _TAG_LOGIC_PROBE = 26
 _TAG_NET_LABEL = 27
+_TAG_SPDT_SWITCH = 28
+_TAG_CT_TRANSFORMER = 29
 
 
 class IntegrationMethod(str, Enum):
@@ -290,7 +295,7 @@ class MNASolver:
                 tagged.append((comp, _TAG_OPAMP))
                 rhs_tagged.append((comp, _TAG_OPAMP))
                 opamps.append(comp)
-            elif isinstance(comp, Switch):
+            elif isinstance(comp, (Switch, PushButton)):
                 tagged.append((comp, _TAG_SWITCH))
                 rhs_tagged.append((comp, _TAG_SWITCH))
                 switches.append(comp)
@@ -319,9 +324,14 @@ class MNASolver:
                 tagged.append((comp, _TAG_TRANSFORMER))
                 rhs_tagged.append((comp, _TAG_TRANSFORMER))
                 transformers.append(comp)
+            elif isinstance(comp, CenterTapTransformer):
+                tagged.append((comp, _TAG_CT_TRANSFORMER))
+                rhs_tagged.append((comp, _TAG_CT_TRANSFORMER))
             elif isinstance(comp, SPDTRelay):
                 tagged.append((comp, _TAG_RELAY))
                 relays.append(comp)
+            elif isinstance(comp, SPDTSwitch):
+                tagged.append((comp, _TAG_SPDT_SWITCH))
             elif isinstance(comp, DigitalSequentialBlock):
                 tagged.append((comp, _TAG_SEQUENTIAL))
                 rhs_tagged.append((comp, _TAG_SEQUENTIAL))
@@ -514,7 +524,10 @@ class MNASolver:
     ) -> tuple[float, ...]:
         sig: list[float] = [max(self.gmin, extra_gmin), loop_reg_r]
         for comp in self.circuit.flat_components():
-            if isinstance(comp, (Resistor, Switch, Fuse, Lightbulb, Voltmeter, Ammeter, LED)):
+            if isinstance(
+                comp,
+                (Resistor, Switch, PushButton, Fuse, Lightbulb, Voltmeter, Ammeter, LED),
+            ):
                 if isinstance(comp, (Voltmeter, Ammeter)) and comp.is_ideal:
                     sig.append(0.0)
                 else:
@@ -554,8 +567,20 @@ class MNASolver:
                         comp.coupling_k,
                     )
                 )
+            elif isinstance(comp, CenterTapTransformer):
+                sig.extend(
+                    (
+                        1.0 if comp.is_ideal else 0.0,
+                        comp.l_primary,
+                        comp.l_secondary_total,
+                        comp.coupling_k,
+                        comp.r_winding,
+                    )
+                )
             elif isinstance(comp, SPDTRelay):
                 sig.extend((1.0 if comp.energized else 0.0, comp.coil_resistance_ohm))
+            elif isinstance(comp, SPDTSwitch):
+                sig.extend((1.0 if comp.position == "A" else 0.0, comp.r_on, comp.r_off))
             elif isinstance(comp, Oscilloscope):
                 sig.extend((comp.r_in, 1.0 if self.circuit.is_oscilloscope_gnd_wired(comp) else 0.0))
             elif isinstance(comp, LogicProbe):
@@ -621,8 +646,20 @@ class MNASolver:
                         comp.coupling_k,
                     )
                 )
+            elif tag == _TAG_CT_TRANSFORMER:
+                sig.extend(
+                    (
+                        1.0 if comp.is_ideal else 0.0,
+                        comp.l_primary,
+                        comp.l_secondary_total,
+                        comp.coupling_k,
+                        comp.r_winding,
+                    )
+                )
             elif tag == _TAG_RELAY:
                 sig.extend((1.0 if comp.energized else 0.0, comp.coil_resistance_ohm))
+            elif tag == _TAG_SPDT_SWITCH:
+                sig.extend((1.0 if comp.position == "A" else 0.0, comp.r_on, comp.r_off))
             elif tag == _TAG_OSCILLOSCOPE:
                 sig.extend((comp.r_in, 1.0 if self.circuit.is_oscilloscope_gnd_wired(comp) else 0.0))
             elif tag == _TAG_LOGIC_PROBE:
@@ -681,10 +718,10 @@ class MNASolver:
                     method_str if mode != "dc" else "dc",
                 )
                 self._stamp_conductance(matrix_a, comp.nodes[0], comp.nodes[1], g_d)
-            elif isinstance(comp, Transformer):
+            elif isinstance(comp, (Transformer, CenterTapTransformer)):
                 g_mat, _ = comp.companion_stamp(dt=dt, method=method_str, mode=mode)
                 self._stamp_small_matrix(matrix_a, self._node_to_idx, comp.nodes, g_mat)
-            elif isinstance(comp, (BJTBase, MOSFETBase, OpAmp, NE555, SPDTRelay)):
+            elif isinstance(comp, (BJTBase, MOSFETBase, OpAmp, NE555, SPDTRelay, SPDTSwitch)):
                 g_mat, _ = comp.companion_stamp()
                 self._stamp_small_matrix(matrix_a, self._node_to_idx, comp.nodes, g_mat)
             elif isinstance(comp, Oscilloscope):
@@ -696,7 +733,7 @@ class MNASolver:
                 ip = self._node_to_idx.get(comp.nodes[0])
                 if ip is not None:
                     matrix_a[ip, ip] += comp.conductance
-            elif isinstance(comp, Switch):
+            elif isinstance(comp, (Switch, PushButton)):
                 if mode == "dc":
                     g_sw = comp.conductance
                 else:
@@ -957,11 +994,11 @@ class MNASolver:
             elif tag in (_TAG_BJT, _TAG_MOSFET, _TAG_OPAMP):
                 _, rhs_3 = comp.companion_stamp()
                 self._stamp_small_rhs(rhs_b, node_to_idx, comp.nodes, rhs_3)
-            elif tag == _TAG_TRANSFORMER:
-                _, rhs_4 = comp.companion_stamp(dt=dt, method=method_str, mode="transient")
-                self._stamp_small_rhs(rhs_b, node_to_idx, comp.nodes, rhs_4)
+            elif tag in (_TAG_TRANSFORMER, _TAG_CT_TRANSFORMER):
+                _, rhs_xf = comp.companion_stamp(dt=dt, method=method_str, mode="transient")
+                self._stamp_small_rhs(rhs_b, node_to_idx, comp.nodes, rhs_xf)
             elif tag == _TAG_SWITCH:
-                if comp.c_parasitic > 0.0 or comp.arcing:
+                if getattr(comp, "c_parasitic", 0.0) > 0.0 or getattr(comp, "arcing", False):
                     _, i_sw_eq = comp.companion_model(dt, method_str)
                     idx_a = node_to_idx.get(comp.nodes[0])
                     idx_b = node_to_idx.get(comp.nodes[1])
@@ -2167,8 +2204,18 @@ class MNASolver:
                 )
                 continue
 
+            if isinstance(comp, CenterTapTransformer):
+                branch_currents[comp.name] = comp.update_companion_state(
+                    node_voltages, mode="dc"
+                )
+                continue
+
             if isinstance(comp, SPDTRelay):
                 branch_currents[comp.name] = self._update_relay_telemetry(comp, node_voltages)
+                continue
+
+            if isinstance(comp, SPDTSwitch):
+                branch_currents[comp.name] = comp.update_telemetry(node_voltages)
                 continue
 
             if isinstance(comp, Oscilloscope):
@@ -2402,7 +2449,19 @@ class MNASolver:
                 if ia is not None and ib is not None:
                     mat[ia, ib] -= g_d
                     mat[ib, ia] -= g_d
-            elif isinstance(comp, (BJTBase, MOSFETBase, OpAmp, NE555, Transformer, SPDTRelay)):
+            elif isinstance(
+                comp,
+                (
+                    BJTBase,
+                    MOSFETBase,
+                    OpAmp,
+                    NE555,
+                    Transformer,
+                    CenterTapTransformer,
+                    SPDTRelay,
+                    SPDTSwitch,
+                ),
+            ):
                 g_mat, rhs_3 = comp.companion_stamp()
                 self._stamp_small_matrix(mat, node_to_idx, comp.nodes, g_mat)
                 self._stamp_small_rhs(rhs, node_to_idx, comp.nodes, rhs_3)
@@ -2644,7 +2703,7 @@ class MNASolver:
             arc_state_changed = False
             arc_ignited_switches: list[str] = []
             for comp in self._bucket_switches:
-                if not comp.closed:
+                if isinstance(comp, Switch) and not comp.closed:
                     v_sw = node_voltages.get(comp.nodes[0], 0.0) - node_voltages.get(
                         comp.nodes[1], 0.0
                     )
@@ -2835,8 +2894,18 @@ class MNASolver:
                 )
                 continue
 
+            if tag == _TAG_CT_TRANSFORMER:
+                branch_currents[comp.name] = comp.update_companion_state(
+                    node_voltages, dt=dt, method=method_str, mode="transient"
+                )
+                continue
+
             if tag == _TAG_RELAY:
                 branch_currents[comp.name] = self._update_relay_telemetry(comp, node_voltages)
+                continue
+
+            if tag == _TAG_SPDT_SWITCH:
+                branch_currents[comp.name] = comp.update_telemetry(node_voltages)
                 continue
 
             if tag == _TAG_OSCILLOSCOPE:
@@ -3031,7 +3100,19 @@ class MNASolver:
             self.sim_time == 0.0
             and not self._t0_node_voltages
             and not any(
-                isinstance(c, (Capacitor, Inductor, Transformer, Fuse, Switch))
+                isinstance(
+                    c,
+                    (
+                        Capacitor,
+                        Inductor,
+                        Transformer,
+                        CenterTapTransformer,
+                        Fuse,
+                        Switch,
+                        PushButton,
+                        SPDTSwitch,
+                    ),
+                )
                 for c in self.circuit.flat_components()
             )
         ):

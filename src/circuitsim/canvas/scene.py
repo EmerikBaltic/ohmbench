@@ -17,6 +17,8 @@ from PySide6.QtWidgets import QGraphicsScene, QInputDialog
 from circuitsim.app.themes import ThemeMode, get_theme_palette
 from circuitsim.components.logic_gate import LogicGate
 from circuitsim.components.power import Fuse
+from circuitsim.components.push_button import PushButton
+from circuitsim.components.spdt_switch import SPDTSwitch
 from circuitsim.canvas.commands import (
     AddComponentCommand,
     AddNoteCommand,
@@ -3664,6 +3666,32 @@ class CircuitScene(QGraphicsScene):
             self.switch_toggled_by_user.emit(item.component.name, new_closed)
             self.selection_info_changed.emit(item if item.isSelected() else None)
         return new_closed
+
+    def set_push_button_pressed(self, item: ComponentItem, pressed: bool) -> bool:
+        """Press or release a momentary `PushButton` item and notify live simulation."""
+        if not isinstance(item.component, PushButton):
+            return False
+        new_pressed = bool(pressed)
+        if item.component.is_pressed != new_pressed:
+            item.component.set_pressed(new_pressed)
+            item.update()
+            self.switch_toggled_by_user.emit(
+                item.component.name, item.component.is_closed
+            )
+            self.selection_info_changed.emit(item if item.isSelected() else None)
+        return item.component.is_closed
+
+    def toggle_spdt_switch_item(self, item: ComponentItem) -> str:
+        """Flip a 3-pin `SPDTSwitch` between throw `'A'` and `'B'`."""
+        if not isinstance(item.component, SPDTSwitch):
+            return ""
+        new_pos = item.component.toggle()
+        item.update()
+        self.switch_toggled_by_user.emit(
+            item.component.name, new_pos == "A"
+        )
+        self.selection_info_changed.emit(item if item.isSelected() else None)
+        return new_pos
 
     def edit_component_parameters(
         self,

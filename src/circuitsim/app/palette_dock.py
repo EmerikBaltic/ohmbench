@@ -36,8 +36,15 @@ CATEGORY_ORDER: tuple[str, ...] = (
 # Explicit component ordering within each category (matching Section 3.1 of spec)
 COMPONENT_ORDER_IN_CATEGORY: dict[str, tuple[str, ...]] = {
     "Sources": ("dc_voltage", "ac_voltage", "wav_voltage", "dc_current", "ground", "net_label"),
-    "Passive": ("resistor", "capacitor", "inductor", "potentiometer", "transformer"),
-    "Switches": ("switch", "spdt_relay", "fuse"),
+    "Passive": (
+        "resistor",
+        "capacitor",
+        "inductor",
+        "potentiometer",
+        "transformer",
+        "center_tap_transformer",
+    ),
+    "Switches": ("switch", "push_button", "spdt_switch", "spdt_relay", "fuse"),
     "Semiconductors": ("diode", "zener_diode", "led", "npn_bjt", "pnp_bjt", "nmos", "pmos"),
     "Active": ("opamp",),
     "Logic Gates": (

@@ -33,6 +33,8 @@ from circuitsim.components.net_label import NetLabel
 from circuitsim.components.oscilloscope import Oscilloscope
 from circuitsim.components.potentiometer import Potentiometer
 from circuitsim.components.power import Fuse
+from circuitsim.components.push_button import PushButton
+from circuitsim.components.spdt_switch import SPDTSwitch
 from circuitsim.components.switch import Switch
 from circuitsim.dialogs.mcu_firmware_dialog import MCUFirmwareDialog
 from circuitsim.dialogs.quick_edit_dialog import QuickValueDialog
@@ -554,6 +556,12 @@ class CircuitView(QGraphicsView):
             self.circuit_scene.switch_toggled_by_user.emit(
                 comp.name, comp.closed
             )
+        elif isinstance(comp, PushButton):
+            item.update()
+            self.circuit_scene.switch_toggled_by_user.emit(comp.name, comp.is_closed)
+        elif isinstance(comp, SPDTSwitch):
+            item.update()
+            self.circuit_scene.switch_toggled_by_user.emit(comp.name, comp.position == "A")
         return True
 
     def adjust_selected_potentiometer_wiper(self, delta: float) -> bool:
@@ -801,6 +809,17 @@ class CircuitView(QGraphicsView):
                 self._pressed_switch_pos = hit_item.pos()
                 if hit_item.component.momentary:
                     self.circuit_scene.set_switch_item_state(hit_item, True)
+            elif isinstance(hit_item, ComponentItem) and isinstance(
+                hit_item.component, PushButton
+            ):
+                self._pressed_switch_item = hit_item
+                self._pressed_switch_pos = hit_item.pos()
+                self.circuit_scene.set_push_button_pressed(hit_item, True)
+            elif isinstance(hit_item, ComponentItem) and isinstance(
+                hit_item.component, SPDTSwitch
+            ):
+                self._pressed_switch_item = hit_item
+                self._pressed_switch_pos = hit_item.pos()
             elif (
                 isinstance(hit_item, ComponentItem)
                 and isinstance(hit_item.component, Fuse)
@@ -972,6 +991,19 @@ class CircuitView(QGraphicsView):
                     and self._pressed_switch_item.pos() == self._pressed_switch_pos
                 ):
                     self.circuit_scene.toggle_switch_item(self._pressed_switch_item)
+            elif self._pressed_switch_item is not None and isinstance(
+                self._pressed_switch_item.component, PushButton
+            ):
+                self.circuit_scene.set_push_button_pressed(
+                    self._pressed_switch_item, False
+                )
+            elif (
+                self._pressed_switch_item is not None
+                and isinstance(self._pressed_switch_item.component, SPDTSwitch)
+                and not moved
+                and self._pressed_switch_item.pos() == self._pressed_switch_pos
+            ):
+                self.circuit_scene.toggle_spdt_switch_item(self._pressed_switch_item)
             self._pressed_switch_item = None
             if (
                 self._pressed_fuse_item is not None
@@ -1064,6 +1096,12 @@ class CircuitView(QGraphicsView):
                     lambda: self.circuit_scene.toggle_switch_item(target_comp)
                 )
                 menu.addAction(act_toggle_sw)
+            if isinstance(target_comp.component, SPDTSwitch):
+                act_toggle_spdt = QAction("Flip Throw (A ↔ B)\tClick", menu)
+                act_toggle_spdt.triggered.connect(
+                    lambda: self.circuit_scene.toggle_spdt_switch_item(target_comp)
+                )
+                menu.addAction(act_toggle_spdt)
             if isinstance(target_comp.component, Fuse):
                 act_reset_fuse = QAction("Reset Fuse", menu)
                 act_reset_fuse.setEnabled(bool(target_comp.component.is_blown))

@@ -983,6 +983,50 @@ class SymbolLibrary:
             )
             painter.drawPolygon(flag)
 
+        elif component_id == "push_button":
+            painter.drawLine(QPointF(-40.0, 0.0), QPointF(-16.0, 0.0))
+            painter.drawLine(QPointF(16.0, 0.0), QPointF(40.0, 0.0))
+            painter.drawEllipse(QPointF(-16.0, 0.0), 2.3, 2.3)
+            painter.drawEllipse(QPointF(16.0, 0.0), 2.3, 2.3)
+            y_bar = -2.2 if state == "closed" else -10.5
+            painter.drawLine(QPointF(-18.0, y_bar), QPointF(18.0, y_bar))
+            painter.drawLine(QPointF(0.0, y_bar), QPointF(0.0, y_bar - 8.5))
+            painter.drawLine(QPointF(-7.5, y_bar - 8.5), QPointF(7.5, y_bar - 8.5))
+
+        elif component_id == "spdt_switch":
+            painter.drawLine(QPointF(-40.0, 0.0), QPointF(-18.0, 0.0))
+            painter.drawLine(QPointF(18.0, -20.0), QPointF(40.0, -20.0))
+            painter.drawLine(QPointF(18.0, 20.0), QPointF(40.0, 20.0))
+            painter.drawEllipse(QPointF(-18.0, 0.0), 2.4, 2.4)
+            painter.drawEllipse(QPointF(18.0, -20.0), 2.4, 2.4)
+            painter.drawEllipse(QPointF(18.0, 20.0), 2.4, 2.4)
+            target_y = 20.0 if state == "B" else -20.0
+            painter.drawLine(QPointF(-16.0, 0.0), QPointF(16.5, target_y))
+
+        elif component_id == "center_tap_transformer":
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            # Primary winding left (p1=-40,-20; p2=-40,20)
+            painter.drawLine(QPointF(-40.0, -20.0), QPointF(-18.0, -20.0))
+            painter.drawLine(QPointF(-40.0, 20.0), QPointF(-18.0, 20.0))
+            for idx in range(4):
+                y0 = -20.0 + idx * 10.0
+                painter.drawArc(QRectF(-23.0, y0, 10.0, 10.0), -90 * 16, 180 * 16)
+            # Dual laminated core bars
+            painter.drawLine(QPointF(-2.5, -42.0), QPointF(-2.5, 42.0))
+            painter.drawLine(QPointF(2.5, -42.0), QPointF(2.5, 42.0))
+            # Secondary windings right (s1=40,-40; ct=40,0; s2=40,40)
+            painter.drawLine(QPointF(18.0, -40.0), QPointF(40.0, -40.0))
+            painter.drawLine(QPointF(18.0, 0.0), QPointF(40.0, 0.0))
+            painter.drawLine(QPointF(18.0, 40.0), QPointF(40.0, 40.0))
+            for idx in range(4):
+                y0_top = -40.0 + idx * 10.0
+                painter.drawArc(QRectF(13.0, y0_top, 10.0, 10.0), 90 * 16, 180 * 16)
+                y0_bot = 0.0 + idx * 10.0
+                painter.drawArc(QRectF(13.0, y0_bot, 10.0, 10.0), 90 * 16, 180 * 16)
+            painter.drawEllipse(QPointF(-26.0, -14.0), 1.8, 1.8)
+            painter.drawEllipse(QPointF(26.0, -34.0), 1.8, 1.8)
+            painter.drawEllipse(QPointF(18.0, 0.0), 2.3, 2.3)
+
         elif component_id == "function_generator":
             # Benchtop chassis + right-side OUT / GND leads clear of pin labels
             painter.drawLine(QPointF(48.0, -20.0), QPointF(60.0, -20.0))

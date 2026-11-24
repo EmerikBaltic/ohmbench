@@ -9,6 +9,7 @@ from __future__ import annotations
 from circuitsim.components.base import Component
 from circuitsim.components.bjt import NPNBJT, PNPBJT
 from circuitsim.components.capacitor import Capacitor
+from circuitsim.components.center_tap_transformer import CenterTapTransformer
 from circuitsim.components.comparator import Comparator
 from circuitsim.components.custom_macro import CustomMacroBlock, package_subcircuit_macro
 from circuitsim.components.ground import Ground
@@ -28,6 +29,7 @@ from circuitsim.components.opamp import OpAmp
 from circuitsim.components.oscilloscope import Oscilloscope
 from circuitsim.components.potentiometer import Potentiometer
 from circuitsim.components.power import Fuse, SPDTRelay, Transformer
+from circuitsim.components.push_button import PushButton
 from circuitsim.components.resistor import Resistor
 from circuitsim.components.sequential import Counter4Bit, DFlipFlop, JKFlipFlop, SevenSegDisplay
 from circuitsim.components.sources import (
@@ -36,6 +38,7 @@ from circuitsim.components.sources import (
     DCVoltageSource,
     WavVoltageSource,
 )
+from circuitsim.components.spdt_switch import SPDTSwitch
 from circuitsim.components.switch import Switch
 
 KNOWN_COMPONENT_TYPES: tuple[str, ...] = (
@@ -51,7 +54,10 @@ KNOWN_COMPONENT_TYPES: tuple[str, ...] = (
     "ground",
     "net_label",
     "switch",
+    "push_button",
+    "spdt_switch",
     "transformer",
+    "center_tap_transformer",
     "spdt_relay",
     "fuse",
     "lightbulb",
@@ -105,8 +111,21 @@ def create_default_component_model(component_id: str, name: str) -> Component:
         return NetLabel(name, f"{name}_pin", net_name="VCC")
     if component_id == "switch":
         return Switch(name, n0, n1, closed=False)
+    if component_id == "push_button":
+        return PushButton(name, n0, n1, contact_type="NO", is_pressed=False)
+    if component_id == "spdt_switch":
+        return SPDTSwitch(name, f"{name}_com", f"{name}_a", f"{name}_b", position="A")
     if component_id == "transformer":
         return Transformer(name, f"{name}_p1", f"{name}_p2", f"{name}_s1", f"{name}_s2")
+    if component_id == "center_tap_transformer":
+        return CenterTapTransformer(
+            name,
+            f"{name}_p1",
+            f"{name}_p2",
+            f"{name}_s1",
+            f"{name}_ct",
+            f"{name}_s2",
+        )
     if component_id == "spdt_relay":
         return SPDTRelay(
             name,

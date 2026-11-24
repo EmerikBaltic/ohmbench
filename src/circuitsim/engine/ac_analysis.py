@@ -9,6 +9,7 @@ import numpy as np
 
 from circuitsim.components.bjt import BJTBase
 from circuitsim.components.capacitor import Capacitor
+from circuitsim.components.center_tap_transformer import CenterTapTransformer
 from circuitsim.components.diode import Diode
 from circuitsim.components.ground import Ground
 from circuitsim.components.inductor import Inductor
@@ -25,6 +26,7 @@ from circuitsim.components.opamp import OpAmp
 from circuitsim.components.oscilloscope import Oscilloscope
 from circuitsim.components.potentiometer import Potentiometer
 from circuitsim.components.power import Fuse, SPDTRelay, Transformer
+from circuitsim.components.push_button import PushButton
 from circuitsim.components.resistor import Resistor
 from circuitsim.components.sequential import DigitalSequentialBlock
 from circuitsim.components.sources import (
@@ -32,6 +34,7 @@ from circuitsim.components.sources import (
     DCCurrentSource,
     DCVoltageSource,
 )
+from circuitsim.components.spdt_switch import SPDTSwitch
 from circuitsim.components.switch import Switch
 from circuitsim.engine.errors import CircuitError
 from circuitsim.engine.netlist import Circuit
@@ -277,7 +280,7 @@ def run_ac_sweep(
                 _stamp_complex_admittance(
                     mat_y, node_to_idx, comp.nodes[0], comp.nodes[1], complex(g_lin)
                 )
-            elif isinstance(comp, Transformer):
+            elif isinstance(comp, (Transformer, CenterTapTransformer)):
                 y_mat = comp.ac_admittance_matrix(omega)
                 idxs = [node_to_idx.get(n) for n in comp.nodes]
                 for r_i, row_idx in enumerate(idxs):
@@ -286,7 +289,7 @@ def run_ac_sweep(
                     for c_j, col_idx in enumerate(idxs):
                         if col_idx is not None:
                             mat_y[row_idx, col_idx] += y_mat[r_i][c_j]
-            elif isinstance(comp, (BJTBase, MOSFETBase, OpAmp, NE555, SPDTRelay)):
+            elif isinstance(comp, (BJTBase, MOSFETBase, OpAmp, NE555, SPDTRelay, SPDTSwitch)):
                 g_mat, _ = comp.companion_stamp()
                 idxs = [node_to_idx.get(n) for n in comp.nodes]
                 for r_i, row_idx in enumerate(idxs):
@@ -295,7 +298,7 @@ def run_ac_sweep(
                     for c_j, col_idx in enumerate(idxs):
                         if col_idx is not None:
                             mat_y[row_idx, col_idx] += g_mat[r_i][c_j]
-            elif isinstance(comp, Switch):
+            elif isinstance(comp, (Switch, PushButton)):
                 y_sw = complex(comp.conductance)
                 if getattr(comp, "c_parasitic", 0.0) > 0.0:
                     y_sw += 1j * omega * comp.c_parasitic

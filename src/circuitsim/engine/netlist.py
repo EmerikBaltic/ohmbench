@@ -8,6 +8,7 @@ import numpy as np
 from circuitsim.components.base import Component
 from circuitsim.components.bjt import BJTBase
 from circuitsim.components.capacitor import Capacitor
+from circuitsim.components.center_tap_transformer import CenterTapTransformer
 from circuitsim.components.custom_macro import CustomMacroBlock
 from circuitsim.components.ground import Ground
 from circuitsim.components.inductor import Inductor
@@ -24,9 +25,11 @@ from circuitsim.components.opamp import OpAmp
 from circuitsim.components.oscilloscope import Oscilloscope
 from circuitsim.components.potentiometer import Potentiometer
 from circuitsim.components.power import Fuse, SPDTRelay, Transformer
+from circuitsim.components.push_button import PushButton
 from circuitsim.components.resistor import Resistor
 from circuitsim.components.sequential import DigitalSequentialBlock
 from circuitsim.components.sources import ACVoltageSource, DCCurrentSource, DCVoltageSource
+from circuitsim.components.spdt_switch import SPDTSwitch
 from circuitsim.components.switch import Switch
 from circuitsim.engine.errors import (
     CircuitWarning,
@@ -315,7 +318,9 @@ class Circuit:
                     if ip is not None:
                         mat[ip, ip] += comp.conductance
                     continue
-                if isinstance(comp, (NE555, Transformer, SPDTRelay)):
+                if isinstance(
+                    comp, (NE555, Transformer, CenterTapTransformer, SPDTRelay, SPDTSwitch)
+                ):
                     g_mat, _ = comp.companion_stamp()
                     idxs = [node_to_idx.get(n) for n in comp.nodes]
                     for r_i, ri in enumerate(idxs):
@@ -342,7 +347,10 @@ class Circuit:
                     continue
 
                 g = 0.0
-                if isinstance(comp, (Resistor, Switch, Fuse, Lightbulb, Voltmeter, Ammeter, LED)):
+                if isinstance(
+                    comp,
+                    (Resistor, Switch, PushButton, Fuse, Lightbulb, Voltmeter, Ammeter, LED),
+                ):
                     g = comp.conductance
                 elif isinstance(comp, Inductor) and comp.dcr > 0.0:
                     g = 1.0 / comp.dcr
@@ -525,6 +533,16 @@ class Circuit:
                 adjacency[cs1].add(cs2)
                 adjacency[cs2].update((cs1, cp2))
                 continue
+            if isinstance(comp, CenterTapTransformer):
+                cp1, cp2, cs1, cct, cs2 = (canonical(n) for n in comp.nodes)
+                for n in comp.nodes:
+                    terminal_degree[n] += 1
+                adjacency[cp1].add(cp2)
+                adjacency[cp2].update((cp1, cct))
+                adjacency[cs1].add(cct)
+                adjacency[cct].update((cs1, cs2, cp2))
+                adjacency[cs2].add(cct)
+                continue
             if isinstance(comp, SPDTRelay):
                 ccp, ccn, ccom, cno, cnc = (canonical(n) for n in comp.nodes)
                 for n in comp.nodes:
@@ -534,6 +552,14 @@ class Circuit:
                 adjacency[ccom].update((cno, cnc))
                 adjacency[cno].add(ccom)
                 adjacency[cnc].add(ccom)
+                continue
+            if isinstance(comp, SPDTSwitch):
+                ccom, ca, cb = (canonical(n) for n in comp.nodes)
+                for n in comp.nodes:
+                    terminal_degree[n] += 1
+                adjacency[ccom].update((ca, cb))
+                adjacency[ca].add(ccom)
+                adjacency[cb].add(ccom)
                 continue
 
             if isinstance(comp, Potentiometer):
@@ -725,6 +751,14 @@ class Circuit:
                 external_adj[cp2].add(cs2)
                 external_adj[cs2].add(cp2)
                 continue
+            if isinstance(comp, CenterTapTransformer):
+                cp1, cp2, cs1, cct, cs2 = (canonical(n) for n in comp.nodes)
+                external_adj[cp1].add(cp2)
+                external_adj[cp2].update((cp1, cct))
+                external_adj[cs1].add(cct)
+                external_adj[cct].update((cs1, cs2, cp2))
+                external_adj[cs2].add(cct)
+                continue
             if isinstance(comp, SPDTRelay):
                 ccp, ccn, ccom, cno, cnc = (canonical(n) for n in comp.nodes)
                 external_adj[ccp].add(ccn)
@@ -732,6 +766,12 @@ class Circuit:
                 external_adj[ccom].update((cno, cnc))
                 external_adj[cno].add(ccom)
                 external_adj[cnc].add(ccom)
+                continue
+            if isinstance(comp, SPDTSwitch):
+                ccom, ca, cb = (canonical(n) for n in comp.nodes)
+                active_throw = ca if comp.position == "A" else cb
+                external_adj[ccom].add(active_throw)
+                external_adj[active_throw].add(ccom)
                 continue
 
             if isinstance(comp, (BJTBase, MOSFETBase)):
@@ -767,7 +807,7 @@ class Circuit:
                 # 10 MΩ measurement probe is high-Z and not a valid logic driver path.
                 continue
 
-            if isinstance(comp, Switch) and not comp.closed:
+            if isinstance(comp, (Switch, PushButton)) and not comp.closed:
                 # An open switch acts as ~1 GΩ isolation, leaving un-pulled inputs floating.
                 continue
 

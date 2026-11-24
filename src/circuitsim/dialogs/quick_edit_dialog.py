@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from circuitsim.components.base import Component, ComponentParameter
 from circuitsim.components.capacitor import Capacitor
+from circuitsim.components.center_tap_transformer import CenterTapTransformer
 from circuitsim.components.inductor import Inductor
 from circuitsim.components.led import LED, LED_COLOUR_PRESETS
 from circuitsim.components.lightbulb import Lightbulb
@@ -33,8 +34,10 @@ from circuitsim.components.meters import Ammeter, Voltmeter
 from circuitsim.components.net_label import NET_LABEL_PRESETS, NetLabel, normalize_net_label_name
 from circuitsim.components.part_presets import find_part_preset, get_presets_for_type
 from circuitsim.components.power import Transformer
+from circuitsim.components.push_button import PushButton
 from circuitsim.components.resistor import Resistor
 from circuitsim.components.sources import ACVoltageSource, DCVoltageSource
+from circuitsim.components.spdt_switch import SPDTSwitch
 from circuitsim.components.switch import Switch
 from circuitsim.dialogs.value_parser import (
     analyze_engineering_input,
@@ -143,6 +146,10 @@ class QuickValueDialog(QDialog):
         self.meter_loading_notice_label: QLabel | None = None
         self.meter_ideal_hint_lbl: QLabel | None = None
         self.transformer_ideal_cb: QCheckBox | None = None
+        self.ct_transformer_ideal_cb: QCheckBox | None = None
+        self.push_button_contact_combo: QComboBox | None = None
+        self.push_button_pressed_cb: QCheckBox | None = None
+        self.spdt_position_combo: QComboBox | None = None
         self.net_label_name_edit: QLineEdit | None = None
         self.net_label_preset_buttons: dict[str, QPushButton] = {}
         self.net_label_peer_count_label: QLabel | None = None
@@ -304,6 +311,37 @@ class QuickValueDialog(QDialog):
                 self._on_transformer_ideal_toggled
             )
             form.addRow("Mode:", self.transformer_ideal_cb)
+
+        if isinstance(component, CenterTapTransformer):
+            self.ct_transformer_ideal_cb = QCheckBox(
+                "Ideal Center-Tap Transformer (k=1)", self
+            )
+            self.ct_transformer_ideal_cb.setObjectName("ct_transformer_ideal_cb")
+            self.ct_transformer_ideal_cb.setChecked(bool(component.is_ideal))
+            form.addRow("Mode:", self.ct_transformer_ideal_cb)
+
+        if isinstance(component, PushButton):
+            self.push_button_contact_combo = QComboBox(self)
+            self.push_button_contact_combo.setObjectName("push_button_contact_combo")
+            self.push_button_contact_combo.addItem("Normally Open (NO)", "NO")
+            self.push_button_contact_combo.addItem("Normally Closed (NC)", "NC")
+            cidx = self.push_button_contact_combo.findData(component.contact_type)
+            self.push_button_contact_combo.setCurrentIndex(cidx if cidx >= 0 else 0)
+            form.addRow("Contact Type:", self.push_button_contact_combo)
+
+            self.push_button_pressed_cb = QCheckBox("Latched / Held Pressed", self)
+            self.push_button_pressed_cb.setObjectName("push_button_pressed_cb")
+            self.push_button_pressed_cb.setChecked(bool(component.is_pressed))
+            form.addRow("Button State:", self.push_button_pressed_cb)
+
+        if isinstance(component, SPDTSwitch):
+            self.spdt_position_combo = QComboBox(self)
+            self.spdt_position_combo.setObjectName("spdt_position_combo")
+            self.spdt_position_combo.addItem("Position A (COM ↔ A)", "A")
+            self.spdt_position_combo.addItem("Position B (COM ↔ B)", "B")
+            pidx = self.spdt_position_combo.findData(component.position)
+            self.spdt_position_combo.setCurrentIndex(pidx if pidx >= 0 else 0)
+            form.addRow("Throw Position:", self.spdt_position_combo)
 
         if isinstance(component, NetLabel):
             nl_container = QWidget(self)
@@ -1278,6 +1316,22 @@ class QuickValueDialog(QDialog):
                 return None, "Primary and secondary windings must each be >= 1 turn."
             if not (0.0 < k_val <= 1.0):
                 return None, f"Coupling Factor (k) must be in (0, 1] (got {k_val:g})."
+
+        if isinstance(self.component, CenterTapTransformer):
+            if self.ct_transformer_ideal_cb is not None:
+                parsed_map["is_ideal"] = bool(self.ct_transformer_ideal_cb.isChecked())
+            k_val = float(parsed_map.get("coupling_k", self.component.coupling_k))
+            if not (0.0 < k_val <= 1.0):
+                return None, f"Coupling Factor (k) must be in (0, 1] (got {k_val:g})."
+
+        if isinstance(self.component, PushButton):
+            if self.push_button_contact_combo is not None:
+                parsed_map["contact_type"] = str(self.push_button_contact_combo.currentData())
+            if self.push_button_pressed_cb is not None:
+                parsed_map["is_pressed"] = bool(self.push_button_pressed_cb.isChecked())
+
+        if isinstance(self.component, SPDTSwitch) and self.spdt_position_combo is not None:
+            parsed_map["position"] = str(self.spdt_position_combo.currentData())
 
         if self.max_power_edit is not None and self.max_voltage_edit is not None and self.max_current_edit is not None:
             for key, label, edit in (

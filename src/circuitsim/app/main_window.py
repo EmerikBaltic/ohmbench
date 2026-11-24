@@ -2249,8 +2249,12 @@ class MainWindow(QMainWindow):
             extra_live = f"\n  • Brightness: {comp.brightness_percent:.1f}%"
             if comp.is_over_bright:
                 extra_live += " (OVER-BRIGHT!)"
-        elif comp.component_type == "transformer":
+        elif comp.component_type in ("transformer", "center_tap_transformer"):
             extra_live = "\n  • Info: Transformers block steady DC; use an AC Voltage Source to transform voltage."
+        elif comp.component_type == "push_button":
+            extra_live = "\n  • Info: Hold mouse button on canvas (or Space/double-click) to press momentary contact."
+        elif comp.component_type == "spdt_switch":
+            extra_live = "\n  • Info: Click on canvas to flip common pole COM between throw A and throw B."
         elif comp.component_type == "seven_seg_display":
             extra_live = "\n  • Pinout: 4-bit Hex/BCD inputs: D0(1), D1(2), D2(4), D3(8) — no GND pin needed"
         elif comp.component_type == "net_label":

@@ -13,6 +13,7 @@ from circuitsim.components import (
     Ammeter,
     BJTBase,
     Capacitor,
+    CenterTapTransformer,
     Comparator,
     DCCurrentSource,
     DCVoltageSource,
@@ -32,8 +33,10 @@ from circuitsim.components import (
     OpAmp,
     Oscilloscope,
     Potentiometer,
+    PushButton,
     Resistor,
     SPDTRelay,
+    SPDTSwitch,
     Switch,
     Transformer,
     Voltmeter,
@@ -228,6 +231,20 @@ def export_to_spice_netlist(
             lines.append(
                 f"{cname} {n_str(comp.nodes[0])} {n_str(comp.nodes[1])} {format_spice_value(r_eq)} ; Switch {comp.name} ({'ON' if comp.closed else 'OFF'})"
             )
+        elif isinstance(comp, PushButton):
+            cname = _spice_card_name("R", f"PB_{comp.name}")
+            lines.append(
+                f"{cname} {n_str(comp.nodes[0])} {n_str(comp.nodes[1])} {format_spice_value(comp.effective_resistance)} ; PushButton {comp.name} {comp.contact_type} ({'CLOSED' if comp.is_closed else 'OPEN'})"
+            )
+        elif isinstance(comp, SPDTSwitch):
+            c_a = _spice_card_name("R", f"SWA_{comp.name}")
+            c_b = _spice_card_name("R", f"SWB_{comp.name}")
+            lines.append(
+                f"{c_a} {n_str(comp.node_com)} {n_str(comp.node_a)} {format_spice_value(comp.r_ab)} ; SPDT {comp.name} COM->A"
+            )
+            lines.append(
+                f"{c_b} {n_str(comp.node_com)} {n_str(comp.node_b)} {format_spice_value(comp.r_ac)} ; SPDT {comp.name} COM->B"
+            )
         elif isinstance(comp, Fuse):
             r_eq = comp.r_blown_ohm if comp.is_blown else comp.r_on_ohm
             cname = _spice_card_name("R", f"F_{comp.name}")
@@ -287,6 +304,13 @@ def export_to_spice_netlist(
             lines.append(f"L{base}_P {n_str(comp.nodes[0])} {n_str(comp.nodes[1])} {format_spice_value(lp)}")
             lines.append(f"L{base}_S {n_str(comp.nodes[2])} {n_str(comp.nodes[3])} {format_spice_value(ls)}")
             lines.append(f"K{base} L{base}_P L{base}_S {comp.coupling_k:.6g}")
+        elif isinstance(comp, CenterTapTransformer):
+            base = re.sub(r"[^A-Za-z0-9_]", "_", comp.name)
+            l_half = 0.25 * comp.l_secondary_total
+            lines.append(f"L{base}_P {n_str(comp.node_p1)} {n_str(comp.node_p2)} {format_spice_value(comp.l_primary)}")
+            lines.append(f"L{base}_S1 {n_str(comp.node_s1)} {n_str(comp.node_ct)} {format_spice_value(l_half)}")
+            lines.append(f"L{base}_S2 {n_str(comp.node_ct)} {n_str(comp.node_s2)} {format_spice_value(l_half)}")
+            lines.append(f"K{base} L{base}_P L{base}_S1 L{base}_S2 {comp.coupling_k:.6g}")
         elif isinstance(comp, Oscilloscope):
             lines.append(
                 f"* Oscilloscope {comp.name} CH1={n_str(comp.nodes[0])} CH2={n_str(comp.nodes[1])} "

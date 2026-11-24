@@ -41,12 +41,14 @@ from circuitsim.components.net_label import NetLabel
 from circuitsim.components.meters import Ammeter, Voltmeter
 from circuitsim.components.potentiometer import Potentiometer
 from circuitsim.components.power import Fuse
+from circuitsim.components.push_button import PushButton
 from circuitsim.components.resistor import Resistor
 from circuitsim.components.sources import (
     ACVoltageSource,
     DCCurrentSource,
     DCVoltageSource,
 )
+from circuitsim.components.spdt_switch import SPDTSwitch
 from circuitsim.components.switch import Switch
 from circuitsim.dialogs.value_parser import format_engineering_value
 from circuitsim.engine.errors import (
@@ -296,6 +298,10 @@ def format_component_canvas_text(comp: Component) -> str:
         if comp.arcing and not comp.closed:
             return "ARC!"
         return "ON" if comp.closed else "OFF"
+    if isinstance(comp, PushButton):
+        return comp.display_value
+    if isinstance(comp, SPDTSwitch):
+        return comp.display_value
     if isinstance(comp, Lightbulb):
         if comp.burned_out:
             return "BURNED OUT"
@@ -984,10 +990,10 @@ class SimulationSession:
         )
 
     def toggle_switch(self, switch_name: str) -> SimulationFrame:
-        """Toggle a `Switch` by name and immediately update the simulation if active."""
+        """Toggle a `Switch`, `PushButton`, or `SPDTSwitch` by name and immediately update."""
         comp = self.circuit.get_component(switch_name)
-        if not isinstance(comp, Switch):
-            raise TypeError(f"Component {switch_name!r} is not a Switch.")
+        if not isinstance(comp, (Switch, PushButton, SPDTSwitch)):
+            raise TypeError(f"Component {switch_name!r} is not a Switch, PushButton, or SPDTSwitch.")
         comp.toggle()
         self.circuit.mark_modified()
         self._generation += 1
@@ -1105,7 +1111,7 @@ class SimulationSession:
                 comp.is_over_current if isinstance(comp, LED) else False
             )
             led_col = comp.color if isinstance(comp, LED) else ""
-            sw_closed = comp.closed if isinstance(comp, Switch) else False
+            sw_closed = comp.closed if isinstance(comp, (Switch, PushButton)) else False
             sw_arcing = comp.arcing if isinstance(comp, Switch) else False
             loading_err = (
                 comp.loading_error_message if isinstance(comp, Voltmeter) else None

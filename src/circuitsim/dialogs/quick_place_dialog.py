@@ -34,7 +34,10 @@ _SEARCH_ALIASES: dict[str, str] = {
     "dc_voltage": "battery vdc supply source",
     "ac_voltage": "vac sine source",
     "net_label": "net label port vcc vdd vout vin clk data flag tag",
+    "push_button": "button momentary pb no nc tactile switch",
+    "spdt_switch": "spdt toggle switch 3-pin single pole double throw",
     "spdt_relay": "relay coil switch",
+    "center_tap_transformer": "center tap transformer ct full wave split secondary",
 }
 
 

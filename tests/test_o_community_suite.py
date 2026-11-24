@@ -265,4 +265,156 @@ def test_o3_jellybean_presets_populate_and_affect_physics(
     assert vf_5819 < vf_4148 - 0.15
 
 
+def test_o4_push_button_spdt_switch_and_center_tap_transformer(
+    qapp: QApplication, tmp_path
+) -> None:
+    import cmath
+    import math
+
+    from PySide6.QtCore import QPointF, QSize
+
+    from circuitsim.canvas.scene import CircuitScene
+    from circuitsim.canvas.symbol_renderer import SymbolLibrary
+    from circuitsim.components.center_tap_transformer import CenterTapTransformer
+    from circuitsim.components.diode import Diode
+    from circuitsim.components.ground import Ground
+    from circuitsim.components.push_button import PushButton
+    from circuitsim.components.resistor import Resistor
+    from circuitsim.components.sources import ACVoltageSource, DCVoltageSource
+    from circuitsim.components.spdt_switch import SPDTSwitch
+    from circuitsim.engine.ac_analysis import run_ac_sweep
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.engine.solver import MNASolver
+    from circuitsim.io.circ_serializer import load_document, save_document
+
+    # 1. PushButton NO & NC physics + scene press/release
+    c_pb = Circuit()
+    c_pb.add(Ground("G1", "0"))
+    c_pb.add(DCVoltageSource("V1", "in", "0", voltage=5.0))
+    pb_no = PushButton("PB1", "in", "out_no", contact_type="NO")
+    pb_nc = PushButton("PB2", "in", "out_nc", contact_type="NC")
+    c_pb.add(pb_no)
+    c_pb.add(pb_nc)
+    c_pb.add(Resistor("Rno", "out_no", "0", resistance=1000.0))
+    c_pb.add(Resistor("Rnc", "out_nc", "0", resistance=1000.0))
+
+    sol0 = MNASolver(c_pb).solve_dc()
+    assert sol0.node_voltages["out_no"] < 1e-4
+    assert sol0.node_voltages["out_nc"] > 4.99
+
+    pb_no.set_pressed(True)
+    pb_nc.set_pressed(True)
+    sol1 = MNASolver(c_pb).solve_dc()
+    assert sol1.node_voltages["out_no"] > 4.99
+    assert sol1.node_voltages["out_nc"] < 1e-4
+
+    pb_no.set_pressed(False)
+    pb_nc.set_pressed(False)
+    sol2 = MNASolver(c_pb).solve_dc()
+    assert sol2.node_voltages["out_no"] < 1e-4
+    assert sol2.node_voltages["out_nc"] > 4.99
+
+    # 2. SPDTSwitch 3-pin A/B routing
+    c_spdt = Circuit()
+    c_spdt.add(Ground("G1", "0"))
+    c_spdt.add(DCVoltageSource("V1", "com", "0", voltage=12.0))
+    sw = SPDTSwitch("SW1", "com", "load_a", "load_b", position="A")
+    c_spdt.add(sw)
+    c_spdt.add(Resistor("Ra", "load_a", "0", resistance=1000.0))
+    c_spdt.add(Resistor("Rb", "load_b", "0", resistance=2000.0))
+
+    r_a = MNASolver(c_spdt).solve_dc()
+    assert r_a.node_voltages["load_a"] > 11.99
+    assert r_a.node_voltages["load_b"] < 1e-4
+
+    assert sw.toggle() == "B"
+    r_b = MNASolver(c_spdt).solve_dc()
+    assert r_b.node_voltages["load_a"] < 1e-4
+    assert r_b.node_voltages["load_b"] > 11.99
+
+    # 3. CenterTapTransformer anti-phase secondaries in AC + Full-Wave Rectifier in Transient
+    c_ac = Circuit()
+    c_ac.add(Ground("G1", "0"))
+    c_ac.add(ACVoltageSource("V1", "p1", "0", amplitude=10.0, frequency=100.0))
+    ct_xf = CenterTapTransformer(
+        "T1",
+        "p1",
+        "0",
+        "s1",
+        "0",
+        "s2",
+        l_primary=10.0,
+        l_secondary_total=2.5,
+        r_winding=0.05,
+        is_ideal=True,
+    )
+    c_ac.add(ct_xf)
+    c_ac.add(Resistor("R1", "s1", "0", resistance=1000.0))
+    c_ac.add(Resistor("R2", "s2", "0", resistance=1000.0))
+
+    ac_res = run_ac_sweep(c_ac, frequencies_hz=[100.0], stimulus_amplitude=10.0)
+    v_s1 = complex(ac_res.node_phasors["s1"][0])
+    v_s2 = complex(ac_res.node_phasors["s2"][0])
+    assert abs(v_s1) == pytest.approx(2.5, rel=0.02)
+    assert abs(v_s2) == pytest.approx(2.5, rel=0.02)
+    phase_diff = abs(cmath.phase(v_s1 / v_s2))
+    assert phase_diff == pytest.approx(math.pi, abs=0.05)
+
+    # Full-wave 2-diode rectifier: 10V peak 100Hz -> 1:1 (nh=0.5 -> 5V each half) -> 200Hz positive peaks
+    c_rect = Circuit()
+    c_rect.add(Ground("G1", "0"))
+    c_rect.add(ACVoltageSource("V1", "p1", "0", amplitude=10.0, frequency=100.0))
+    c_rect.add(
+        CenterTapTransformer(
+            "T1",
+            "p1",
+            "0",
+            "s1",
+            "0",
+            "s2",
+            l_primary=10.0,
+            l_secondary_total=10.0,
+            r_winding=0.05,
+            is_ideal=True,
+        )
+    )
+    c_rect.add(Diode("D1", "s1", "vout"))
+    c_rect.add(Diode("D2", "s2", "vout"))
+    c_rect.add(Resistor("Rload", "vout", "0", resistance=1000.0))
+
+    tr = MNASolver(c_rect).solve_transient(0.01, dt=2.5e-4)
+    # Peak at +half cycle (~2.5ms) and negative half cycle (~7.5ms) should both exceed +4.0V
+    vout_arr = tr.node_voltages["vout"]
+    v_pos_half = float(vout_arr[(tr.times >= 0.002) & (tr.times <= 0.003)].max())
+    v_neg_half = float(vout_arr[(tr.times >= 0.007) & (tr.times <= 0.008)].max())
+    assert v_pos_half > 4.0
+    assert v_neg_half > 4.0
+
+    # 4. Scene placement, palette icons, and .circ save/load round-trip
+    lib = SymbolLibrary()
+    scene = CircuitScene(lib)
+    for cid in ("push_button", "spdt_switch", "center_tap_transformer"):
+        pm = lib.create_palette_icon(cid, size=(44, 28)).pixmap(QSize(44, 28), 3.0)
+        assert not pm.isNull()
+    it_pb = scene.place_new_component("push_button", QPointF(-100.0, 0.0))
+    it_sw = scene.place_new_component("spdt_switch", QPointF(0.0, 0.0))
+    it_ct = scene.place_new_component("center_tap_transformer", QPointF(140.0, 0.0))
+    assert scene.set_push_button_pressed(it_pb, True) is True
+    assert it_pb.symbol_state == "closed"
+    assert scene.toggle_spdt_switch_item(it_sw) == "B"
+    assert it_sw.symbol_state == "B"
+    assert it_ct.component.component_type == "center_tap_transformer"
+
+    circ_path = tmp_path / "o4_new_parts.circ"
+    save_document(circ_path, scene.to_document())
+    doc = load_document(circ_path)
+    loaded_by_type = {p.component.component_type: p.component for p in doc.placed}
+    assert isinstance(loaded_by_type["push_button"], PushButton)
+    assert loaded_by_type["push_button"].is_pressed is True
+    assert isinstance(loaded_by_type["spdt_switch"], SPDTSwitch)
+    assert loaded_by_type["spdt_switch"].position == "B"
+    assert isinstance(loaded_by_type["center_tap_transformer"], CenterTapTransformer)
+
+
+
 

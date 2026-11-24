@@ -258,6 +258,23 @@ _DEFAULT_PARAMETERS_BY_TYPE["logic_probe"] = (
     ComponentParameter("r_in", "Input Resistance", "Ω"),
 )
 
+_DEFAULT_PARAMETERS_BY_TYPE["push_button"] = (
+    ComponentParameter("r_on", "Contact Resistance", "Ω"),
+    ComponentParameter("r_off", "Open Resistance", "Ω"),
+)
+
+_DEFAULT_PARAMETERS_BY_TYPE["spdt_switch"] = (
+    ComponentParameter("r_on", "Contact Resistance", "Ω"),
+    ComponentParameter("r_off", "Open Resistance", "Ω"),
+)
+
+_DEFAULT_PARAMETERS_BY_TYPE["center_tap_transformer"] = (
+    ComponentParameter("l_primary", "Primary Inductance (Lp)", "H"),
+    ComponentParameter("l_secondary_total", "Total Secondary Inductance (Ls_tot)", "H"),
+    ComponentParameter("coupling_k", "Coupling Factor (k)", ""),
+    ComponentParameter("r_winding", "Winding Resistance", "Ω"),
+)
+
 
 class Component(ABC):
     """Abstract base class for all electrical components in a circuit.

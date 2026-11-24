@@ -752,7 +752,7 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `O1` | `NetLabel` double-click properties / renaming, peer match counter & built-in explanation | `[x]` | Done (`9 passed in 2.69s`) |
 | `O2` | Custom Ohmbench app icon (`ohmbench.svg`/`.ico`) & razor-sharp 3× HiDPI palette icons | `[x]` | Done (`32 passed in 4.15s`) |
 | `O3` | Built-in real-world "Jellybean" component preset library (`part_presets.py` & `QuickValueDialog`) | `[x]` | Done (`17 passed in 4.70s`) |
-| `O4` | Momentary Push-Button (`NO`/`NC`), 3-pin SPDT toggle switch & 5-pin center-tap transformer | `[ ]` | |
+| `O4` | Momentary Push-Button (`NO`/`NC`), 3-pin SPDT toggle switch & 5-pin center-tap transformer | `[x]` | Done (`12 passed in 3.39s`) |
 | `O5` | 1-click lab report exporter (clean light-paper PNG/SVG/clipboard) & auto BOM | `[ ]` | |
 | `O6` | Bode plot auto-metrics (`−3 dB`, BW, margins) & modeless EE pocket calculators | `[ ]` | |
 | `GATE O` | Phase O regression verification & `checkpoint/O-done` tag | `[ ]` | |
