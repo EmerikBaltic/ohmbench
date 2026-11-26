@@ -59,6 +59,11 @@ from circuitsim.engine.fft_analysis import (
     FFTSpectrumResult,
     compute_fft_spectrum,
 )
+from circuitsim.engine.rlc_meter import (
+    RLCMeasurement,
+    measure_rlc_impedance,
+    sweep_rlc_standard_frequencies,
+)
 from circuitsim.engine.sweep import (
     MonteCarloResult,
     MonteCarloTolerance,
@@ -87,6 +92,7 @@ __all__ = [
     "NoGroundError",
     "ParameterSweepResult",
     "ProblemDiagnostic",
+    "RLCMeasurement",
     "SimulationBackendProtocol",
     "SimulationFrame",
     "SimulationSession",
@@ -109,9 +115,11 @@ __all__ = [
     "format_watts_si",
     "map_voltage_to_rgb",
     "measure_dmm",
+    "measure_rlc_impedance",
     "run_ac_sweep",
     "run_monte_carlo",
     "run_parameter_sweep",
+    "sweep_rlc_standard_frequencies",
     "trace_transistor_family",
     "trace_two_terminal_iv",
 ]

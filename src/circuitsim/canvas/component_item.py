@@ -73,6 +73,7 @@ from circuitsim.components import (
     Potentiometer,
     PushButton,
     Resistor,
+    RLCMeter,
     SPDTRelay,
     SPDTSwitch,
     SevenSegDisplay,
@@ -126,6 +127,7 @@ COMPONENT_PREFIXES: dict[str, str] = {
     "mcu": "U",
     "oscilloscope": "OSC",
     "function_generator": "FG",
+    "rlc_meter": "LCR",
     "logic_probe": "LP",
     "net_label": "NET",
     "custom_macro": "X",
@@ -149,6 +151,8 @@ def format_component_value_summary(comp: Component) -> str:
     if isinstance(comp, DCVoltageSource):
         return format_engineering_value(comp.dc_voltage, "V")
     if isinstance(comp, FunctionGenerator):
+        return comp.display_value
+    if isinstance(comp, RLCMeter):
         return comp.display_value
     if isinstance(comp, ACVoltageSource):
         v_str = format_engineering_value(comp.amplitude, "V")
@@ -423,6 +427,24 @@ class ComponentItem(QGraphicsObject):
                 f"Freq: {format_engineering_value(fg.frequency, 'Hz')} | Amp: {format_engineering_value(fg.amplitude, 'V')} | Zout: {z_txt}",
             ]
             return "\n".join(lines)
+        if isinstance(self.component, RLCMeter):
+            rlc = self.component
+            lines = [
+                f"{rlc.name} (RLC / LCR Meter)",
+                "Double-click to open RLC Meter",
+                f"Test: {format_engineering_value(rlc.test_frequency_hz, 'Hz')} @ {rlc.test_voltage_vrms:g} Vrms | Mode: {rlc.measurement_mode} ({rlc.equivalent_model})",
+            ]
+            meas = rlc.last_measurement
+            if meas is not None:
+                lbl = getattr(meas, "primary_label", "")
+                val = getattr(meas, "primary_value_text", "")
+                sec = getattr(meas, "secondary_text", "")
+                if lbl and val:
+                    lines.append(f"{lbl}: {val} | {sec}" if sec else f"{lbl}: {val}")
+                ext = getattr(meas, "external_sources_detected", ())
+                if ext:
+                    lines.append(f"Warning: external source connected ({', '.join(ext)})")
+            return "\n".join(lines)
         if isinstance(self.component, Oscilloscope):
             osc = self.component
             lines = [
@@ -561,7 +583,11 @@ class ComponentItem(QGraphicsObject):
         self.component.voltage = telemetry.voltage
         self.component.current = telemetry.current
         self.component.power = telemetry.power
-        self.live_display_value = telemetry.display_value
+        self.live_display_value = (
+            self.component.display_value
+            if isinstance(self.component, RLCMeter) and self.component.last_measurement is not None
+            else telemetry.display_value
+        )
 
         if isinstance(self.component, Lightbulb):
             self.component.burned_out = telemetry.burned_out
@@ -1032,6 +1058,8 @@ class ComponentItem(QGraphicsObject):
             return {"CH1": "CH1", "CH2": "CH2", "EXT_TRIG": "EXT_TRIG", "GND": "GND"}
         if ctype == "function_generator":
             return {"out": "OUT", "gnd": "GND"}
+        if ctype == "rlc_meter":
+            return {"hi": "HI", "lo": "LO"}
         if ctype == "custom_macro" and isinstance(comp, CustomMacroBlock):
             return {p: p for p in comp.macro_def.pins}
         if ctype.startswith("gate_") and ctype != "gate_not":
@@ -1042,6 +1070,7 @@ class ComponentItem(QGraphicsObject):
         """Return `[(terminal_name, label_text, tight_upright_rect)]` clear of all 5 px terminal dots."""
         if len(self.metadata.terminals) < 3 and self.component.component_type not in (
             "function_generator",
+            "rlc_meter",
             "custom_macro",
         ):
             return []
@@ -1090,7 +1119,7 @@ class ComponentItem(QGraphicsObject):
             elif ctype == "oscilloscope":
                 lx = -44.0 if lx0 < 0 else 44.0
                 ly = ly0
-            elif ctype == "function_generator":
+            elif ctype in ("function_generator", "rlc_meter"):
                 lx = 32.0
                 ly = ly0
             elif ctype == "custom_macro":
@@ -1249,6 +1278,8 @@ class ComponentItem(QGraphicsObject):
             return ("DSO-1062D", {"CH1": "CH1", "CH2": "CH2", "EXT_TRIG": "TRIG", "GND": "GND"})
         if ctype == "function_generator":
             return ("FG-BENCH", {"out": "OUT", "gnd": "GND"})
+        if ctype == "rlc_meter":
+            return ("LCR-BENCH", {"hi": "HI", "lo": "LO"})
         if ctype == "lightbulb":
             return ("LAMP", {"a": "1", "b": "2"})
         if ctype == "ground":
@@ -1349,7 +1380,7 @@ class ComponentItem(QGraphicsObject):
 
             if (
                 len(self.metadata.terminals) >= 3
-                or self.component.component_type in ("function_generator", "custom_macro")
+                or self.component.component_type in ("function_generator", "rlc_meter", "custom_macro")
             ) and not self._pinout_overlay_enabled:
                 for _tname, _tag, pin_rect in self.default_pin_label_rects():
                     rect = rect.united(pin_rect.adjusted(-1.0, -1.0, 1.0, 1.0))
@@ -1854,7 +1885,7 @@ class ComponentItem(QGraphicsObject):
 
             if (
                 len(self.metadata.terminals) >= 3
-                or self.component.component_type in ("function_generator", "custom_macro")
+                or self.component.component_type in ("function_generator", "rlc_meter", "custom_macro")
             ) and not self._pinout_overlay_enabled:
                 pin_rects = self.default_pin_label_rects()
                 if pin_rects:

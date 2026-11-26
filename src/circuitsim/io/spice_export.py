@@ -35,6 +35,7 @@ from circuitsim.components import (
     Potentiometer,
     PushButton,
     Resistor,
+    RLCMeter,
     SPDTRelay,
     SPDTSwitch,
     Switch,
@@ -320,9 +321,10 @@ def export_to_spice_netlist(
             lines.append(
                 f"* LogicProbe {comp.name} IN={n_str(comp.nodes[0])} family={comp.family} RIN={format_spice_value(comp.r_in)}"
             )
-        elif isinstance(comp, (Voltmeter, Ammeter)):
+        elif isinstance(comp, (Voltmeter, Ammeter, RLCMeter)):
+            r_val = comp.r_in if isinstance(comp, RLCMeter) else comp.r_internal
             lines.append(
-                f"* {comp.__class__.__name__} {comp.name} ({n_str(comp.nodes[0])}, {n_str(comp.nodes[1])}) R={format_spice_value(comp.r_internal)}"
+                f"* {comp.__class__.__name__} {comp.name} ({n_str(comp.nodes[0])}, {n_str(comp.nodes[1])}) R={format_spice_value(r_val)}"
             )
         elif isinstance(comp, (OpAmp, Comparator, NE555, MCUBlock, DigitalSequentialBlock, LogicGate, SPDTRelay)):
             pin_list = " ".join(n_str(n) for n in comp.nodes)

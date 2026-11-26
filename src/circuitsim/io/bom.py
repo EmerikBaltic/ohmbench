@@ -18,6 +18,7 @@ _INSTRUMENT_TYPES: frozenset[str] = frozenset(
         "ammeter",
         "oscilloscope",
         "function_generator",
+        "rlc_meter",
         "logic_probe",
     }
 )
@@ -58,6 +59,7 @@ _DISPLAY_TYPE_NAMES: dict[str, str] = {
     "ammeter": "Ammeter",
     "oscilloscope": "Oscilloscope (DSO)",
     "function_generator": "Function Generator",
+    "rlc_meter": "RLC / LCR Meter",
     "logic_probe": "Logic Probe",
 }
 

@@ -1,0 +1,15 @@
+{
+  "id": "rlc_meter",
+  "display_name": "RLC / LCR Meter",
+  "category": "Instruments",
+  "style": "iec",
+  "grid_size": [6, 4],
+  "terminals": [
+    {"name": "hi", "grid_pos": [3, -1]},
+    {"name": "lo", "grid_pos": [3, 1]}
+  ],
+  "label_offset": [0, -2.5],
+  "value_offset": [0, 2.5],
+  "default_svg": "rlc_meter.svg",
+  "states": {}
+}

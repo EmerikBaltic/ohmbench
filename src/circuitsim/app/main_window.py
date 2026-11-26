@@ -218,6 +218,8 @@ class MainWindow(QMainWindow):
         self.calculators_dialog: object | None = None
         self._dso_dialogs: dict[str, object] = {}
         self._funcgen_dialogs: dict[str, object] = {}
+        self._rlc_dialogs: dict[str, object] = {}
+        self._refreshing_rlc: bool = False
 
         self._build_menus_and_toolbars()
         self._build_docks()
@@ -887,6 +889,9 @@ class MainWindow(QMainWindow):
         )
         self.circuit_scene.funcgen_open_requested.connect(
             self.open_funcgen_dialog_for_item
+        )
+        self.circuit_scene.rlc_open_requested.connect(
+            self.open_rlc_dialog_for_item
         )
         self.circuit_scene.component_parameters_edited.connect(
             self._on_user_parameters_edited
@@ -1846,9 +1851,13 @@ class MainWindow(QMainWindow):
         else:
             active_components = {id(it.component) for it in self.circuit_scene.placed_items}
 
-        for mapping in (self._dso_dialogs, self._funcgen_dialogs):
+        for mapping in (self._dso_dialogs, self._funcgen_dialogs, self._rlc_dialogs):
             for cname, dlg in list(mapping.items()):
-                comp_obj = getattr(dlg, "osc_component", None) or getattr(dlg, "fg", None)
+                comp_obj = (
+                    getattr(dlg, "osc_component", None)
+                    or getattr(dlg, "fg", None)
+                    or getattr(dlg, "meter", None)
+                )
                 if clear_all or comp_obj is None or id(comp_obj) not in active_components:
                     self.circuit_view.pip_tray.remove_card_for_dialog(dlg)
                     mapping.pop(cname, None)
@@ -1940,6 +1949,37 @@ class MainWindow(QMainWindow):
         dlg.pip_drag_moved.connect(self._on_instrument_drag_move)
         dlg.pip_drag_released.connect(self._on_instrument_drag_release)
         self._funcgen_dialogs[cname] = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        return dlg
+
+    def open_rlc_dialog_for_item(self, item: ComponentItem):
+        """Open (or focus) the modeless Benchtop RLC / LCR Meter dialog bound to `item`."""
+        from circuitsim.app.rlc_panel import RLCMeterDialog
+
+        cname = item.component.name
+        existing = self._rlc_dialogs.get(cname)
+        if isinstance(existing, RLCMeterDialog) and existing.meter is item.component:
+            existing.sync_from_component()
+            existing.measure_now()
+            existing.show()
+            existing.raise_()
+            existing.activateWindow()
+            return existing
+
+        def _on_rlc_changed(comp_name: str, changes: dict[str, object]) -> None:
+            self._on_user_parameters_edited(comp_name, changes)
+            self._update_info_panel(item)
+
+        dlg = RLCMeterDialog(
+            item,
+            circuit_provider=lambda: self.circuit_scene.extract_connectivity_result().circuit,
+            parameter_changed_callback=_on_rlc_changed,
+            closed_callback=lambda _d, name=cname: self._rlc_dialogs.pop(name, None),
+            parent=self,
+        )
+        self._rlc_dialogs[cname] = dlg
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()
@@ -2286,6 +2326,16 @@ class MainWindow(QMainWindow):
             self._sync_schematic_to_worker()
         else:
             self.refresh_diagnostics_display()
+        if self._rlc_dialogs and not self._refreshing_rlc and not self._is_closing:
+            self._refreshing_rlc = True
+            try:
+                for dlg in list(self._rlc_dialogs.values()):
+                    try:
+                        dlg.measure_now()  # type: ignore[attr-defined]
+                    except RuntimeError:
+                        pass
+            finally:
+                self._refreshing_rlc = False
 
     def _update_status_counts(self) -> None:
         n_comp = len(self.circuit_scene.placed_items)
@@ -2348,6 +2398,15 @@ class MainWindow(QMainWindow):
                 f"\n  • Virtual Wire: Connects all Net Labels named '{net_nm}' "
                 "(case-insensitive) with 0 Ω — no physical wire needed. Double-click to rename."
             )
+        elif comp.component_type == "rlc_meter":
+            meas = getattr(comp, "last_measurement", None)
+            if meas is not None:
+                extra_live = (
+                    f"\n  • LCR Reading: {getattr(meas, 'primary_label', '')}: "
+                    f"{getattr(meas, 'primary_value_text', '')} ({getattr(meas, 'secondary_text', '')})"
+                )
+            else:
+                extra_live = "\n  • Info: Double-click LCR meter to measure impedance R / L / C / |Z|."
         if item.diagnostic_message:
             extra_live += f"\n  • Diagnostic: {item.diagnostic_message}"
 
@@ -2419,6 +2478,7 @@ class MainWindow(QMainWindow):
             (self.circuit_scene.fuse_reset_by_user, self._on_user_fuse_reset),
             (self.circuit_scene.oscilloscope_open_requested, self.open_dso_dialog_for_item),
             (self.circuit_scene.funcgen_open_requested, self.open_funcgen_dialog_for_item),
+            (self.circuit_scene.rlc_open_requested, self.open_rlc_dialog_for_item),
             (self.circuit_scene.component_parameters_edited, self._on_user_parameters_edited),
             (self.circuit_scene.status_notice, self._on_scene_status_notice),
             (self.sim_controller.frame_ready, self._on_simulation_frame),
@@ -2446,6 +2506,12 @@ class MainWindow(QMainWindow):
             except RuntimeError:
                 pass
         self._funcgen_dialogs.clear()
+        for dlg in list(self._rlc_dialogs.values()):
+            try:
+                dlg.close()  # type: ignore[attr-defined]
+            except RuntimeError:
+                pass
+        self._rlc_dialogs.clear()
         if hasattr(self, "circuit_view") and self.circuit_view is not None:
             try:
                 self.circuit_view.pip_tray.clear_all()

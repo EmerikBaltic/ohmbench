@@ -388,6 +388,7 @@ class SymbolLibrary:
                 "spdt_relay",
                 "oscilloscope",
                 "function_generator",
+                "rlc_meter",
             )
             else 4.8
         )
@@ -1067,6 +1068,28 @@ class SymbolLibrary:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor("#22C55E"))
             painter.drawEllipse(QPointF(16.0, 0.0), 3.0, 3.0)
+            painter.restore()
+
+        elif component_id == "rlc_meter":
+            # Benchtop RLC/LCR chassis + right-side HI / LO leads clear of pin labels
+            painter.drawLine(QPointF(48.0, -20.0), QPointF(60.0, -20.0))
+            painter.drawLine(QPointF(48.0, 20.0), QPointF(60.0, 20.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(-56.0, -34.0, 104.0, 68.0), 5.0, 5.0)
+            painter.save()
+            painter.setPen(QPen(QColor("#334155"), 1.2))
+            painter.setBrush(QColor("#0F172A"))
+            lcd_rect = QRectF(-48.0, -22.0, 60.0, 44.0)
+            painter.drawRoundedRect(lcd_rect, 3.0, 3.0)
+            painter.setPen(QColor("#4ADE80"))
+            painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+            painter.drawText(QRectF(-46.0, -18.0, 56.0, 20.0), Qt.AlignmentFlag.AlignCenter, "LCR")
+            painter.setPen(QColor("#22D3EE"))
+            painter.setFont(QFont("Consolas", 7, QFont.Weight.Bold))
+            painter.drawText(QRectF(-46.0, 2.0, 56.0, 16.0), Qt.AlignmentFlag.AlignCenter, "R·L·C")
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#22C55E"))
+            painter.drawEllipse(QPointF(18.0, 0.0), 2.5, 2.5)
             painter.restore()
 
         elif component_id == "oscilloscope":

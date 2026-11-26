@@ -132,6 +132,7 @@ class CircuitScene(QGraphicsScene):
     fuse_reset_by_user = Signal(str)  # (fuse_name)
     oscilloscope_open_requested = Signal(object)  # (ComponentItem)
     funcgen_open_requested = Signal(object)  # (ComponentItem)
+    rlc_open_requested = Signal(object)  # (ComponentItem)
     component_parameters_edited = Signal(str, object)  # (comp_name, dict[str, float])
     status_notice = Signal(str)  # Non-modal status/feedback note for the user
 

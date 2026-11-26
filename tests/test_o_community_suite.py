@@ -827,6 +827,246 @@ def test_o7c_counter4bit_float_count_and_open_circuit_no_crash(
         qapp.processEvents()
 
 
+def test_o8_rlc_meter_exact_r_l_c_rlc_and_ext_source_warning(
+    qapp: QApplication, tmp_path
+) -> None:
+    """O8: Active RLC/LCR meter engine, resonance, ext-source warning, UI, palette & .circ."""
+    import ast
+    import math
+    from pathlib import Path
+
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtWidgets import QSlider
+
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.app.rlc_panel import RLCMeterDialog
+    from circuitsim.app.settings import AppSettings
+    from circuitsim.canvas.connectivity import PlacedComponentSpec
+    from circuitsim.components.capacitor import Capacitor
+    from circuitsim.components.factory import KNOWN_COMPONENT_TYPES
+    from circuitsim.components.function_generator import FunctionGenerator
+    from circuitsim.components.ground import Ground
+    from circuitsim.components.inductor import Inductor
+    from circuitsim.components.resistor import Resistor
+    from circuitsim.components.rlc_meter import RLCMeter
+    from circuitsim.dialogs.quick_place_dialog import QuickPlaceDialog
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.engine.rlc_meter import (
+        measure_rlc_impedance,
+        sweep_rlc_standard_frequencies,
+    )
+    from circuitsim.io.circ_serializer import (
+        CircuitDocument,
+        dumps_document,
+        loads_document,
+    )
+
+    # 0. Verify Qt-free guarantee on rlc_meter component & engine modules
+    repo_root = Path(__file__).resolve().parent.parent
+    for rel_path in (
+        "src/circuitsim/components/rlc_meter.py",
+        "src/circuitsim/engine/rlc_meter.py",
+    ):
+        tree = ast.parse((repo_root / rel_path).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert not alias.name.startswith(("PySide6", "PyQt")), alias.name
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                assert not node.module.startswith(("PySide6", "PyQt")), node.module
+
+    assert "rlc_meter" in KNOWN_COMPONENT_TYPES
+
+    # 1. Standalone Capacitor C1 = 10 uF with NO Ground at 1 kHz
+    c_only = Circuit()
+    lcr_c = RLCMeter("LCR1", "n_hi", "n_lo", test_frequency_hz=1000.0)
+    c_only.add(lcr_c)
+    c_only.add(Capacitor("C1", "n_hi", "n_lo", capacitance=10e-6, esr=0.0))
+    res_c = measure_rlc_impedance(c_only, lcr_c)
+    assert res_c.valid is True
+    assert res_c.status == "OK"
+    assert res_c.detected_type == "C"
+    assert res_c.c_series_f == pytest.approx(10e-6, rel=0.02)
+    assert res_c.z_mag_ohm == pytest.approx(15.9155, rel=0.02)
+    assert res_c.phase_deg == pytest.approx(-90.0, abs=2.0)
+    assert "e+" not in res_c.primary_value_text.lower()
+    assert "e-" not in res_c.primary_value_text.lower()
+    assert "e+" not in lcr_c.display_value.lower()
+
+    # 2. Frequency dependence on L1 = 10 mH (100 Hz vs 10 kHz -> 100x |Z|, constant L)
+    c_ind = Circuit()
+    lcr_l = RLCMeter("LCR1", "n1", "n2", test_frequency_hz=100.0)
+    c_ind.add(lcr_l)
+    c_ind.add(Inductor("L1", "n1", "n2", inductance=10e-3, dcr=0.0))
+    res_l_100 = measure_rlc_impedance(c_ind, lcr_l)
+    assert res_l_100.status == "OK"
+    assert res_l_100.detected_type == "L"
+    assert res_l_100.l_series_h == pytest.approx(10e-3, rel=0.02)
+    assert res_l_100.z_mag_ohm == pytest.approx(2.0 * math.pi * 100.0 * 10e-3, rel=0.02)
+    assert res_l_100.phase_deg == pytest.approx(90.0, abs=2.0)
+
+    lcr_l.test_frequency_hz = 10_000.0
+    res_l_10k = measure_rlc_impedance(c_ind, lcr_l)
+    assert res_l_10k.l_series_h == pytest.approx(10e-3, rel=0.02)
+    assert res_l_10k.z_mag_ohm / res_l_100.z_mag_ohm == pytest.approx(100.0, rel=0.02)
+
+    # 3. Series RLC Resonance: R=100 Ohm, L=10 mH, C=10 uF -> f0 ~ 503.29 Hz
+    f0 = 1.0 / (2.0 * math.pi * math.sqrt(10e-3 * 10e-6))
+    c_rlc = Circuit()
+    lcr_rlc = RLCMeter("LCR1", "n_hi", "n_lo", test_frequency_hz=f0)
+    c_rlc.add(lcr_rlc)
+    c_rlc.add(Resistor("R1", "n_hi", "n_1", resistance=100.0))
+    c_rlc.add(Inductor("L1", "n_1", "n_2", inductance=10e-3, dcr=0.0))
+    c_rlc.add(Capacitor("C1", "n_2", "n_lo", capacitance=10e-6, esr=0.0))
+
+    res_res = measure_rlc_impedance(c_rlc, lcr_rlc)
+    assert res_res.status == "OK"
+    assert res_res.z_mag_ohm == pytest.approx(100.0, rel=0.03)
+    assert abs(res_res.phase_deg) < 2.0
+    assert res_res.detected_type == "R"
+
+    lcr_rlc.test_frequency_hz = 100.0
+    res_below = measure_rlc_impedance(c_rlc, lcr_rlc)
+    assert res_below.phase_deg < -45.0
+    assert res_below.detected_type == "C"
+
+    lcr_rlc.test_frequency_hz = 2000.0
+    res_above = measure_rlc_impedance(c_rlc, lcr_rlc)
+    assert res_above.phase_deg > 45.0
+    assert res_above.detected_type == "L"
+
+    # Parallel equivalent model accuracy on R || C
+    c_par = Circuit()
+    lcr_par = RLCMeter("LCR1", "a", "b", test_frequency_hz=1000.0, equivalent_model="PAR")
+    c_par.add(lcr_par)
+    c_par.add(Resistor("R1", "a", "b", resistance=100.0))
+    c_par.add(Capacitor("C1", "a", "b", capacitance=1e-6, esr=0.0))
+    res_par = measure_rlc_impedance(c_par, lcr_par)
+    assert res_par.r_parallel_ohm == pytest.approx(100.0, rel=0.01)
+    assert res_par.c_parallel_f == pytest.approx(1e-6, rel=0.01)
+
+    # 4. External Source Detection + Amber Banner visibility toggle
+    c_ext = Circuit()
+    lcr_ext = RLCMeter("LCR1", "n_out", "0", test_frequency_hz=1000.0)
+    fg1 = FunctionGenerator("FG1", "n_out", "0", amplitude=5.0, frequency=100.0, output_enabled=True)
+    c_ext.add(lcr_ext)
+    c_ext.add(Ground("GND1", "0"))
+    c_ext.add(Capacitor("C1", "n_out", "0", capacitance=10e-6, esr=0.0))
+    c_ext.add(fg1)
+    res_ext = measure_rlc_impedance(c_ext, lcr_ext)
+    assert "FG1" in res_ext.external_sources_detected
+    assert res_ext.status == "OK"
+
+    # 5. OPEN & SHORT terminal conditions
+    c_open = Circuit()
+    lcr_open = RLCMeter("LCR1", "unwired_hi", "unwired_lo")
+    c_open.add(lcr_open)
+    res_open = measure_rlc_impedance(c_open, lcr_open)
+    assert res_open.status == "OPEN"
+    assert res_open.valid is False
+
+    c_short = Circuit()
+    lcr_short = RLCMeter("LCR1", "same", "same")
+    c_short.add(lcr_short)
+    res_short = measure_rlc_impedance(c_short, lcr_short)
+    assert res_short.status == "SHORT"
+    assert res_short.z_mag_ohm == 0.0
+
+    # 6. Standard 5-frequency sweep helper
+    sweep = sweep_rlc_standard_frequencies(c_ind, "LCR1")
+    assert [m.test_frequency_hz for m in sweep] == [100.0, 120.0, 1000.0, 10000.0, 100000.0]
+
+    # 7. Benchtop RLCMeterDialog GUI controls, ext warning banner, freq table & no QSlider (G2)
+    dlg = RLCMeterDialog(lcr_ext, circuit_provider=lambda: c_ext)
+    dlg.show()
+    qapp.processEvents()
+    try:
+        assert not dlg.findChildren(QSlider), "G2 violation: QSlider in RLCMeterDialog"
+        assert dlg.ext_warning_banner.isVisible() is True
+        assert "FG1" in dlg.ext_warning_banner.text()
+
+        fg1.output_enabled = False
+        res_off = dlg.measure_now()
+        assert res_off.external_sources_detected == []
+        assert dlg.ext_warning_banner.isVisible() is False
+
+        dlg.btn_freq_table.setChecked(True)
+        qapp.processEvents()
+        assert dlg.freq_table.isVisible() is True
+        assert dlg.freq_table.rowCount() == 5
+        assert "100 Hz" in dlg.freq_table.item(0, 0).text()
+
+        dlg.set_measurement_mode("Z")
+        dlg.set_test_frequency(10_000.0)
+        assert lcr_ext.measurement_mode == "Z"
+        assert lcr_ext.test_frequency_hz == pytest.approx(10_000.0)
+        assert "|Z|" in dlg.lcd_primary_label.text()
+    finally:
+        dlg.close()
+        qapp.processEvents()
+
+    # 8. .circ serialization round-trip preserves RLCMeter settings
+    lcr_ser = RLCMeter(
+        "LCR9",
+        "n1",
+        "n2",
+        test_frequency_hz=10_000.0,
+        test_voltage_vrms=0.5,
+        measurement_mode="L",
+        equivalent_model="PAR",
+        r_in=5e6,
+    )
+    doc = CircuitDocument(
+        placed=[PlacedComponentSpec(component=lcr_ser, center_px=(120.0, 80.0))]
+    )
+    loaded = loads_document(dumps_document(doc))
+    restored = loaded.placed[0].component
+    assert isinstance(restored, RLCMeter)
+    assert restored.test_frequency_hz == pytest.approx(10_000.0)
+    assert restored.test_voltage_vrms == pytest.approx(0.5)
+    assert restored.measurement_mode == "L"
+    assert restored.equivalent_model == "PAR"
+    assert restored.r_in == pytest.approx(5e6)
+
+    # 9. Palette single-home under Instruments + QuickPlace alias + canvas double-click open
+    win = MainWindow(settings=AppSettings(data_dir=tmp_path / "settings"))
+    try:
+        tree = win.palette_widget.tree
+        cats_with_rlc: list[str] = []
+        for i in range(tree.topLevelItemCount()):
+            cat_item = tree.topLevelItem(i)
+            for j in range(cat_item.childCount()):
+                if cat_item.child(j).data(0, Qt.ItemDataRole.UserRole) == "rlc_meter":
+                    cats_with_rlc.append(cat_item.text(0))
+        assert cats_with_rlc == ["Instruments"]
+
+        qp = QuickPlaceDialog(win.circuit_scene.symbol_library)
+        try:
+            qp.search_input.setText("lcr")
+            matches = [
+                qp.results_list.item(i).data(Qt.ItemDataRole.UserRole)
+                for i in range(qp.results_list.count())
+            ]
+            assert "rlc_meter" in matches
+        finally:
+            qp.close()
+
+        item = win.circuit_scene.place_new_component("rlc_meter", QPointF(0.0, 0.0))
+        assert item is not None
+        assert item.component.name == "LCR1"
+        assert "Double-click to open RLC Meter" in item.get_live_tooltip()
+        opened_ok = win.circuit_view.open_quick_edit_for_item(item)
+        assert opened_ok is True
+        assert "LCR1" in win._rlc_dialogs
+        qapp.processEvents()
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._switch_modified = False
+        win.close()
+        qapp.processEvents()
+
+
+
 
 
 

@@ -40,6 +40,7 @@ from circuitsim.components.potentiometer import Potentiometer
 from circuitsim.components.power import Fuse, SPDTRelay, Transformer
 from circuitsim.components.push_button import PushButton
 from circuitsim.components.resistor import Resistor
+from circuitsim.components.rlc_meter import RLCMeter
 from circuitsim.components.sequential import (
     Counter4Bit,
     DFlipFlop,
@@ -102,6 +103,7 @@ __all__ = [
     "PNPBJT",
     "Potentiometer",
     "PushButton",
+    "RLCMeter",
     "Resistor",
     "SPDTRelay",
     "SPDTSwitch",

@@ -20,6 +20,7 @@ from circuitsim.canvas.symbol_renderer import SymbolLibrary
 
 _SEARCH_ALIASES: dict[str, str] = {
     "function_generator": "fg funcgen wave sine square triangle sawtooth generator",
+    "rlc_meter": "rlc lcr impedance meter esr capacitance inductance resistance q d",
     "oscilloscope": "scope dso 1062 waveform",
     "potentiometer": "pot trim wiper divider",
     "ne555": "555 timer astable monostable",

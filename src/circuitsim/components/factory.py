@@ -31,6 +31,7 @@ from circuitsim.components.potentiometer import Potentiometer
 from circuitsim.components.power import Fuse, SPDTRelay, Transformer
 from circuitsim.components.push_button import PushButton
 from circuitsim.components.resistor import Resistor
+from circuitsim.components.rlc_meter import RLCMeter
 from circuitsim.components.sequential import Counter4Bit, DFlipFlop, JKFlipFlop, SevenSegDisplay
 from circuitsim.components.sources import (
     ACVoltageSource,
@@ -79,6 +80,7 @@ KNOWN_COMPONENT_TYPES: tuple[str, ...] = (
     "counter_4bit",
     "seven_seg_display",
     "oscilloscope",
+    "rlc_meter",
     "logic_probe",
     *GATE_COMPONENT_TYPES,
 )
@@ -175,6 +177,8 @@ def create_default_component_model(component_id: str, name: str) -> Component:
         return SevenSegDisplay(name)
     if component_id == "oscilloscope":
         return Oscilloscope(name)
+    if component_id == "rlc_meter":
+        return RLCMeter(name, f"{name}_hi", f"{name}_lo")
     if component_id == "logic_probe":
         return LogicProbe(name, f"{name}_in")
     if component_id == "custom_macro":

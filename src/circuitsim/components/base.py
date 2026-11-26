@@ -244,6 +244,11 @@ _DEFAULT_PARAMETERS_BY_TYPE: dict[str, tuple[ComponentParameter, ...]] = {
     "oscilloscope": (
         ComponentParameter("r_in", "Input Impedance", "Ω"),
     ),
+    "rlc_meter": (
+        ComponentParameter("test_frequency_hz", "Test Frequency", "Hz", min_value=1.0, max_value=1e7),
+        ComponentParameter("test_voltage_vrms", "Test Level (Vrms)", "V", min_value=0.01, max_value=10.0),
+        ComponentParameter("r_in", "Input Impedance", "Ω", min_value=1e3),
+    ),
     "ground": (),
 }
 

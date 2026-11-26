@@ -156,6 +156,7 @@ _EXTRA_SETTINGS: dict[str, dict[str, str]] = {
     "counter_4bit": {"initial_count": "int"},
     "seven_seg_display": {"v_high": "float", "v_low": "float"},
     "oscilloscope": {"dso_state_json": "str"},
+    "rlc_meter": {"measurement_mode": "str", "equivalent_model": "str"},
     "logic_probe": {"family": "str"},
     "net_label": {"net_name": "str"},
 }

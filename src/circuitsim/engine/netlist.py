@@ -27,6 +27,7 @@ from circuitsim.components.potentiometer import Potentiometer
 from circuitsim.components.power import Fuse, SPDTRelay, Transformer
 from circuitsim.components.push_button import PushButton
 from circuitsim.components.resistor import Resistor
+from circuitsim.components.rlc_meter import RLCMeter
 from circuitsim.components.sequential import DigitalSequentialBlock
 from circuitsim.components.sources import ACVoltageSource, DCCurrentSource, DCVoltageSource
 from circuitsim.components.spdt_switch import SPDTSwitch
@@ -349,7 +350,7 @@ class Circuit:
                 g = 0.0
                 if isinstance(
                     comp,
-                    (Resistor, Switch, PushButton, Fuse, Lightbulb, Voltmeter, Ammeter, LED),
+                    (Resistor, RLCMeter, Switch, PushButton, Fuse, Lightbulb, Voltmeter, Ammeter, LED),
                 ):
                     g = comp.conductance
                 elif isinstance(comp, Inductor) and comp.dcr > 0.0:
@@ -803,7 +804,7 @@ class Circuit:
                 external_adj[c_b].add(c_a)
                 continue
 
-            if isinstance(comp, Voltmeter):
+            if isinstance(comp, (Voltmeter, RLCMeter)):
                 # 10 MΩ measurement probe is high-Z and not a valid logic driver path.
                 continue
 

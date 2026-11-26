@@ -32,6 +32,7 @@ from circuitsim.components.potentiometer import Potentiometer
 from circuitsim.components.power import Fuse, SPDTRelay, Transformer
 from circuitsim.components.push_button import PushButton
 from circuitsim.components.resistor import Resistor
+from circuitsim.components.rlc_meter import RLCMeter
 from circuitsim.components.sequential import DigitalSequentialBlock
 from circuitsim.components.sources import (
     ACVoltageSource,
@@ -264,7 +265,7 @@ class MNASolver:
             if isinstance(comp, Ground):
                 tagged.append((comp, _TAG_GROUND))
                 grounded_nodes.append(comp.node)
-            elif isinstance(comp, Resistor):
+            elif isinstance(comp, (Resistor, RLCMeter)):
                 tagged.append((comp, _TAG_RESISTOR))
             elif isinstance(comp, Lightbulb):
                 tagged.append((comp, _TAG_LIGHTBULB))
@@ -526,7 +527,7 @@ class MNASolver:
         for comp in self.circuit.flat_components():
             if isinstance(
                 comp,
-                (Resistor, Switch, PushButton, Fuse, Lightbulb, Voltmeter, Ammeter, LED),
+                (Resistor, RLCMeter, Switch, PushButton, Fuse, Lightbulb, Voltmeter, Ammeter, LED),
             ):
                 if isinstance(comp, (Voltmeter, Ammeter)) and comp.is_ideal:
                     sig.append(0.0)
@@ -700,7 +701,7 @@ class MNASolver:
         for comp in self.circuit.flat_components():
             if isinstance(comp, (Ground, NetLabel)):
                 continue
-            if isinstance(comp, (Resistor, Fuse, Lightbulb, Voltmeter, Ammeter)):
+            if isinstance(comp, (Resistor, RLCMeter, Fuse, Lightbulb, Voltmeter, Ammeter)):
                 if isinstance(comp, (Voltmeter, Ammeter)) and comp.is_ideal:
                     continue
                 self._stamp_conductance(
@@ -1237,7 +1238,7 @@ class MNASolver:
             mat[idx, idx] += max(self.gmin, 1e-15)
 
         for comp in self.circuit.flat_components():
-            if isinstance(comp, (Resistor, Switch, Lightbulb, Voltmeter, Ammeter)):
+            if isinstance(comp, (Resistor, RLCMeter, Switch, Lightbulb, Voltmeter, Ammeter)):
                 if isinstance(comp, (Voltmeter, Ammeter)) and getattr(comp, "is_ideal", False):
                     continue
                 g = comp.conductance
@@ -2242,7 +2243,7 @@ class MNASolver:
             v_ab = v_a - v_b
             comp.voltage = v_ab
 
-            if isinstance(comp, (Resistor, Switch, Fuse, Lightbulb, Voltmeter, Ammeter)):
+            if isinstance(comp, (Resistor, RLCMeter, Switch, Fuse, Lightbulb, Voltmeter, Ammeter)):
                 if isinstance(comp, Voltmeter):
                     if comp.is_ideal:
                         i_ab = 0.0
@@ -2379,7 +2380,7 @@ class MNASolver:
             mat[idx, idx] += max(self.gmin, 1e-15)
 
         for comp in self.circuit.flat_components():
-            if isinstance(comp, (Resistor, Switch, Fuse, Lightbulb, Voltmeter, Ammeter)):
+            if isinstance(comp, (Resistor, RLCMeter, Switch, Fuse, Lightbulb, Voltmeter, Ammeter)):
                 g = comp.conductance
                 ia = node_to_idx.get(comp.nodes[0])
                 ib = node_to_idx.get(comp.nodes[1])

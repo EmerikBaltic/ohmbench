@@ -28,6 +28,7 @@ from circuitsim.components.potentiometer import Potentiometer
 from circuitsim.components.power import Fuse, SPDTRelay, Transformer
 from circuitsim.components.push_button import PushButton
 from circuitsim.components.resistor import Resistor
+from circuitsim.components.rlc_meter import RLCMeter
 from circuitsim.components.sequential import DigitalSequentialBlock
 from circuitsim.components.sources import (
     ACVoltageSource,
@@ -269,7 +270,7 @@ def run_ac_sweep(
         for comp in circuit.flat_components():
             if isinstance(comp, (Ground, NetLabel)) or isinstance(comp, DCCurrentSource):
                 continue
-            if isinstance(comp, (Resistor, Fuse, Lightbulb, Voltmeter, Ammeter)):
+            if isinstance(comp, (Resistor, RLCMeter, Fuse, Lightbulb, Voltmeter, Ammeter)):
                 if isinstance(comp, (Voltmeter, Ammeter)) and comp.is_ideal:
                     continue
                 _stamp_complex_admittance(
