@@ -287,6 +287,16 @@ def _order_bucket_channel_values(
     return c_first, c_last
 
 
+def _strict_increasing_mask(t_arr: np.ndarray) -> np.ndarray:
+    """Return boolean mask preserving only strictly increasing timestamps."""
+    n = len(t_arr)
+    mask = np.empty(n, dtype=bool)
+    mask[0] = True
+    running_max = np.maximum.accumulate(t_arr)
+    mask[1:] = t_arr[1:] > (running_max[:-1] + 1e-15)
+    return mask
+
+
 class DSORingBuffer:
     """Pre-allocated circular NumPy buffer with timebase-adaptive peak-detect ingestion."""
 
@@ -359,24 +369,35 @@ class DSORingBuffer:
             self._bucket_dt = 0.0
             return
         sd = float(sec_per_div)
+        span_s = max(float(DSO_HORIZONTAL_DIVS) * sd, 0.0)
         target_history_s = max(24.0 * sd, 0.0)
         max_buckets = max(1024, self.capacity // 4)
         self._sec_per_div = sd
-        self._bucket_dt = target_history_s / float(max_buckets)
+        self._bucket_dt = min(target_history_s / float(max_buckets), span_s / 1000.0)
+
+    def _estimate_recent_dt(self, t_arr: np.ndarray | None = None) -> float:
+        if t_arr is not None and len(t_arr) >= 2:
+            diffs = np.diff(t_arr)
+            pos = diffs[diffs > 1e-15]
+            if len(pos) > 0:
+                return float(np.median(pos))
+        if self._open_active and self._open_count >= 2 and self._open_t_last > self._open_t_first:
+            return float(self._open_t_last - self._open_t_first) / float(self._open_count - 1)
+        if self._size >= 2:
+            t1 = float(self._times[(self._head - 1) % self.capacity])
+            t0 = float(self._times[(self._head - 2) % self.capacity])
+            if t1 > t0:
+                return t1 - t0
+        return float(self._bucket_dt) if self._bucket_dt > 0.0 else 0.0
 
     def _commit_raw_sample(self, t: float, ch1: float, ch2: float, ext: float) -> None:
+        t_f = float(t)
         if self._size > 0:
             last_t = float(self._times[(self._head - 1) % self.capacity])
-            if t <= last_t:
-                # Overwrite timestamp collisions only if strictly equal? If restart, commit anyway only from caller
-                if t == last_t:
-                    idx_prev = (self._head - 1) % self.capacity
-                    self._ch1[idx_prev] = float(ch1)
-                    self._ch2[idx_prev] = float(ch2)
-                    self._ext[idx_prev] = float(ext)
-                    return
+            if t_f <= last_t + 1e-15:
+                return
         idx = self._head
-        self._times[idx] = float(t)
+        self._times[idx] = t_f
         self._ch1[idx] = float(ch1)
         self._ch2[idx] = float(ch2)
         self._ext[idx] = float(ext)
@@ -423,7 +444,7 @@ class DSORingBuffer:
     ) -> list[tuple[float, float, float, float]]:
         if not self._open_active or self._open_count <= 0:
             return []
-        if self._open_count == 1 or self._open_t_last <= self._open_t_first:
+        if self._open_count == 1 or self._open_t_last <= self._open_t_first + 1e-15:
             return [
                 (
                     self._open_t_last,
@@ -455,9 +476,9 @@ class DSORingBuffer:
         else:
             ta, tb = self._open_t_first, self._open_t_last
 
-        if tb <= ta:
+        if tb <= ta + 1e-15:
             ta, tb = self._open_t_first, self._open_t_last
-        if tb <= ta:
+        if tb <= ta + 1e-15:
             return [
                 (
                     self._open_t_last,
@@ -721,13 +742,19 @@ class DSORingBuffer:
         e_out[1::2] = e_b
 
         keep = np.ones(2 * k_b, dtype=bool)
-        keep[1::2] = (counts >= 2) & (tb > ta)
+        keep[1::2] = (counts >= 2) & (tb > ta + 1e-15)
         if not bool(np.all(keep)):
-            return t_out[keep], c1_out[keep], c2_out[keep], e_out[keep]
+            t_out = t_out[keep]
+            c1_out = c1_out[keep]
+            c2_out = c2_out[keep]
+            e_out = e_out[keep]
+        if len(t_out) > 1 and bool(np.any(np.diff(t_out) <= 1e-15)):
+            strict = _strict_increasing_mask(t_out)
+            return t_out[strict], c1_out[strict], c2_out[strict], e_out[strict]
         return t_out, c1_out, c2_out, e_out
 
     def __len__(self) -> int:
-        extra = 2 if (self._open_active and self._open_count >= 2 and self._open_t_last > self._open_t_first) else (1 if self._open_active and self._open_count >= 1 else 0)
+        extra = 2 if (self._open_active and self._open_count >= 2 and self._open_t_last > self._open_t_first + 1e-15) else (1 if self._open_active and self._open_count >= 1 else 0)
         return min(self.capacity, self._size) + extra
 
     def clear(self) -> None:
@@ -766,9 +793,23 @@ class DSORingBuffer:
     ) -> None:
         t_val = float(t)
         prev_t = self.last_time()
-        if prev_t is not None and t_val < prev_t - 1e-12:
-            self._reset_open_bucket()
-            self._bucket_origin_t = None
+        if prev_t is not None:
+            if t_val < prev_t - 1e-12:
+                self.clear()
+                prev_t = None
+            elif t_val <= prev_t + 1e-15:
+                return
+            elif self._size >= 2 or (self._open_active and self._open_count >= 2):
+                recent_dt = self._estimate_recent_dt(None)
+                span_s = (
+                    float(DSO_HORIZONTAL_DIVS) * self._sec_per_div
+                    if (self._sec_per_div is not None and self._sec_per_div > 0.0)
+                    else 0.0
+                )
+                gap_thresh = max(20.0 * recent_dt, 0.25 * span_s)
+                if gap_thresh > 0.0 and (t_val - prev_t) > gap_thresh:
+                    self.clear()
+                    prev_t = None
         if self._bucket_dt <= 0.0:
             self._flush_open_bucket()
             self._commit_raw_sample(t_val, float(ch1), float(ch2), float(ext))
@@ -816,11 +857,62 @@ class DSORingBuffer:
         if len(e_arr) != n:
             e_arr = e_arr[:n]
 
+        # Check internal backward reset inside the incoming block itself
+        if n > 1:
+            in_diffs = np.diff(t_arr)
+            neg_resets = np.flatnonzero(in_diffs < -1e-12)
+            if len(neg_resets) > 0:
+                cut = int(neg_resets[-1]) + 1
+                t_arr = t_arr[cut:]
+                c1_arr = c1_arr[cut:]
+                c2_arr = c2_arr[cut:]
+                e_arr = e_arr[cut:]
+                n = len(t_arr)
+                self.clear()
+                if n <= 0:
+                    return
+
         prev_t = self.last_time()
+        has_history = len(self) > 0
         is_restart = prev_t is not None and float(t_arr[0]) < prev_t - 1e-12
         if is_restart:
-            self._reset_open_bucket()
-            self._bucket_origin_t = None
+            self.clear()
+            prev_t = None
+        elif prev_t is not None and has_history:
+            recent_dt = self._estimate_recent_dt(t_arr)
+            span_s = (
+                float(DSO_HORIZONTAL_DIVS) * self._sec_per_div
+                if (self._sec_per_div is not None and self._sec_per_div > 0.0)
+                else 0.0
+            )
+            has_reliable_dt = (n >= 2) or (self._size >= 2) or (self._open_active and self._open_count >= 2)
+            if has_reliable_dt:
+                gap_thresh = max(20.0 * recent_dt, 0.25 * span_s)
+                if gap_thresh > 0.0 and (float(t_arr[0]) - prev_t) > gap_thresh:
+                    self.clear()
+                    prev_t = None
+                    is_restart = True
+
+        # Strip duplicates/non-advancing samples BEFORE any raw bypass or bucket commit
+        if prev_t is not None and float(t_arr[0]) <= prev_t + 1e-15:
+            keep_mask = t_arr > (prev_t + 1e-15)
+            if not bool(np.any(keep_mask)):
+                return
+            t_arr = t_arr[keep_mask]
+            c1_arr = c1_arr[keep_mask]
+            c2_arr = c2_arr[keep_mask]
+            e_arr = e_arr[keep_mask]
+            n = len(t_arr)
+
+        if n > 1 and bool(np.any(np.diff(t_arr) <= 1e-15)):
+            strict_mask = _strict_increasing_mask(t_arr)
+            t_arr = t_arr[strict_mask]
+            c1_arr = c1_arr[strict_mask]
+            c2_arr = c2_arr[strict_mask]
+            e_arr = e_arr[strict_mask]
+            n = len(t_arr)
+            if n <= 0:
+                return
 
         if self._bucket_dt <= 0.0:
             self._flush_open_bucket()
@@ -840,16 +932,6 @@ class DSORingBuffer:
         if not self._open_active and dt_est >= self._bucket_dt * 0.999:
             self._commit_raw_chunk(t_arr, c1_arr, c2_arr, e_arr)
             return
-
-        if not is_restart and prev_t is not None and float(t_arr[0]) <= prev_t + 1e-15:
-            keep_mask = t_arr > prev_t + 1e-15
-            if not bool(np.any(keep_mask)):
-                return
-            t_arr = t_arr[keep_mask]
-            c1_arr = c1_arr[keep_mask]
-            c2_arr = c2_arr[keep_mask]
-            e_arr = e_arr[keep_mask]
-            n = len(t_arr)
 
         if self._bucket_origin_t is None:
             self._bucket_origin_t = float(t_arr[0])
@@ -896,8 +978,8 @@ class DSORingBuffer:
                     last_committed = float(
                         self._times[(self._head - 1) % self.capacity]
                     )
-                    if float(t_comp[0]) <= last_committed:
-                        valid_t = t_comp > last_committed
+                    if float(t_comp[0]) <= last_committed + 1e-15:
+                        valid_t = t_comp > last_committed + 1e-15
                         if bool(np.any(valid_t)):
                             t_comp = t_comp[valid_t]
                             c1_comp = c1_comp[valid_t]
@@ -986,7 +1068,7 @@ class DSORingBuffer:
                     dst[first:n_comm] = src[:second]
         total = n_comm
         for pt in extra_pts:
-            if total > 0 and pt[0] <= self._out_times[total - 1]:
+            if total > 0 and pt[0] <= self._out_times[total - 1] + 1e-15:
                 continue
             self._out_times[total] = pt[0]
             self._out_ch1[total] = pt[1]
@@ -1095,13 +1177,25 @@ def _condition_channel(
     return out
 
 
-def _latest_contiguous_slice(times: np.ndarray) -> slice:
-    """Isolate the most recent monotonically increasing run after a simulation restart."""
+def _latest_contiguous_slice(
+    times: np.ndarray,
+    span_s: float | None = None,
+) -> slice:
+    """Isolate the most recent contiguous run after a restart or large pause gap."""
     n = len(times)
     if n < 2:
         return slice(0, n)
     diffs = np.diff(times)
-    reset_idxs = np.flatnonzero(diffs <= 0.0)
+    break_mask = diffs < -1e-12
+    pos_diffs = diffs[diffs > 1e-15]
+    if len(pos_diffs) > 0:
+        recent_pos = pos_diffs[-min(len(pos_diffs), 256):]
+        med_dt = float(np.median(recent_pos))
+        span_limit = 0.5 * float(span_s) if (span_s is not None and float(span_s) > 0.0) else 0.0
+        gap_limit = max(50.0 * med_dt, span_limit)
+        if gap_limit > 0.0:
+            break_mask = break_mask | (diffs > gap_limit)
+    reset_idxs = np.flatnonzero(break_mask)
     if len(reset_idxs) == 0:
         return slice(0, n)
     return slice(int(reset_idxs[-1]) + 1, n)
@@ -1430,7 +1524,8 @@ def compute_set_to_50_percent(signal: np.ndarray) -> float:
     arr = np.asarray(signal, dtype=np.float64)
     if len(arr) == 0:
         return 0.0
-    return 0.5 * (float(np.max(arr)) + float(np.min(arr)))
+    mid = 0.5 * (float(np.max(arr)) + float(np.min(arr)))
+    return 0.0 if abs(mid) < 1e-12 else mid
 
 
 def reset_default_setup() -> DSOState:
@@ -1512,7 +1607,7 @@ def format_dso_scale_value(value: float, unit: str = "") -> str:
     """Format a DSO scale/step value in clean engineering units with zero scientific notation."""
     if not np.isfinite(value):
         return f"{value} {unit}".strip()
-    if abs(value) < 1e-18:
+    if abs(value) < 1e-12:
         return f"0 {unit}".strip() if unit else "0"
     sign = "-" if value < 0 else ""
     mag = abs(float(value))
@@ -1582,6 +1677,41 @@ def compute_auto_set(
     return new_state
 
 
+def _hold_prev_frame(
+    prev_frame: DSOFrame,
+    cursor_ro: DSOCursorReadout,
+    *,
+    triggered: bool,
+    trigger_status: str,
+    trig_freq_hz: float | None = None,
+) -> DSOFrame:
+    """Return a copy of `prev_frame` with updated live status and cursor readout."""
+    return DSOFrame(
+        times_rel_s=prev_frame.times_rel_s,
+        ch1_v=prev_frame.ch1_v,
+        ch2_v=prev_frame.ch2_v,
+        math_v=prev_frame.math_v,
+        fft_freqs_hz=prev_frame.fft_freqs_hz,
+        fft_mag_db=prev_frame.fft_mag_db,
+        fft_peak_hz=prev_frame.fft_peak_hz,
+        triggered=triggered,
+        trigger_status=trigger_status,
+        trigger_time_s=prev_frame.trigger_time_s,
+        trig_freq_hz=prev_frame.trig_freq_hz if trig_freq_hz is None else trig_freq_hz,
+        captured_single=False,
+        ch1_meas=prev_frame.ch1_meas,
+        ch2_meas=prev_frame.ch2_meas,
+        cursor_readout=cursor_ro,
+        persistence_traces=prev_frame.persistence_traces,
+        t_left_s=prev_frame.t_left_s,
+        t_right_s=prev_frame.t_right_s,
+        span_s=prev_frame.span_s,
+        x_norm=prev_frame.x_norm,
+        roll_mode=prev_frame.roll_mode,
+        fft=prev_frame.fft,
+    )
+
+
 def process_dso_capture(
     times: np.ndarray,
     ch1_raw: np.ndarray,
@@ -1607,62 +1737,47 @@ def process_dso_capture(
 
     if not state.running and not forced and prev_frame is not None:
         if not state.trigger.single_armed:
-            return DSOFrame(
-                times_rel_s=prev_frame.times_rel_s,
-                ch1_v=prev_frame.ch1_v,
-                ch2_v=prev_frame.ch2_v,
-                math_v=prev_frame.math_v,
-                fft_freqs_hz=prev_frame.fft_freqs_hz,
-                fft_mag_db=prev_frame.fft_mag_db,
-                fft_peak_hz=prev_frame.fft_peak_hz,
-                triggered=False,
-                trigger_status="Stop",
-                trigger_time_s=prev_frame.trigger_time_s,
-                trig_freq_hz=prev_frame.trig_freq_hz,
-                captured_single=False,
-                ch1_meas=prev_frame.ch1_meas,
-                ch2_meas=prev_frame.ch2_meas,
-                cursor_readout=cursor_ro,
-                persistence_traces=prev_frame.persistence_traces,
-                t_left_s=prev_frame.t_left_s,
-                t_right_s=prev_frame.t_right_s,
-                span_s=prev_frame.span_s,
-                x_norm=prev_frame.x_norm,
-                roll_mode=prev_frame.roll_mode,
-                fft=prev_frame.fft,
+            return _hold_prev_frame(
+                prev_frame, cursor_ro, triggered=False, trigger_status="Stop"
             )
 
     # Guard against short/empty live buffers overwriting an existing valid waveform during rapid toggles
     if prev_frame is not None and len(prev_frame.ch1_v) >= 16 and len(t_arr) < 16:
-        return DSOFrame(
-            times_rel_s=prev_frame.times_rel_s,
-            ch1_v=prev_frame.ch1_v,
-            ch2_v=prev_frame.ch2_v,
-            math_v=prev_frame.math_v,
-            fft_freqs_hz=prev_frame.fft_freqs_hz,
-            fft_mag_db=prev_frame.fft_mag_db,
-            fft_peak_hz=prev_frame.fft_peak_hz,
+        return _hold_prev_frame(
+            prev_frame,
+            cursor_ro,
             triggered=prev_frame.triggered,
             trigger_status="Stop" if not state.running else prev_frame.trigger_status,
-            trigger_time_s=prev_frame.trigger_time_s,
-            trig_freq_hz=prev_frame.trig_freq_hz,
-            captured_single=False,
-            ch1_meas=prev_frame.ch1_meas,
-            ch2_meas=prev_frame.ch2_meas,
-            cursor_readout=cursor_ro,
-            persistence_traces=prev_frame.persistence_traces,
-            t_left_s=prev_frame.t_left_s,
-            t_right_s=prev_frame.t_right_s,
-            span_s=prev_frame.span_s,
-            x_norm=prev_frame.x_norm,
-            roll_mode=prev_frame.roll_mode,
-            fft=prev_frame.fft,
         )
 
-    contig = _latest_contiguous_slice(t_arr)
+    eff_sec_div = (
+        state.horizontal.zoom_sec_per_div
+        if state.horizontal.zoom_enabled
+        else state.horizontal.sec_per_div
+    )
+    span_s = max(float(eff_sec_div) * float(DSO_HORIZONTAL_DIVS), 1e-12)
+    half_span = 0.5 * span_s
+    pos_s = float(state.horizontal.position_s)
+    pre_span = half_span + pos_s
+    post_span = span_s - pre_span
+
+    contig = _latest_contiguous_slice(t_arr, span_s=span_s)
     t_arr = t_arr[contig]
     c1_in = np.clip(np.nan_to_num(c1_in[contig], nan=0.0, posinf=1e6, neginf=-1e6), -1e6, 1e6)
     c2_in = np.clip(np.nan_to_num(c2_in[contig], nan=0.0, posinf=1e6, neginf=-1e6), -1e6, 1e6)
+    ext_in_sliced = (
+        np.asarray(ext_raw, dtype=np.float64)[contig]
+        if ext_raw is not None
+        else None
+    )
+
+    if len(t_arr) > 1 and bool(np.any(np.diff(t_arr) <= 1e-15)):
+        keep_mono = _strict_increasing_mask(t_arr)
+        t_arr = t_arr[keep_mono]
+        c1_in = c1_in[keep_mono]
+        c2_in = c2_in[keep_mono]
+        if ext_in_sliced is not None:
+            ext_in_sliced = ext_in_sliced[keep_mono]
 
     ch1_cond = _condition_channel(t_arr, c1_in, state.ch1)
     ch2_cond = _condition_channel(t_arr, c2_in, state.ch2)
@@ -1672,8 +1787,8 @@ def process_dso_capture(
         trig_base = ch2_cond
     elif trig_src_name == "EXT":
         ext_in = (
-            np.asarray(ext_raw, dtype=np.float64)[contig]
-            if ext_raw is not None
+            ext_in_sliced
+            if ext_in_sliced is not None
             else np.zeros_like(c1_in)
         )
         trig_base = np.clip(
@@ -1707,17 +1822,9 @@ def process_dso_capture(
             if mean_p > 1e-15 and (1.0 / mean_p) >= 1.0:
                 trig_freq_hz = 1.0 / mean_p
 
-    eff_sec_div = (
-        state.horizontal.zoom_sec_per_div
-        if state.horizontal.zoom_enabled
-        else state.horizontal.sec_per_div
-    )
-    span_s = max(float(eff_sec_div) * float(DSO_HORIZONTAL_DIVS), 1e-12)
-    half_span = 0.5 * span_s
     t0 = float(t_arr[0]) if len(t_arr) > 0 else 0.0
     t_end = float(t_arr[-1]) if len(t_arr) > 0 else 0.0
     t_mid = 0.5 * (t0 + t_end)
-    pos_s = float(state.horizontal.position_s)
 
     trig_mode = state.trigger.mode.upper()
     has_crossing = len(crossings) > 0
@@ -1730,35 +1837,14 @@ def process_dso_capture(
     elif trig_mode == "SINGLE":
         if not state.trigger.single_armed:
             if prev_frame is not None:
-                return DSOFrame(
-                    times_rel_s=prev_frame.times_rel_s,
-                    ch1_v=prev_frame.ch1_v,
-                    ch2_v=prev_frame.ch2_v,
-                    math_v=prev_frame.math_v,
-                    fft_freqs_hz=prev_frame.fft_freqs_hz,
-                    fft_mag_db=prev_frame.fft_mag_db,
-                    fft_peak_hz=prev_frame.fft_peak_hz,
-                    triggered=False,
-                    trigger_status="Stop",
-                    trigger_time_s=prev_frame.trigger_time_s,
-                    trig_freq_hz=prev_frame.trig_freq_hz,
-                    captured_single=False,
-                    ch1_meas=prev_frame.ch1_meas,
-                    ch2_meas=prev_frame.ch2_meas,
-                    cursor_readout=cursor_ro,
-                    persistence_traces=prev_frame.persistence_traces,
-                    t_left_s=prev_frame.t_left_s,
-                    t_right_s=prev_frame.t_right_s,
-                    span_s=prev_frame.span_s,
-                    x_norm=prev_frame.x_norm,
-                    roll_mode=prev_frame.roll_mode,
-                    fft=prev_frame.fft,
+                return _hold_prev_frame(
+                    prev_frame, cursor_ro, triggered=False, trigger_status="Stop"
                 )
             triggered = False
             trigger_status = "Stop"
         elif has_crossing:
             single_anchor_t = float(crossings[0])
-            cand_right = single_anchor_t - pos_s + half_span
+            cand_right = single_anchor_t + post_span
             triggered = True
             trigger_status = "Trig'd"
             if (not live_streaming) or (t_end >= cand_right - 1e-9):
@@ -1774,29 +1860,12 @@ def process_dso_capture(
             trigger_status = "Trig'd"
         else:
             if prev_frame is not None:
-                return DSOFrame(
-                    times_rel_s=prev_frame.times_rel_s,
-                    ch1_v=prev_frame.ch1_v,
-                    ch2_v=prev_frame.ch2_v,
-                    math_v=prev_frame.math_v,
-                    fft_freqs_hz=prev_frame.fft_freqs_hz,
-                    fft_mag_db=prev_frame.fft_mag_db,
-                    fft_peak_hz=prev_frame.fft_peak_hz,
+                return _hold_prev_frame(
+                    prev_frame,
+                    cursor_ro,
                     triggered=prev_frame.triggered,
                     trigger_status="Trig'd" if prev_frame.triggered else "Wait",
-                    trigger_time_s=prev_frame.trigger_time_s,
                     trig_freq_hz=prev_frame.trig_freq_hz if prev_frame.triggered else trig_freq_hz,
-                    captured_single=False,
-                    ch1_meas=prev_frame.ch1_meas,
-                    ch2_meas=prev_frame.ch2_meas,
-                    cursor_readout=cursor_ro,
-                    persistence_traces=prev_frame.persistence_traces,
-                    t_left_s=prev_frame.t_left_s,
-                    t_right_s=prev_frame.t_right_s,
-                    span_s=prev_frame.span_s,
-                    x_norm=prev_frame.x_norm,
-                    roll_mode=prev_frame.roll_mode,
-                    fft=prev_frame.fft,
                 )
             triggered = False
             trigger_status = "Wait"
@@ -1817,6 +1886,18 @@ def process_dso_capture(
     )
 
     if is_roll_mode:
+        if (
+            live_streaming
+            and not forced
+            and trig_mode == "AUTO"
+            and eff_sec_div < 0.1
+            and prev_frame is not None
+            and prev_frame.triggered
+            and (t_end - t0) < min(span_s, 0.05)
+        ):
+            return _hold_prev_frame(
+                prev_frame, cursor_ro, triggered=True, trigger_status="Trig'd"
+            )
         trigger_time_s: float | None = float(crossings[-1]) if has_crossing else None
         t_right = t_end
         t_left = t_right - span_s
@@ -1826,19 +1907,34 @@ def process_dso_capture(
             trigger_time_s = single_anchor_t
         elif has_crossing:
             latest_ok: float | None = None
+            has_complete_post = False
             for cand_t in reversed(crossings):
                 c_val = float(cand_t)
-                c_ref = c_val - pos_s
-                if (c_ref - half_span) >= (t0 - 1e-12) and (c_ref + half_span) <= (t_end + 1e-12):
+                if (c_val - pre_span) >= (t0 - 1e-12) and (c_val + post_span) <= (t_end + 1e-12):
                     latest_ok = c_val
+                    has_complete_post = True
                     break
             if latest_ok is None:
                 for cand_t in reversed(crossings):
                     c_val = float(cand_t)
-                    if (c_val - pos_s + half_span) <= (t_end + 1e-12):
+                    if (c_val + post_span) <= (t_end + 1e-12):
                         latest_ok = c_val
+                        has_complete_post = True
                         break
             if latest_ok is None:
+                if (
+                    live_streaming
+                    and not forced
+                    and trig_mode == "AUTO"
+                    and eff_sec_div < 0.1
+                    and prev_frame is not None
+                    and prev_frame.triggered
+                    and (t_end - t0) < min(span_s, 0.05)
+                    and not has_complete_post
+                ):
+                    return _hold_prev_frame(
+                        prev_frame, cursor_ro, triggered=True, trigger_status="Trig'd"
+                    )
                 latest_ok = float(crossings[-1])
             trigger_time_s = latest_ok
         elif forced:
@@ -1861,29 +1957,8 @@ def process_dso_capture(
             and float(prev_frame.x_norm[-1]) >= 1.0 - 1e-3
             and t0 > prev_frame.t_left_s + 1e-9
         ):
-            return DSOFrame(
-                times_rel_s=prev_frame.times_rel_s,
-                ch1_v=prev_frame.ch1_v,
-                ch2_v=prev_frame.ch2_v,
-                math_v=prev_frame.math_v,
-                fft_freqs_hz=prev_frame.fft_freqs_hz,
-                fft_mag_db=prev_frame.fft_mag_db,
-                fft_peak_hz=prev_frame.fft_peak_hz,
-                triggered=True,
-                trigger_status="Trig'd",
-                trigger_time_s=prev_frame.trigger_time_s,
-                trig_freq_hz=prev_frame.trig_freq_hz,
-                captured_single=False,
-                ch1_meas=prev_frame.ch1_meas,
-                ch2_meas=prev_frame.ch2_meas,
-                cursor_readout=cursor_ro,
-                persistence_traces=prev_frame.persistence_traces,
-                t_left_s=prev_frame.t_left_s,
-                t_right_s=prev_frame.t_right_s,
-                span_s=prev_frame.span_s,
-                x_norm=prev_frame.x_norm,
-                roll_mode=prev_frame.roll_mode,
-                fft=prev_frame.fft,
+            return _hold_prev_frame(
+                prev_frame, cursor_ro, triggered=True, trigger_status="Trig'd"
             )
 
         if trigger_time_s is not None:

@@ -39,7 +39,7 @@ class _SessionThreadWorker(QObject):
         super().__init__()
         self.session: SimulationSession = SimulationSession()
         self._outbox_lock = threading.Lock()
-        self._outbox_blocks: deque[object] = deque(maxlen=12)
+        self._outbox_blocks: deque[object] = deque(maxlen=64)
         self._outbox_in_flight: bool = False
         self._latest_tick_frame: object | None = None
         self._tick_frame_in_flight: bool = False
@@ -75,6 +75,8 @@ class _SessionThreadWorker(QObject):
     def _reset_tick_outbox(self) -> None:
         self._tick_counter = 0
         with self._outbox_lock:
+            self._outbox_blocks.clear()
+            self._outbox_in_flight = False
             self._latest_tick_frame = None
             self._tick_frame_in_flight = False
 
@@ -156,12 +158,17 @@ class _SessionThreadWorker(QObject):
 
     @Slot(object, int)
     def handle_set_timebase(self, seconds_per_div: object, points_per_div: int = 100) -> None:
+        prev_dt = float(self.session.dt)
         sec_div = float(seconds_per_div) if seconds_per_div is not None else None
         if sec_div is None:
             self.session.detach_scope_sink(self._on_sample_block)
         else:
             self.session.attach_scope_sink(self._on_sample_block)
-        self.session.set_timebase(sec_div, points_per_div=int(points_per_div))
+        new_dt = self.session.set_timebase(sec_div, points_per_div=int(points_per_div))
+        if new_dt < prev_dt * 0.99:
+            with self._outbox_lock:
+                self._outbox_blocks.clear()
+                self._outbox_in_flight = False
 
     @Slot(str, int)
     def handle_toggle_switch(self, switch_name: str, min_gen: int = 0) -> None:
@@ -207,7 +214,7 @@ class _SessionThreadWorker(QObject):
                 self._tick_timer.stop()
             return
 
-        wall_dt = self.tick_interval_ms / 1000.0
+        wall_dt = min(float(self.tick_interval_ms) / 1000.0, 0.05)
         target_sim_advance = wall_dt * self.session.speed.multiplier
         dt = max(1e-9, self.session.dt)
         steps = max(1, min(2500, int(round(target_sim_advance / dt))))
@@ -393,6 +400,11 @@ class SimulationWorkerController(QObject):
         """Change target simulation speed on the worker thread."""
         self._ensure_thread_running()
         self._sig_speed.emit(speed.value)
+
+    def clear_outbox_blocks(self) -> None:
+        """Discard queued stale SampleBlock chunks without resetting simulation state."""
+        if self._worker is not None:
+            self._worker.drain_outbox_blocks()
 
     def set_timebase(
         self, seconds_per_div: float | None, points_per_div: int = 100

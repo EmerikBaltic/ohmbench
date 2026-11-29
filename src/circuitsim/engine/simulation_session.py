@@ -462,7 +462,7 @@ class SimulationSession:
         if sink is None:
             self._scope_sinks.clear()
         else:
-            self._scope_sinks = [s for s in self._scope_sinks if s is not sink]
+            self._scope_sinks = [s for s in self._scope_sinks if s is not sink and s != sink]
         self._has_scope_sink = bool(self._scope_sinks)
 
     def _emit_scope_block(

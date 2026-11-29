@@ -1671,13 +1671,16 @@ class DSOOscilloscopeDialog(QDialog):
         if self._syncing_dials:
             return
         ref_ch = self.state.ch2 if self.state.trigger.source == "CH2" else self.state.ch1
-        self.state.trigger.level_v = (val / 20.0) * ref_ch.volts_per_div
+        lvl = (val / 20.0) * ref_ch.volts_per_div
+        self.state.trigger.level_v = 0.0 if abs(lvl) < 1e-12 else lvl
         self.knob_status_label.setText(f"Trigger Level: {format_engineering_value(self.state.trigger.level_v, 'V')}")
         self._persist_state_to_component()
         self._reprocess_or_capture()
         self._sync_ui_from_state()
 
     def _on_auto_set(self) -> None:
+        prev_sec_div = float(self.state.horizontal.sec_per_div)
+        is_live = self._is_sim_currently_running() or self._received_sample_blocks
         t_arr, c1, c2, ext_arr = self._raw_arrays_for_processing()
         min_f: float | None = None
         probe_arrays: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
@@ -1718,7 +1721,10 @@ class DSOOscilloscopeDialog(QDialog):
                 has_enough_cycles = meas.freq_hz is not None or span >= 0.02
 
         if not has_enough_cycles and circuit is not None and osc_in_circuit is not None:
-            probe_dur = min(max((3.0 / min_f) if min_f is not None else 0.06, 0.06), 0.5)
+            probe_dur = min(
+                max((6.0 / min_f) if min_f is not None else 0.06, 1e-5 if min_f is not None else 0.06),
+                0.5,
+            )
             max_f = max(ac_freqs) if ac_freqs else 100.0
             dt = max(min(probe_dur / 2000.0, 1.0 / (64.0 * max(max_f, 50.0))), probe_dur / 2500.0, 1e-7)
             tr = MNASolver(circuit).solve_transient(duration=probe_dur, dt=dt, max_wall_time_s=0.15)
@@ -1732,11 +1738,9 @@ class DSOOscilloscopeDialog(QDialog):
             p_c2 = tr.node_voltages.get(osc_in_circuit.node_ch2, np.zeros_like(tr.times)) - vg
             p_ext = tr.node_voltages.get(osc_in_circuit.node_ext_trig, np.zeros_like(tr.times)) - vg
             probe_arrays = (tr.times, p_c1, p_c2, p_ext)
-            if not self._is_sim_currently_running():
+            if not is_live:
                 self._ring_buffer.set_arrays(tr.times, p_c1, p_c2, p_ext)
-                t_arr, c1, c2, ext_arr = tr.times, p_c1, p_c2, p_ext
-            else:
-                t_arr, c1, c2, ext_arr = tr.times, p_c1, p_c2, p_ext
+            t_arr, c1, c2, ext_arr = tr.times, p_c1, p_c2, p_ext
 
         if len(t_arr) >= 4:
             self.state = compute_auto_set(t_arr, c1, c2, self.state)
@@ -1745,6 +1749,14 @@ class DSOOscilloscopeDialog(QDialog):
             t_arr, c1, c2, ext_arr = self._raw_arrays_for_processing()
             if len(t_arr) >= 4:
                 self.state = compute_auto_set(t_arr, c1, c2, self.state)
+
+        if abs(self.state.trigger.level_v) < 1e-12:
+            self.state.trigger.level_v = 0.0
+
+        if is_live and float(self.state.horizontal.sec_per_div) < prev_sec_div - 1e-12:
+            # Flush stale coarse samples so finer-dt live samples fill cleanly
+            self._ring_buffer.clear()
+            self._last_live_t = None
 
         self.knob_status_label.setText("AUTO SET complete")
         self._persist_state_to_component()
@@ -1761,7 +1773,7 @@ class DSOOscilloscopeDialog(QDialog):
             )
             self._last_readout_update_s = time.perf_counter()
             self._push_mini_preview(update_pip=False)
-        elif len(self._ring_buffer) >= 16:
+        elif len(self._ring_buffer) >= 16 or self._latest_frame is not None:
             self._reprocess_or_capture()
         elif not self._is_sim_currently_running():
             self.capture_from_scene()
@@ -1779,10 +1791,22 @@ class DSOOscilloscopeDialog(QDialog):
             if self._latest_frame is not None or len(self._ring_buffer) >= 16:
                 self._reprocess_or_capture()
         else:
-            if len(self._ring_buffer) >= 16:
-                self._reprocess_or_capture()
-            elif self._circuit_provider is not None and not self._is_sim_currently_running():
-                self.capture_from_scene()
+            self._single_hold_locked = False
+            self._single_trig_t = None
+            self._last_live_t = None
+            is_live = self._is_sim_currently_running() or self._received_sample_blocks
+            if is_live:
+                # Discard stale pre-pause samples while holding _latest_frame cleanly until fresh samples arrive
+                self._ring_buffer.clear()
+            self._notify_timebase_changed()
+            if hasattr(self, "_refresh_timer") and not self._refresh_timer.isActive():
+                self._refresh_timer.start()
+            self._dirty = True
+            if not is_live:
+                if len(self._ring_buffer) >= 16:
+                    self._reprocess_or_capture()
+                elif self._circuit_provider is not None:
+                    self.capture_from_scene()
         self._sync_ui_from_state()
 
     def _on_single_seq(self) -> None:
@@ -1820,6 +1844,8 @@ class DSOOscilloscopeDialog(QDialog):
         elif self.latest_frame is not None:
             sig = self.latest_frame.ch2_v if self.state.trigger.source == "CH2" else self.latest_frame.ch1_v
             self.state.trigger.level_v = compute_set_to_50_percent(sig)
+        if abs(self.state.trigger.level_v) < 1e-12:
+            self.state.trigger.level_v = 0.0
         self.knob_status_label.setText(f"Trigger set to 50%: {format_engineering_value(self.state.trigger.level_v, 'V')}")
         self._persist_state_to_component()
         self._reprocess_or_capture()
@@ -1990,7 +2016,7 @@ class DSOOscilloscopeDialog(QDialog):
         ext = tr.node_voltages.get(osc_in_circuit.node_ext_trig, np.zeros_like(tr.times)) - vg
 
         self._ring_buffer.set_arrays(tr.times, ch1, ch2, ext)
-        self._last_live_t = self._ring_buffer.last_time()
+        self._last_live_t = None
         self._received_sample_blocks = False
         self._dirty = False
 
@@ -2070,7 +2096,9 @@ class DSOOscilloscopeDialog(QDialog):
         t_first = float(t_arr[0])
         t_last = float(t_arr[-1])
         if self._last_live_t is not None:
-            if t_first < self._last_live_t - 1e-12 and t_last < self._last_live_t - 1e-12:
+            if t_first < self._last_live_t - 1e-12 and (
+                t_last < self._last_live_t - 1e-12 or t_first <= 1e-6
+            ):
                 self._ring_buffer.clear()
                 self._last_live_t = None
                 self._single_trig_t = None
@@ -2144,19 +2172,16 @@ class DSOOscilloscopeDialog(QDialog):
             self._single_trig_t = None
             self._single_hold_locked = False
             return
+        # When SampleBlock streaming is wired, never inject coarse once-per-tick frames or advance _last_live_t
+        if self._received_sample_blocks or self._timebase_changed_callback is not None:
+            return
         if not self.state.running and not self.state.trigger.single_armed:
             return
         if self.state.trigger.mode.upper() == "SINGLE" and self._single_hold_locked:
             return
         if not frame.node_voltages or frame.dt <= 0.0:
             return
-        if (
-            self._received_sample_blocks
-            and self._last_live_t is not None
-            and frame.sim_time <= self._last_live_t + 1e-12
-        ):
-            return
-        if self._last_live_t is not None and frame.sim_time <= self._last_live_t:
+        if self._last_live_t is not None and frame.sim_time <= self._last_live_t + 1e-15:
             return
         self._last_live_t = frame.sim_time
 

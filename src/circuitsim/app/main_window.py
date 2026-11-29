@@ -1747,6 +1747,7 @@ class MainWindow(QMainWindow):
 
     def _sync_dso_timebase_to_worker(self) -> None:
         """Couple background worker dt to the finest active DSO window timebase."""
+        self.sim_controller.clear_outbox_blocks()
         active_sec_divs: list[float] = []
         for dlg in list(self._dso_dialogs.values()):
             try:
