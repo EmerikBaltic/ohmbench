@@ -763,6 +763,19 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `O8` | Placeable Benchtop RLC / LCR Meter (`rlc_meter`, `LCR1`), Qt-free active impedance analyzer & front-panel dialog | `[x]` | Done (`49 passed in 13.72s` across `test_o_community_suite`, `test_n_pro_workbench`, `test_circ_io`; `9 passed in 2.73s` across `test_f12_pinout_overlay`, `test_m_workbench_final`; zero Qt imports across `components/rlc_meter.py` and `engine/rlc_meter.py`) |
 | `GATE O` | Phase O regression verification & `checkpoint/O-done` tag | `[x]` | Done (`21+25+45=91` passed across `test_o_community_suite`, `test_n_pro_workbench`, `test_m_workbench_final`, `test_app_info`, `test_led_symbol_and_palette`, `test_f9_share_kicad_export`, `test_f6_instruments_and_ac`, `test_i_advanced_workbench`, `test_circ_io`, `test_led_stray_background_and_bounding_rect`; zero Qt imports across `components/`, `engine/`, `scope/`, `io/`, `wiring/`) |
 
+## PHASE P QUEUE (LU-CACHED FAST TRANSIENT SOLVER, PRECISE 60 FPS DSO PACING & PHOSPHOR, 6-THEME ENGINE INCL. CLASSIC LTSPICE, ICON COMMAND BAR & TONAL WORKBENCH POLISH, SMART OVERVIEW INSPECTOR & UNIFIED HUD)
+
+| Item | Description | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| `P0` | Create `phase-p-fluidity-themes-ui` branch, add Phase P queue to `PROGRESS.md` & create `tests/test_p_ui_themes_and_fluidity.py` | `[x]` | Done |
+| `P1` | Butter-smooth signal generation: Qt-free cached LU linear solver, `Qt.PreciseTimer` 60 FPS pacing & DSO phosphor persistence | `[ ]` | Pending |
+| `P2` | 6-Theme Community Engine (`dark`, `ltspice` Old Mode, `light`, `catppuccin`, `gruvbox`, `retro_crt`), 3× DPR icons, `QSettings`/`.circ` persistence | `[ ]` | Pending |
+| `P3` | Sleek monochrome vector icon Command Bar, Hero Transport Pill, Floating Canvas Quick-Strip & 3-step tonal chrome | `[ ]` | Pending |
+| `P4` | Smart Workbench Overview Inspector (Zero `QSlider`s — G2) & unified deduplicated 3-zone bottom HUD | `[ ]` | Pending |
+| `P5` | Two-tier engineering canvas grid (`ltspice_dots` + zoom-faded minor dots/major lines) & muted origin reticle + clean export restoration | `[ ]` | Pending |
+| `GATE P` | Phase P regression verification batches, Qt-free core audit, `PROGRESS.md` update & `checkpoint/P-done` tag | `[ ]` | Pending |
+
+
 
 
 
