@@ -773,7 +773,7 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `P3` | Sleek monochrome vector icon Command Bar, Hero Transport Pill, Floating Canvas Quick-Strip & 3-step tonal chrome | `[x]` | Done (`43 passed in 17.12s` across `test_p_ui_themes_and_fluidity`, `test_ui_flow_bugs`, `test_simulation_session_and_step2c`, `test_view_stability`, `test_n_pro_workbench`) |
 | `P4` | Smart Workbench Overview Inspector (Zero `QSlider`s — G2) & unified deduplicated 3-zone bottom HUD | `[x]` | Done (`58 passed in 18.03s` across `test_p_ui_themes_and_fluidity`, `test_view_stability`, `test_i_advanced_workbench`, `test_k_ui_and_transformer`, `test_g_qol_fixes`, `test_problems_panel`, `test_simulation_session_and_step2c`, `test_f2_interactive_controls`) |
 | `P5` | Two-tier engineering canvas grid (`ltspice_dots` + zoom-faded minor dots/major lines) & muted origin reticle + clean export restoration | `[x]` | Done (`27 passed in 20.64s` across `test_p_ui_themes_and_fluidity`, `test_f9_share_kicad_export`, `test_paint_safety_and_theme_palette`, `test_o_community_suite`) |
-| `GATE P` | Phase P regression verification batches, Qt-free core audit, `PROGRESS.md` update & `checkpoint/P-done` tag | `[ ]` | Pending |
+| `GATE P` | Phase P regression verification batches, Qt-free core audit, `PROGRESS.md` update & `checkpoint/P-done` tag | `[x]` | Done (`23+46+55+36=160` passed across Gate P batches; zero Qt imports across `components/`, `engine/`, `scope/`, `io/`, `wiring/`; tagged `checkpoint/P-done`) |
 
 
 
