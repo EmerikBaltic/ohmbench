@@ -503,3 +503,68 @@ def test_p4_workbench_overview_no_sliders_and_unified_status_bar(
         win._is_closing = True
         win.close()
         qapp.processEvents()
+
+
+def test_p5_two_tier_grid_renders_across_all_themes_and_clean_export_restores_theme(
+    qapp: QApplication,
+) -> None:
+    """P5: Zoom-aware two-tier grid, LTspice dot matrix, origin reticle, and export restoration."""
+    import numpy as np
+    from PySide6.QtCore import QPointF, QRectF
+    from PySide6.QtGui import QColor, QImage, QPainter
+
+    from circuitsim.app.themes import THEME_ORDER, ThemeMode, get_theme_palette
+    from circuitsim.canvas.export import export_schematic_to_image
+    from circuitsim.canvas.scene import CircuitScene
+    from circuitsim.canvas.symbol_renderer import SymbolLibrary
+
+    lib = SymbolLibrary()
+    scene = CircuitScene(lib, theme=ThemeMode.DARK)
+    scene.place_new_component("resistor", QPointF(0.0, 0.0))
+    scene.place_new_component("ground", QPointF(80.0, 20.0))
+    scene.add_wire([(40, 0), (80, 0)])
+    qapp.processEvents()
+
+    # Render across all 6 themes at normal zoom (~1.0x) and zoomed-out (~0.35x)
+    for mode in THEME_ORDER:
+        scene.set_theme(mode)
+        for src_rect in (
+            QRectF(-120.0, -120.0, 240.0, 240.0),
+            QRectF(-340.0, -340.0, 680.0, 680.0),
+        ):
+            img = QImage(240, 240, QImage.Format.Format_ARGB32_Premultiplied)
+            img.fill(QColor(get_theme_palette(mode).canvas_bg))
+            p = QPainter(img)
+            scene.render(p, QRectF(0, 0, 240, 240), src_rect)
+            p.end()
+            assert not img.isNull()
+
+    # LTspice mode uses discrete dot matrix (not continuous lines) away from origin
+    scene.set_theme(ThemeMode.LTSPICE)
+    lt_bg = QColor(get_theme_palette(ThemeMode.LTSPICE).canvas_bg)
+    img_dots = QImage(200, 200, QImage.Format.Format_ARGB32_Premultiplied)
+    img_dots.fill(lt_bg)
+    p2 = QPainter(img_dots)
+    scene.drawBackground(p2, QRectF(10.0, 10.0, 200.0, 200.0))
+    p2.end()
+    buf = img_dots.constBits()
+    arr = np.frombuffer(
+        buf, dtype=np.uint8, count=img_dots.height() * img_dots.bytesPerLine()
+    ).reshape(img_dots.height(), img_dots.bytesPerLine() // 4, 4)
+    rgb = arr[:, :200, :3]
+    # Note drawBackground used origin translation at (0,0) in QPainter -> coordinate 100 in img maps to 100 in scene
+    is_bg = (rgb[:, :, 0] == lt_bg.blue()) & (rgb[:, :, 1] == lt_bg.green()) & (rgb[:, :, 2] == lt_bg.red())
+    non_bg_count = int(np.count_nonzero(~is_bg))
+    assert non_bg_count > 10  # Dots rendered
+    assert int(np.count_nonzero(is_bg[100, :])) > 160  # Major grid line y=100 is mostly canvas bg (dots only)
+
+    # Clean light-paper export renders #FFFFFF paper & strictly restores active theme + grid flag
+    for active_theme in (ThemeMode.RETRO_CRT, ThemeMode.LTSPICE):
+        scene.set_theme(active_theme)
+        scene.set_show_grid(True)
+        img_pub = export_schematic_to_image(scene, publication=True, scale=2.0)
+        assert img_pub is not None
+        corner = img_pub.pixelColor(0, 0)
+        assert (corner.red(), corner.green(), corner.blue()) == (255, 255, 255)
+        assert scene.theme == active_theme
+        assert scene.show_grid is True

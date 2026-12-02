@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from circuitsim.app.settings import AppSettings
 
 from PySide6.QtCore import QLineF, QObject, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QUndoStack
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QUndoStack
 from PySide6.QtWidgets import QGraphicsScene, QInputDialog
 
 from circuitsim.app.themes import ThemeMode, get_theme_palette, resolve_theme_mode
@@ -4453,7 +4453,7 @@ class CircuitScene(QGraphicsScene):
     # ------------------------------------------------------------------
 
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
-        """Draw the themed canvas background and 20 px minor / 100 px major grid."""
+        """Draw themed canvas background and zoom-aware two-tier engineering grid."""
         palette = get_theme_palette(self.theme)
         bg_override = getattr(self, "_export_bg_override", None)
         painter.fillRect(
@@ -4464,6 +4464,11 @@ class CircuitScene(QGraphicsScene):
         if not self.show_grid:
             return
 
+        t = painter.worldTransform()
+        scale = math.hypot(t.m11(), t.m12())
+        if scale <= 1e-6:
+            scale = 1.0
+
         minor_step = GRID_PITCH_PX
         major_step = GRID_PITCH_PX * 5
 
@@ -4472,35 +4477,91 @@ class CircuitScene(QGraphicsScene):
         top = int(math.floor(rect.top() / minor_step) * minor_step)
         bottom = int(math.ceil(rect.bottom() / minor_step) * minor_step)
 
-        minor_lines: list[QLineF] = []
-        major_lines: list[QLineF] = []
-
-        for x in range(left, right + minor_step, minor_step):
-            line = QLineF(float(x), rect.top(), float(x), rect.bottom())
-            if x % major_step == 0:
-                major_lines.append(line)
-            else:
-                minor_lines.append(line)
-
-        for y in range(top, bottom + minor_step, minor_step):
-            line = QLineF(rect.left(), float(y), rect.right(), float(y))
-            if y % major_step == 0:
-                major_lines.append(line)
-            else:
-                minor_lines.append(line)
-
         painter.save()
-        painter.setPen(QPen(QColor(palette.grid_minor), 1.0))
-        painter.drawLines(minor_lines)
+        grid_style = palette.grid_style
 
-        painter.setPen(QPen(QColor(palette.grid_major), 1.0))
-        painter.drawLines(major_lines)
+        if grid_style == "ltspice_dots":
+            if scale >= 0.45:
+                xs = range(left, right + minor_step, minor_step)
+                ys = range(top, bottom + minor_step, minor_step)
+                if len(xs) * len(ys) <= 60000:
+                    minor_pts: list[QPointF] = []
+                    major_pts: list[QPointF] = []
+                    for x in xs:
+                        is_mx = x % major_step == 0
+                        fx = float(x)
+                        for y in ys:
+                            if is_mx and (y % major_step == 0):
+                                major_pts.append(QPointF(fx, float(y)))
+                            else:
+                                minor_pts.append(QPointF(fx, float(y)))
+                    if minor_pts:
+                        m_pen = QPen(QColor(palette.grid_minor), 1.4)
+                        m_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                        m_pen.setCosmetic(True)
+                        painter.setPen(m_pen)
+                        painter.drawPoints(minor_pts)
+                    if major_pts:
+                        M_pen = QPen(QColor(palette.grid_major), 2.1)
+                        M_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                        M_pen.setCosmetic(True)
+                        painter.setPen(M_pen)
+                        painter.drawPoints(major_pts)
+        else:
+            # Modern engineering two-tier grid: major 100px hairline lines + zoom-faded 20px minor dots
+            m_left = int(math.floor(rect.left() / major_step) * major_step)
+            m_right = int(math.ceil(rect.right() / major_step) * major_step)
+            m_top = int(math.floor(rect.top() / major_step) * major_step)
+            m_bottom = int(math.ceil(rect.bottom() / major_step) * major_step)
 
-        # Subtle origin cross at (0, 0)
-        origin_pen = QPen(QColor(palette.grid_origin), 1.2)
-        painter.setPen(origin_pen)
-        painter.drawLine(QLineF(-10.0, 0.0, 10.0, 0.0))
-        painter.drawLine(QLineF(0.0, -10.0, 0.0, 10.0))
+            major_lines: list[QLineF] = []
+            for x in range(m_left, m_right + major_step, major_step):
+                major_lines.append(QLineF(float(x), rect.top(), float(x), rect.bottom()))
+            for y in range(m_top, m_bottom + major_step, major_step):
+                major_lines.append(QLineF(rect.left(), float(y), rect.right(), float(y)))
+            if major_lines:
+                maj_pen = QPen(QColor(palette.grid_major), 0.8)
+                maj_pen.setCosmetic(True)
+                painter.setPen(maj_pen)
+                painter.drawLines(major_lines)
+
+            if scale >= 0.55:
+                xs = range(left, right + minor_step, minor_step)
+                ys = range(top, bottom + minor_step, minor_step)
+                if len(xs) * len(ys) <= 60000:
+                    alpha_factor = min(
+                        1.0, max(0.25, (scale - 0.55) / 0.30 * 0.75 + 0.25)
+                    )
+                    minor_c = QColor(palette.grid_minor)
+                    minor_c.setAlphaF(minor_c.alphaF() * alpha_factor)
+                    dot_pen = QPen(minor_c, 1.35)
+                    dot_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                    dot_pen.setCosmetic(True)
+                    minor_pts = [
+                        QPointF(float(x), float(y))
+                        for x in xs
+                        for y in ys
+                        if (x % major_step != 0) and (y % major_step != 0)
+                    ]
+                    if minor_pts:
+                        painter.setPen(dot_pen)
+                        painter.drawPoints(minor_pts)
+
+        # Muted dashed low-opacity origin reticle at (0, 0)
+        if rect.intersects(QRectF(-32.0, -32.0, 64.0, 64.0)):
+            orig_c = QColor(palette.origin_cross)
+            orig_c.setAlpha(105)
+            orig_pen = QPen(orig_c, 1.0, Qt.PenStyle.DashLine)
+            orig_pen.setCosmetic(True)
+            painter.setPen(orig_pen)
+            painter.drawLine(QLineF(-22.0, 0.0, 22.0, 0.0))
+            painter.drawLine(QLineF(0.0, -22.0, 0.0, 22.0))
+            if scale >= 0.45:
+                f = QFont("Segoe UI")
+                f.setPointSize(7)
+                painter.setFont(f)
+                painter.drawText(QPointF(5.0, -4.0), "0,0")
+
         painter.restore()
 
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
