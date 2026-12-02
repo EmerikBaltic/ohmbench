@@ -420,3 +420,86 @@ def test_p3_command_bar_icons_and_floating_quick_strip(
         win._is_closing = True
         win.close()
         qapp.processEvents()
+
+
+def test_p4_workbench_overview_no_sliders_and_unified_status_bar(
+    qapp: QApplication, tmp_path
+) -> None:
+    """P4: Empty overview inspector, component inspector (zero QSlider), and unified 3-zone HUD."""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtWidgets import QPushButton, QSlider
+
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.app.settings import AppSettings
+
+    win = MainWindow(settings=AppSettings(data_dir=tmp_path / "app_data"))
+    try:
+        win.resize(1280, 800)
+        win.show()
+        qapp.processEvents()
+
+        # Invariants G2 & test_view_stability width/height contracts
+        assert win.info_dock.width() == 280
+        assert win.info_dock.findChildren(QSlider) == []
+        assert win.statusBar().height() == 26
+        assert win.status_sim.parent() is None
+        assert isinstance(win.status_zoom, QPushButton)
+
+        insp = win.inspector_widget
+        assert insp.stack.currentWidget() is insp.overview_page
+        assert not insp.shortcuts_label.isVisible()
+
+        # Accordion toggles shortcuts cleanly
+        insp.btn_shortcuts_toggle.click()
+        qapp.processEvents()
+        assert insp.shortcuts_label.isVisible()
+        assert "Shortcuts" in insp.shortcuts_label.text() or "Ctrl+" in insp.shortcuts_label.text()
+        insp.btn_shortcuts_toggle.click()
+        qapp.processEvents()
+        assert not insp.shortcuts_label.isVisible()
+
+        # Health button opens Problems dock
+        assert not win.problems_dock.isVisible()
+        insp.health_btn.click()
+        qapp.processEvents()
+        assert win.problems_dock.isVisible()
+        win.problems_dock.hide()
+        qapp.processEvents()
+
+        # Build simple circuit and check overview summary counts
+        r1 = win.circuit_scene.place_new_component("resistor", QPointF(-80.0, 0.0))
+        pot = win.circuit_scene.place_new_component("potentiometer", QPointF(80.0, 0.0))
+        win.circuit_scene.add_wire([(-40, 0), (40, 0)])
+        win.circuit_scene.clearSelection()
+        qapp.processEvents()
+
+        assert insp.stack.currentWidget() is insp.overview_page
+        assert insp.tile_components_val.text() == "2"
+        assert insp.tile_wires_val.text() == "1"
+        assert int(insp.tile_nets_val.text()) >= 1
+
+        # Select potentiometer -> component card page, zero QSliders, info_label synced
+        pot.setSelected(True)
+        qapp.processEvents()
+        assert insp.stack.currentWidget() is insp.component_page
+        assert insp.comp_designator_lbl.text() == pot.component.name
+        assert pot.component.name in win.info_label.text()
+        assert win.info_dock.findChildren(QSlider) == []
+        assert win.info_dock.width() == 280
+
+        r1.setSelected(True)
+        qapp.processEvents()
+        assert win.info_dock.findChildren(QSlider) == []
+
+        # Clicking Zoom button triggers zoom_to_fit cleanly
+        win.circuit_view.zoom_out()
+        qapp.processEvents()
+        zoom_before = win.circuit_view.zoom_factor
+        win.status_zoom.click()
+        qapp.processEvents()
+        assert win.circuit_view.zoom_factor != zoom_before
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._is_closing = True
+        win.close()
+        qapp.processEvents()

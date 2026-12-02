@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from circuitsim.app.app_icon import get_app_icon_paths, load_app_icon
+from circuitsim.app.inspector_dock import WorkbenchInspectorWidget
 from circuitsim.app.palette_dock import ComponentPaletteWidget
 from circuitsim.app.problems_panel import ProblemsDock
 from circuitsim.app.settings import AppSettings, DEFAULT_SHORTCUTS
@@ -244,6 +245,9 @@ class MainWindow(QMainWindow):
         self._close_cleaned_up: bool = False
         self._user_closed_problems_panel: bool = False
         self._prev_error_count: int = 0
+        self._last_error_count: int = 0
+        self._last_warning_count: int = 0
+        self._cached_net_count: int = 0
         self.instruments_dialog: object | None = None
         self.sweep_dialog: object | None = None
         self.monte_carlo_dialog: object | None = None
@@ -905,7 +909,7 @@ class MainWindow(QMainWindow):
             Qt.DockWidgetArea.LeftDockWidgetArea, self.palette_dock
         )
 
-        # 2. Right Dock: Properties / Info Panel
+        # 2. Right Dock: Smart Workbench Overview & Properties Inspector (Zero QSlider - G2)
         self.info_dock = QDockWidget("Properties / Info Panel", self)
         self.info_dock.setFixedWidth(280)
 
@@ -918,19 +922,26 @@ class MainWindow(QMainWindow):
             Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
 
-        info_container = QWidget()
-        info_layout = QVBoxLayout(info_container)
-        info_layout.setContentsMargins(10, 10, 10, 10)
-        self.info_label = QLabel(self.get_shortcuts_help_text())
+        self.inspector_widget = WorkbenchInspectorWidget(self.info_scroll)
+        self.inspector_widget.set_shortcuts_text(self.get_shortcuts_help_text())
+        self.inspector_widget.set_theme(self.theme)
+        self.inspector_widget.open_problems_requested.connect(self._show_problems_panel)
+        self.inspector_widget.quick_place_requested.connect(
+            lambda: self.circuit_view.open_quick_place_dialog()
+        )
+        self.inspector_widget.bom_requested.connect(self.show_bom_dialog)
+        self.inspector_widget.calculators_requested.connect(self.show_calculators_dialog)
+        self.inspector_widget.report_requested.connect(self._on_export_report)
+        self.inspector_widget.edit_requested.connect(self._edit_selected_component)
+        self.inspector_widget.rotate_requested.connect(self._rotate_selected)
+        self.inspector_widget.flip_requested.connect(self._flip_selected)
+
+        # Compatibility mirror label kept strictly in sync (hidden visually)
+        self.info_label = QLabel(self.get_shortcuts_help_text(), self.info_dock)
         self.info_label.setWordWrap(True)
-        self.info_label.setAlignment(
-            Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft
-        )
-        self.info_label.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
-        )
-        info_layout.addWidget(self.info_label)
-        self.info_scroll.setWidget(info_container)
+        self.info_label.hide()
+
+        self.info_scroll.setWidget(self.inspector_widget)
         self.info_dock.setWidget(self.info_scroll)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.info_dock)
 
@@ -963,16 +974,35 @@ class MainWindow(QMainWindow):
         sb = self.statusBar()
         sb.setSizeGripEnabled(False)
         sb.setFixedHeight(26)
+
+        # Zone 1: State indicator, sim clock & active tool
         self.status_state_indicator = QLabel("■ Stopped")
+        self.status_sim_time = QLabel("t = 0 s")
+        self.status_sim_time.setObjectName("StatusSimTime")
+        self.status_tool_hint = QLabel("Select")
+        self.status_tool_hint.setObjectName("StatusToolHint")
+
+        # Zone 2: Cursor grid & pixel coordinates
         self.status_coords = QLabel("Grid: (0, 0) | Pos: (0, 0) px")
-        self.status_sim = QLabel("Sim: Stopped (t = 0 s)")
-        self.status_counts = QLabel("Components: 0 | Wires: 0")
-        self.status_zoom = QLabel("Zoom: 100%")
+
+        # Zone 3: Counts, clickable zoom-to-fit button, and diagnostics pill
+        self.status_counts = QLabel("0 parts · 0 wires")
+        self.status_zoom = QPushButton("Zoom: 100%")
+        self.status_zoom.setObjectName("StatusZoomButton")
+        self.status_zoom.setFlat(True)
+        self.status_zoom.setFixedHeight(20)
+        self.status_zoom.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.status_zoom.setToolTip("Click to Zoom to Fit (Ctrl+0)")
+        self.status_zoom.clicked.connect(lambda: self.circuit_view.zoom_to_fit())
         self.status_warnings = _StatusWarningsLabel("Ready")
 
+        # Hidden unparented compatibility mirror so status bar never duplicates "Sim: Stopped"
+        self.status_sim = QLabel("Sim: Stopped (t = 0 s)")
+
         sb.addWidget(self.status_state_indicator)
+        sb.addWidget(self.status_sim_time)
+        sb.addWidget(self.status_tool_hint)
         sb.addWidget(self.status_coords)
-        sb.addPermanentWidget(self.status_sim)
         sb.addPermanentWidget(self.status_counts)
         sb.addPermanentWidget(self.status_zoom)
         sb.addPermanentWidget(self.status_warnings)
@@ -1135,12 +1165,17 @@ class MainWindow(QMainWindow):
                 f"color: {muted_fg}; font-weight: 600; padding: 0 6px;"
             )
 
+        if hasattr(self, "inspector_widget"):
+            self._refresh_inspector_overview()
+
         return ui
 
     def stop_simulation(self) -> None:
         """Stop simulation and reset meters/states back to t = 0."""
         self._user_closed_problems_panel = False
         self._prev_error_count = 0
+        self._last_error_count = 0
+        self._last_warning_count = 0
         self.sim_controller.stop()
         self.circuit_scene.clear_diagnostics()
         for item in self.circuit_scene.placed_items:
@@ -1148,7 +1183,9 @@ class MainWindow(QMainWindow):
         self._sim_state = SimulationState.STOPPED
         self._apply_transport_controls_ui(SimulationState.STOPPED)
         self.status_sim.setText("Sim: Stopped (t = 0 s)")
+        self.status_sim_time.setText("t = 0 s")
         self._refresh_warnings_display()
+        self._refresh_inspector_overview()
 
     # ------------------------------------------------------------------
     # File handling: New / Open / Save / Save As (.circ)
@@ -1466,6 +1503,9 @@ class MainWindow(QMainWindow):
                 key_hint = sc.get(act_key, "")
                 act.setIconText(key_hint or cid[0].upper())
                 act.setToolTip(f"Place {cid} (Canvas key: {key_hint or 'None'})")
+        help_txt = self.get_shortcuts_help_text()
+        if hasattr(self, "inspector_widget"):
+            self.inspector_widget.set_shortcuts_text(help_txt)
         if (
             hasattr(self, "info_label")
             and hasattr(self, "circuit_scene")
@@ -1474,7 +1514,7 @@ class MainWindow(QMainWindow):
                 for it in self.circuit_scene.selectedItems()
             )
         ):
-            self.info_label.setText(self.get_shortcuts_help_text())
+            self.info_label.setText(help_txt)
 
     def get_shortcuts_help_text(self) -> str:
         """Return empty-selection help text synced to the user's configured shortcuts."""
@@ -1790,6 +1830,10 @@ class MainWindow(QMainWindow):
 
         try:
             conn_res = self.circuit_scene.extract_connectivity_result()
+            nets = {n for n in conn_res.wire_to_node.values() if n}
+            for cmap in conn_res.component_nodes.values():
+                nets.update(n for n in cmap.values() if n)
+            self._cached_net_count = len(nets)
             near_misses = self.circuit_scene.compute_unattached_near_miss_pins()
             nv = (
                 self.circuit_scene.latest_node_voltages
@@ -1811,6 +1855,8 @@ class MainWindow(QMainWindow):
             pass
 
         errors = [d for d in combined if getattr(d, "severity", "") == "error"]
+        self._last_error_count = len(errors)
+        self._last_warning_count = max(0, len(combined) - len(errors))
         if combined:
             n_prob = len(combined)
             prob_str = "1 problem" if n_prob == 1 else f"{n_prob} problems"
@@ -1838,6 +1884,7 @@ class MainWindow(QMainWindow):
                 if hasattr(self, "action_view_problems"):
                     self.action_view_problems.setChecked(True)
         self._prev_error_count = curr_error_count
+        self._refresh_inspector_overview()
 
     def _on_simulation_frame(self, frame: SimulationFrame) -> None:
         self._sim_state = frame.state
@@ -1861,14 +1908,18 @@ class MainWindow(QMainWindow):
             self.status_sim.setText(
                 f"Sim: Running | t = {t_str} | dt = {dt_str} | Speed: {frame.speed_ratio:.2f}x"
             )
+            self.status_sim_time.setText(f"t = {t_str} · {frame.speed_ratio:.2f}x")
         elif frame.state == SimulationState.PAUSED:
             self.status_sim.setText(
                 f"Sim: Paused | t = {t_str} | dt = {dt_str}"
             )
+            self.status_sim_time.setText(f"t = {t_str}")
         elif frame.state == SimulationState.ERROR:
             self.status_sim.setText("Sim: Stopped (Topology Error)")
+            self.status_sim_time.setText("Topology Error")
         else:
             self.status_sim.setText("Sim: Stopped (t = 0 s)")
+            self.status_sim_time.setText("t = 0 s")
 
         self.refresh_diagnostics_display(frame.diagnostics)
         if self.instruments_dialog is not None:
@@ -2405,7 +2456,24 @@ class MainWindow(QMainWindow):
         self.palette_widget.set_theme(resolved)
         if hasattr(self, "problems_dock"):
             self.problems_dock.panel.set_theme(resolved)
+        if hasattr(self, "inspector_widget"):
+            self.inspector_widget.set_theme(resolved)
         self._refresh_toolbar_icons()
+        if hasattr(self, "status_sim_time"):
+            self.status_sim_time.setStyleSheet(
+                f"color: {palette.ui_text_muted}; padding: 0 6px; font-size: 9pt;"
+            )
+        if hasattr(self, "status_tool_hint"):
+            self.status_tool_hint.setStyleSheet(
+                f"color: {palette.accent}; font-weight: 600; padding: 0 6px; font-size: 9pt;"
+            )
+        if hasattr(self, "status_zoom"):
+            self.status_zoom.setStyleSheet(
+                f"QPushButton#StatusZoomButton {{ background: transparent; border: 1px solid transparent; "
+                f"border-radius: 4px; color: {palette.accent}; font-weight: 600; font-size: 9pt; padding: 1px 6px; }}"
+                f"QPushButton#StatusZoomButton:hover {{ background-color: {palette.ui_bg_card}; "
+                f"border-color: {palette.ui_border}; }}"
+            )
 
         if hasattr(self, "theme_combo"):
             t_idx = self.theme_combo.findData(resolved.value)
@@ -2481,11 +2549,16 @@ class MainWindow(QMainWindow):
 
     def _on_placement_mode_changed(self, component_id: str) -> None:
         if component_id:
+            if hasattr(self, "status_tool_hint"):
+                self.status_tool_hint.setText(f"Place: {component_id}")
             self.statusBar().showMessage(
                 f"Place {component_id} - click canvas to place, Ctrl+R to rotate, Esc to cancel"
             )
-        elif not self.circuit_view.wire_mode_enabled:
-            self.statusBar().clearMessage()
+        else:
+            if hasattr(self, "status_tool_hint") and not self.circuit_view.wire_mode_enabled:
+                self.status_tool_hint.setText("Select")
+            if not self.circuit_view.wire_mode_enabled:
+                self.statusBar().clearMessage()
 
     def _on_wire_mode_changed(self, enabled: bool) -> None:
         if self.act_wire_mode.isChecked() != enabled:
@@ -2495,10 +2568,15 @@ class MainWindow(QMainWindow):
             finally:
                 self.act_wire_mode.blockSignals(blocked)
         if enabled:
+            if hasattr(self, "status_tool_hint"):
+                self.status_tool_hint.setText("Wire")
             self.statusBar().showMessage(
                 "Wire mode - click a terminal to start, Esc to leave"
             )
         else:
+            if hasattr(self, "status_tool_hint"):
+                cid = self.circuit_view.placing_component_type
+                self.status_tool_hint.setText(f"Place: {cid}" if cid else "Select")
             self.statusBar().clearMessage()
 
     def _on_scene_status_notice(self, message: str) -> None:
@@ -2533,10 +2611,55 @@ class MainWindow(QMainWindow):
             finally:
                 self._refreshing_rlc = False
 
+    def _show_problems_panel(self) -> None:
+        self._toggle_problems_panel(True)
+        if hasattr(self, "problems_dock"):
+            self.problems_dock.raise_()
+
+    def _edit_selected_component(self) -> None:
+        selected = [
+            it
+            for it in self.circuit_scene.selectedItems()
+            if isinstance(it, ComponentItem)
+        ]
+        if selected:
+            self.circuit_view.open_quick_edit_for_item(selected[0])
+
+    def _refresh_inspector_overview(self, *, recompute_nets: bool = False) -> None:
+        if not hasattr(self, "inspector_widget"):
+            return
+        if recompute_nets:
+            try:
+                conn_res = self.circuit_scene.extract_connectivity_result()
+                nets = {n for n in conn_res.wire_to_node.values() if n}
+                for cmap in conn_res.component_nodes.values():
+                    nets.update(n for n in cmap.values() if n)
+                self._cached_net_count = len(nets)
+            except Exception:
+                pass
+
+        state_map = {
+            SimulationState.RUNNING: ("Running", "running"),
+            SimulationState.PAUSED: ("Paused", "paused"),
+            SimulationState.ERROR: ("Error", "error"),
+            SimulationState.STOPPED: ("Stopped", "stopped"),
+        }
+        sim_label, sim_role = state_map.get(self._sim_state, ("Stopped", "stopped"))
+        self.inspector_widget.update_overview(
+            component_count=len(self.circuit_scene.placed_items),
+            wire_count=len(self.circuit_scene.placed_wires),
+            net_count=self._cached_net_count,
+            sim_state_label=sim_label,
+            sim_state_role=sim_role,
+            error_count=self._last_error_count,
+            warning_count=self._last_warning_count,
+        )
+
     def _update_status_counts(self) -> None:
         n_comp = len(self.circuit_scene.placed_items)
         n_wire = len(self.circuit_scene.placed_wires)
-        self.status_counts.setText(f"Components: {n_comp} | Wires: {n_wire}")
+        self.status_counts.setText(f"{n_comp} parts · {n_wire} wires")
+        self._refresh_inspector_overview(recompute_nets=True)
 
     def _refresh_warnings_display(self) -> None:
         if self.symbol_library.warnings:
@@ -2548,7 +2671,12 @@ class MainWindow(QMainWindow):
     def _update_info_panel(self, item: ComponentItem | None) -> None:
         self._update_status_counts()
         if item is None:
-            self.info_label.setText(self.get_shortcuts_help_text())
+            help_txt = self.get_shortcuts_help_text()
+            self.info_label.setText(help_txt)
+            if hasattr(self, "inspector_widget"):
+                self.inspector_widget.set_shortcuts_text(help_txt)
+                self.inspector_widget.show_overview()
+                self._refresh_inspector_overview(recompute_nets=True)
             return
 
         comp = item.component
@@ -2565,6 +2693,10 @@ class MainWindow(QMainWindow):
             f"  • {t_name}: ({int(pos[0])}, {int(pos[1])}) px  →  Node {node_map.get(t_name, '?')}"
             for t_name, pos in terms.items()
         )
+        term_rows = [
+            f"• {t_name}: ({int(pos[0])}, {int(pos[1])}) px → Node {node_map.get(t_name, '?')}"
+            for t_name, pos in terms.items()
+        ]
         svg_path = meta.svg_path_for_state(item.symbol_state)
         source_kind = (
             f"Custom SVG ({svg_path.name})"
@@ -2575,36 +2707,49 @@ class MainWindow(QMainWindow):
         v_live = format_engineering_value(comp.voltage, "V")
         i_live = format_engineering_value(comp.current, "A")
         p_live = format_engineering_value(comp.power, "W")
-        extra_live = ""
+        extra_notes: list[str] = []
         if isinstance(comp, Lightbulb):
-            extra_live = f"\n  • Brightness: {comp.brightness_percent:.1f}%"
+            note = f"Brightness: {comp.brightness_percent:.1f}%"
             if comp.is_over_bright:
-                extra_live += " (OVER-BRIGHT!)"
+                note += " (OVER-BRIGHT!)"
+            extra_notes.append(note)
         elif comp.component_type in ("transformer", "center_tap_transformer"):
-            extra_live = "\n  • Info: Transformers block steady DC; use an AC Voltage Source to transform voltage."
+            extra_notes.append(
+                "Info: Transformers block steady DC; use an AC Voltage Source to transform voltage."
+            )
         elif comp.component_type == "push_button":
-            extra_live = "\n  • Info: Hold mouse button on canvas (or Space/double-click) to press momentary contact."
+            extra_notes.append(
+                "Info: Hold mouse button on canvas (or Space/double-click) to press momentary contact."
+            )
         elif comp.component_type == "spdt_switch":
-            extra_live = "\n  • Info: Click on canvas to flip common pole COM between throw A and throw B."
+            extra_notes.append(
+                "Info: Click on canvas to flip common pole COM between throw A and throw B."
+            )
         elif comp.component_type == "seven_seg_display":
-            extra_live = "\n  • Pinout: 4-bit Hex/BCD inputs: D0(1), D1(2), D2(4), D3(8) — no GND pin needed"
+            extra_notes.append(
+                "Pinout: 4-bit Hex/BCD inputs: D0(1), D1(2), D2(4), D3(8) — no GND pin needed"
+            )
         elif comp.component_type == "net_label":
             net_nm = getattr(comp, "net_name", "VCC")
-            extra_live = (
-                f"\n  • Virtual Wire: Connects all Net Labels named '{net_nm}' "
+            extra_notes.append(
+                f"Virtual Wire: Connects all Net Labels named '{net_nm}' "
                 "(case-insensitive) with 0 Ω — no physical wire needed. Double-click to rename."
             )
         elif comp.component_type == "rlc_meter":
             meas = getattr(comp, "last_measurement", None)
             if meas is not None:
-                extra_live = (
-                    f"\n  • LCR Reading: {getattr(meas, 'primary_label', '')}: "
+                extra_notes.append(
+                    f"LCR Reading: {getattr(meas, 'primary_label', '')}: "
                     f"{getattr(meas, 'primary_value_text', '')} ({getattr(meas, 'secondary_text', '')})"
                 )
             else:
-                extra_live = "\n  • Info: Double-click LCR meter to measure impedance R / L / C / |Z|."
+                extra_notes.append(
+                    "Info: Double-click LCR meter to measure impedance R / L / C / |Z|."
+                )
         if item.diagnostic_message:
-            extra_live += f"\n  • Diagnostic: {item.diagnostic_message}"
+            extra_notes.append(f"Diagnostic: {item.diagnostic_message}")
+
+        extra_live = "".join(f"\n  • {note}" for note in extra_notes)
 
         stress_banner = ""
         if item.stress_level == "overload" and item.stress_reason:
@@ -2628,6 +2773,21 @@ class MainWindow(QMainWindow):
             f"Terminals & Nets:\n{term_lines}\n\n"
             f"(Double-click {comp.name} on canvas to edit values)"
         )
+        if hasattr(self, "inspector_widget"):
+            comp_icon = self.symbol_library.create_palette_icon(
+                meta.component_id, theme=self.theme, size=(40, 22)
+            )
+            self.inspector_widget.update_component(
+                item,
+                value_summary=val_str,
+                v_text=v_live,
+                i_text=i_live,
+                p_text=p_live,
+                extra_notes=extra_notes,
+                terminal_rows=term_rows,
+                source_kind=source_kind,
+                icon=comp_icon,
+            )
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Orderly window shutdown sequence:
