@@ -409,7 +409,7 @@ class WireItem(QGraphicsObject):
                 active_color = QColor(*self.overlay_rgb)
                 pen_w = 2.6
             else:
-                active_color = QColor(palette.symbol_stroke)
+                active_color = QColor(palette.wire_color)
                 pen_w = 2.2
             pen = QPen(
                 active_color,
@@ -455,10 +455,10 @@ class WireItem(QGraphicsObject):
             flag.lineTo(x0 + 6.0 + flag_w, y0 + flag_h * 0.5)
             flag.lineTo(x0 + 6.0, y0 + flag_h * 0.5)
             flag.closeSubpath()
-            is_dark = self.theme == ThemeMode.DARK
-            fill_c = QColor("#1f2937") if is_dark else QColor("#eef2ff")
-            border_c = QColor("#38bdf8") if is_dark else QColor("#2563eb")
-            txt_c = QColor("#f8fafc") if is_dark else QColor("#1e293b")
+            is_dark = palette.is_dark
+            fill_c = QColor(palette.ui_bg_card) if is_dark else QColor("#eef2ff")
+            border_c = QColor(palette.accent)
+            txt_c = QColor(palette.label_text)
             painter.setPen(QPen(border_c, 1.3))
             painter.setBrush(QBrush(fill_c))
             painter.drawPath(flag)
@@ -478,8 +478,8 @@ class WireItem(QGraphicsObject):
             pill_w = max(92.0, float(len(txt)) * 6.4 + 16.0)
             pill_h = 18.0
             pill_rect = QRectF(mp.x() - pill_w * 0.5, mp.y() + 8.0, pill_w, pill_h)
-            is_dark = self.theme == ThemeMode.DARK
-            fill_c = QColor("#0f172a") if is_dark else QColor("#fffbeb")
+            is_dark = palette.is_dark
+            fill_c = QColor(palette.ui_bg_card) if is_dark else QColor("#fffbeb")
             border_c = QColor("#f59e0b")
             txt_c = QColor("#fef3c7") if is_dark else QColor("#78350f")
             painter.setPen(QPen(border_c, 1.3))
@@ -585,7 +585,7 @@ class JunctionItem(QGraphicsObject):
             painter.setPen(QPen(QColor(palette.selection_accent), 1.5))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawEllipse(QPointF(0.0, 0.0), 5.8, 5.8)
-        junc_color = QColor(palette.symbol_stroke)
+        junc_color = QColor(palette.wire_junction)
         painter.setPen(QPen(junc_color, 1.2))
         painter.setBrush(QBrush(junc_color))
         painter.drawEllipse(QPointF(0.0, 0.0), 4.2, 4.2)
@@ -601,10 +601,10 @@ class JunctionItem(QGraphicsObject):
             flag.lineTo(x0 + 6.0 + flag_w, y0 + flag_h * 0.5)
             flag.lineTo(x0 + 6.0, y0 + flag_h * 0.5)
             flag.closeSubpath()
-            is_dark = self.theme == ThemeMode.DARK
-            fill_c = QColor("#1f2937") if is_dark else QColor("#eef2ff")
-            border_c = QColor("#38bdf8") if is_dark else QColor("#2563eb")
-            txt_c = QColor("#f8fafc") if is_dark else QColor("#1e293b")
+            is_dark = palette.is_dark
+            fill_c = QColor(palette.ui_bg_card) if is_dark else QColor("#eef2ff")
+            border_c = QColor(palette.accent)
+            txt_c = QColor(palette.label_text)
             painter.setPen(QPen(border_c, 1.3))
             painter.setBrush(QBrush(fill_c))
             painter.drawPath(flag)

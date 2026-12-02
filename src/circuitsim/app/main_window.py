@@ -7,8 +7,19 @@ import os
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from PySide6.QtCore import QByteArray, QPointF, Qt, QUrl
-from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QKeySequence
+from PySide6.QtCore import QByteArray, QPointF, QSize, Qt, QUrl
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QCloseEvent,
+    QColor,
+    QDesktopServices,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QComboBox,
     QDockWidget,
@@ -31,7 +42,17 @@ from circuitsim.app.palette_dock import ComponentPaletteWidget
 from circuitsim.app.problems_panel import ProblemsDock
 from circuitsim.app.settings import AppSettings, DEFAULT_SHORTCUTS
 from circuitsim.app.sim_worker import SimulationWorkerController
-from circuitsim.app.themes import ThemeMode, build_stylesheet, get_theme_palette
+from circuitsim.app.themes import (
+    THEME_ORDER,
+    THEME_REGISTRY,
+    ThemeMode,
+    build_stylesheet,
+    get_theme_palette,
+    load_saved_theme,
+    next_theme_mode,
+    resolve_theme_mode,
+    save_saved_theme,
+)
 from circuitsim.app_info import (
     APP_DESCRIPTION,
     APP_NAME,
@@ -161,15 +182,43 @@ class _StatusWarningsLabel(QLabel):
         return super().text()
 
 
+def _make_swatch_dot_icon(
+    canvas_hex: str,
+    stroke_hex: str,
+    accent_hex: str,
+    size: int = 14,
+) -> QIcon:
+    """Render a crisp 3x DPR dual-tone circular swatch dot for the theme picker."""
+    dpr = 3.0
+    px = max(1, int(round(size * dpr)))
+    pm = QPixmap(px, px)
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    r = size / 2.0 - 1.5
+    c = QPointF(size / 2.0, size / 2.0)
+    painter.setPen(QPen(QColor(stroke_hex), 1.3))
+    painter.setBrush(QColor(canvas_hex))
+    painter.drawEllipse(c, r, r)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(accent_hex))
+    painter.drawEllipse(c, max(2.0, r * 0.42), max(2.0, r * 0.42))
+    painter.end()
+    return QIcon(pm)
+
+
 class MainWindow(QMainWindow):
     """Dockable main window for Ohmbench (Section 2 of specification)."""
 
     def __init__(
         self,
         *,
-        initial_theme: ThemeMode = ThemeMode.DARK,
+        initial_theme: ThemeMode | str | None = None,
         settings: AppSettings | None = None,
         user_library: object | None = None,
+        restore_saved_theme: bool = False,
+        qsettings: object | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} — {APP_SUBTITLE}")
@@ -179,8 +228,15 @@ class MainWindow(QMainWindow):
         self.settings: AppSettings = (
             settings if settings is not None else AppSettings()
         )
+        self._qsettings: object | None = qsettings
         set_global_number_format(self.settings.get_number_format())
-        self.theme: ThemeMode = initial_theme
+        if initial_theme is not None:
+            self.theme: ThemeMode = resolve_theme_mode(initial_theme)
+        elif restore_saved_theme or qsettings is not None:
+            fallback_theme = resolve_theme_mode(self.settings.get_theme())
+            self.theme = load_saved_theme(fallback_theme, qsettings=qsettings)
+        else:
+            self.theme = ThemeMode.DARK
         from circuitsim.io.user_library import UserLibraryStore
 
         if isinstance(user_library, UserLibraryStore):
@@ -228,7 +284,7 @@ class MainWindow(QMainWindow):
         self.settings.register_shortcuts_listener(self.apply_shortcuts)
         self.apply_shortcuts()
         self.circuit_scene.undo_stack.cleanChanged.connect(self._on_undo_clean_changed)
-        self.apply_theme(self.theme)
+        self.apply_theme(self.theme, persist=False)
         self._update_window_title()
 
     def _on_undo_clean_changed(self, _clean: bool = False) -> None:
@@ -504,11 +560,25 @@ class MainWindow(QMainWindow):
         self.act_toggle_grid.toggled.connect(self.circuit_scene.set_show_grid)
         self.view_menu.addAction(self.act_toggle_grid)
 
-        self.act_toggle_theme = QAction("Light &Theme", self)
+        self.act_toggle_theme = QAction("Cycle &Theme", self)
         self.act_toggle_theme.setShortcut(QKeySequence("Ctrl+T"))
-        self.act_toggle_theme.setToolTip("Toggle between Dark and Light themes (Shortcut: Ctrl+T)")
+        self.act_toggle_theme.setToolTip("Cycle visual themes incl. Classic LTspice (Shortcut: Ctrl+T)")
         self.act_toggle_theme.triggered.connect(self.toggle_theme)
         self.view_menu.addAction(self.act_toggle_theme)
+
+        self.theme_menu = self.view_menu.addMenu("Theme &Preset")
+        self._theme_action_group = QActionGroup(self)
+        self._theme_action_group.setExclusive(True)
+        self._theme_actions: dict[ThemeMode, QAction] = {}
+        for mode in THEME_ORDER:
+            pal = THEME_REGISTRY[mode.value]
+            act_t = QAction(pal.display_name, self, checkable=True)
+            act_t.setIcon(_make_swatch_dot_icon(pal.canvas_bg, pal.symbol_stroke, pal.accent))
+            act_t.setChecked(mode == self.theme)
+            act_t.triggered.connect(lambda _chk=False, m=mode: self.apply_theme(m))
+            self._theme_action_group.addAction(act_t)
+            self.theme_menu.addAction(act_t)
+            self._theme_actions[mode] = act_t
 
         self.act_voltage_colors = QAction("Voltage &Colors", self, checkable=True)
         self.act_voltage_colors.setChecked(False)
@@ -762,7 +832,21 @@ class MainWindow(QMainWindow):
         self.speed_combo.currentIndexChanged.connect(self._on_speed_combo_changed)
         main_tb.addWidget(self.speed_combo)
         main_tb.addSeparator()
-        main_tb.addAction(self.act_toggle_theme)
+        self.theme_combo = QComboBox()
+        self.theme_combo.setObjectName("ThemePickerCombo")
+        self.theme_combo.setToolTip("Choose workbench & schematic color theme (Cycle: Ctrl+T)")
+        self.theme_combo.setIconSize(QSize(14, 14))
+        for mode in THEME_ORDER:
+            pal = THEME_REGISTRY[mode.value]
+            self.theme_combo.addItem(
+                _make_swatch_dot_icon(pal.canvas_bg, pal.symbol_stroke, pal.accent),
+                pal.display_name,
+                mode.value,
+            )
+        self.theme_combo.setMinimumWidth(136)
+        self.theme_combo.setMaximumWidth(168)
+        self.theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
+        main_tb.addWidget(self.theme_combo)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, main_tb)
 
         self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
@@ -947,7 +1031,7 @@ class MainWindow(QMainWindow):
         self.act_stop.setIconText(ui.stop_icon_text)
         self.act_stop.setToolTip(ui.stop_tooltip)
 
-        is_dark = self.theme == ThemeMode.DARK
+        is_dark = get_theme_palette(self.theme).is_dark
         green_fg = "#3FB950" if is_dark else "#1A7F37"
         amber_fg = "#D29922" if is_dark else "#9A6700"
         red_fg = "#FF6B6B" if is_dark else "#CF222E"
@@ -1103,7 +1187,7 @@ class MainWindow(QMainWindow):
         self.stop_simulation()
         self._cleanup_orphan_instrument_uis(clear_all=True)
         if doc.view.theme != self.theme.value:
-            self.apply_theme(ThemeMode(doc.view.theme))
+            self.apply_theme(resolve_theme_mode(doc.view.theme))
         idx = self.speed_combo.findData(doc.view.simulation_speed)
         if idx >= 0:
             self.speed_combo.setCurrentIndex(idx)
@@ -1159,7 +1243,7 @@ class MainWindow(QMainWindow):
                 self, "Export as PNG", "Circuit is empty. Nothing to export."
             )
             return
-        dlg = ExportOptionsDialog(self._theme, self)
+        dlg = ExportOptionsDialog(self.theme, self)
         if dlg.exec() != ExportOptionsDialog.DialogCode.Accepted:
             return
         theme_mode = dlg.selected_theme_mode()
@@ -1190,7 +1274,7 @@ class MainWindow(QMainWindow):
                 self, "Export as SVG", "Circuit is empty. Nothing to export."
             )
             return
-        dlg = ExportOptionsDialog(self._theme, self)
+        dlg = ExportOptionsDialog(self.theme, self)
         if dlg.exec() != ExportOptionsDialog.DialogCode.Accepted:
             return
         theme_mode = dlg.selected_theme_mode()
@@ -1454,7 +1538,7 @@ class MainWindow(QMainWindow):
         self.stop_simulation()
         self._cleanup_orphan_instrument_uis(clear_all=True)
         if doc.view.theme != self.theme.value:
-            self.apply_theme(ThemeMode(doc.view.theme))
+            self.apply_theme(resolve_theme_mode(doc.view.theme))
         idx = self.speed_combo.findData(doc.view.simulation_speed)
         if idx >= 0:
             self.speed_combo.setCurrentIndex(idx)
@@ -2215,21 +2299,46 @@ class MainWindow(QMainWindow):
     # Theme & UI Updates
     # ------------------------------------------------------------------
 
-    def apply_theme(self, theme: ThemeMode) -> None:
-        """Apply `theme` ('dark' or 'light') across window, palette, and canvas."""
-        self.theme = theme
-        palette = get_theme_palette(theme)
-        self.setStyleSheet(build_stylesheet(palette))
-        self.circuit_scene.set_theme(theme)
-        self.palette_widget.set_theme(theme)
-        if hasattr(self, "problems_dock"):
-            self.problems_dock.panel.set_theme(theme)
+    def _on_theme_combo_changed(self, _index: int) -> None:
+        if not hasattr(self, "theme_combo"):
+            return
+        theme_id = str(self.theme_combo.currentData() or ThemeMode.DARK.value)
+        self.apply_theme(resolve_theme_mode(theme_id))
 
-        if theme == ThemeMode.DARK:
-            self.act_toggle_theme.setText("Light &Theme")
-        else:
-            self.act_toggle_theme.setText("Dark &Theme")
+    def set_theme(self, theme: ThemeMode | str) -> None:
+        """Convenience alias for `apply_theme(theme)`."""
+        self.apply_theme(theme)
+
+    def apply_theme(self, theme: ThemeMode | str, *, persist: bool = True) -> None:
+        """Apply any supported `ThemeMode` across window chrome, palette icons, and canvas."""
+        resolved = resolve_theme_mode(theme)
+        self.theme = resolved
+        palette = get_theme_palette(resolved)
+        self.setStyleSheet(build_stylesheet(palette))
+        self.circuit_scene.set_theme(resolved)
+        self.palette_widget.set_theme(resolved)
+        if hasattr(self, "problems_dock"):
+            self.problems_dock.panel.set_theme(resolved)
+
+        if hasattr(self, "theme_combo"):
+            t_idx = self.theme_combo.findData(resolved.value)
+            if t_idx >= 0 and self.theme_combo.currentIndex() != t_idx:
+                blocked = self.theme_combo.blockSignals(True)
+                try:
+                    self.theme_combo.setCurrentIndex(t_idx)
+                finally:
+                    self.theme_combo.blockSignals(blocked)
+
+        if hasattr(self, "_theme_actions"):
+            act_m = self._theme_actions.get(resolved)
+            if act_m is not None and not act_m.isChecked():
+                act_m.setChecked(True)
+
+        self.act_toggle_theme.setText(f"Cycle &Theme ({palette.display_name})")
         self.act_toggle_theme.setIconText("Theme")
+
+        if persist:
+            save_saved_theme(resolved, qsettings=self._qsettings)
 
         self._apply_transport_controls_ui(
             self._sim_state, error_reason=self._last_error_reason
@@ -2237,11 +2346,8 @@ class MainWindow(QMainWindow):
         self._refresh_warnings_display()
 
     def toggle_theme(self) -> None:
-        """Toggle between Dark and Light themes."""
-        next_theme = (
-            ThemeMode.LIGHT if self.theme == ThemeMode.DARK else ThemeMode.DARK
-        )
-        self.apply_theme(next_theme)
+        """Cycle cleanly through all 6 community themes."""
+        self.apply_theme(next_theme_mode(self.theme))
 
     def _reload_custom_svgs(self) -> None:
         self.symbol_library.clear_cache()

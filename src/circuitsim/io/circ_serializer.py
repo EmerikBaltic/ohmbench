@@ -50,7 +50,14 @@ FORMAT_NAME: str = "circuitsim"
 ACCEPTED_FORMAT_NAMES: tuple[str, ...] = ("circuitsim", "ohmbench")
 SCHEMA_VERSION: int = 1
 VALID_ROTATIONS: tuple[int, ...] = (0, 90, 180, 270)
-VALID_THEMES: tuple[str, ...] = ("dark", "light")
+VALID_THEMES: tuple[str, ...] = (
+    "dark",
+    "ltspice",
+    "light",
+    "catppuccin",
+    "gruvbox",
+    "retro_crt",
+)
 
 # Settings that are not in `get_editable_parameters()` but must survive a save.
 # kind: "int", "float", "float_or_none", "bool", "str"

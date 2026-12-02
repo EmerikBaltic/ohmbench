@@ -1658,13 +1658,19 @@ class ComponentItem(QGraphicsObject):
             if isinstance(self.component, Potentiometer)
             else None
         )
+        fill_col = (
+            palette.symbol_fill
+            if (not self.is_ghost and str(palette.symbol_fill).strip().lower() not in ("", "none", "transparent"))
+            else None
+        )
         self.symbol_library.paint_symbol(
             painter,
             self.component.component_type,
             state=self.symbol_state,
             stroke_color=stroke_col,
+            fill_color=fill_col,
             show_terminals=True,
-            terminal_color=palette.terminal_dot,
+            terminal_color=palette.symbol_pin,
             lever_angle_deg=lever_arg,
             wiper_alpha=wiper_arg,
             rotation_deg=self.rotation_deg,
@@ -1741,7 +1747,7 @@ class ComponentItem(QGraphicsObject):
                 lbl_plate = QRectF(lbl_box).adjusted(-2.0, -1.0, 2.0, 1.0)
                 if not self._plate_intersects_scene_wire(lbl_plate):
                     painter.fillRect(lbl_plate, QColor(palette.canvas_bg))
-                painter.setPen(QColor(palette.symbol_text))
+                painter.setPen(QColor(palette.label_text))
                 painter.drawText(lbl_rect, text_align, lbl_text)
 
             if (
@@ -1893,7 +1899,7 @@ class ComponentItem(QGraphicsObject):
                     pin_font.setBold(True)
                     painter.setFont(pin_font)
                     painter.setPen(
-                        QColor("#CBD5E1") if self.theme == ThemeMode.DARK else QColor("#334155")
+                        QColor("#CBD5E1") if palette.is_dark else QColor(palette.label_text)
                     )
                     for _tname, tag, pin_rect in pin_rects:
                         painter.drawText(
@@ -1907,7 +1913,7 @@ class ComponentItem(QGraphicsObject):
                 pin_font = QFont("Segoe UI", 7)
                 pin_font.setBold(True)
                 painter.setFont(pin_font)
-                painter.setPen(QColor("#58A6FF") if self.theme == ThemeMode.DARK else QColor("#0969DA"))
+                painter.setPen(QColor(palette.accent))
                 for term in self.metadata.terminals:
                     tag = pin_map.get(term.name, term.name)
                     tx, ty = transform_terminal_position(

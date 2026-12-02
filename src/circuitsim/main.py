@@ -107,7 +107,7 @@ def run_gui() -> int:
     app.setWindowIcon(load_app_icon())
     migrate_legacy_data_files(get_default_data_dir())
     install_global_exception_hook()
-    window = MainWindow()
+    window = MainWindow(restore_saved_theme=True)
     window.show()
     return app.exec()
 

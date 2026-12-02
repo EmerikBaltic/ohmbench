@@ -191,3 +191,136 @@ def test_p1_precise_timers_and_dso_phosphor_persistence(qapp: QApplication) -> N
     finally:
         dlg.close()
         qapp.processEvents()
+
+
+def test_p2_all_six_themes_switch_cleanly_ltspice_colors_and_persistence(
+    qapp: QApplication, tmp_path
+) -> None:
+    """P2: All 6 themes switch cleanly, LTspice colors/fills match, O2b icon margins hold, .circ & QSettings persist."""
+    import json
+    import numpy as np
+    from PySide6.QtCore import QPointF, QRectF, QSettings, QSize, Qt
+    from PySide6.QtGui import QColor, QImage, QPainter
+
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.app.settings import AppSettings
+    from circuitsim.app.themes import (
+        THEME_ORDER,
+        THEME_REGISTRY,
+        ThemeMode,
+        get_theme_palette,
+    )
+    from circuitsim.wiring.serializer import load_document_v2
+
+    expected_ids = ("dark", "ltspice", "light", "catppuccin", "gruvbox", "retro_crt")
+    assert set(expected_ids).issubset(set(THEME_REGISTRY.keys()))
+
+    ini_path = tmp_path / "ui_prefs.ini"
+    qs = QSettings(str(ini_path), QSettings.Format.IniFormat)
+    app_settings = AppSettings(data_dir=tmp_path / "app_data")
+
+    win = MainWindow(settings=app_settings, qsettings=qs)
+    try:
+        win.resize(1280, 800)
+        win.show()
+        qapp.processEvents()
+
+        scene = win.circuit_scene
+        r1 = scene.place_new_component("resistor", QPointF(0.0, 0.0))
+        g1 = scene.place_new_component("ground", QPointF(80.0, 20.0))
+        scene.add_wire([(40, 0), (80, 0)])
+        qapp.processEvents()
+
+        # Cycle cleanly through all 6 themes and verify palette tokens, canvas pixels & O2b palette icons
+        for mode in THEME_ORDER:
+            win.apply_theme(mode)
+            qapp.processEvents()
+            assert win.theme == mode
+            assert scene.theme == mode
+            pal = get_theme_palette(mode)
+            assert win.theme_combo.currentData() == mode.value
+
+            # Verify O2b row height & >= 3px top/bottom margin on square/wide icons
+            tree = win.palette_widget.tree
+            assert tree.iconSize().width() == 40
+            assert tree.iconSize().height() == 22
+            for cid in ("resistor", "opamp", "npn_bjt", "ic_555", "oscilloscope"):
+                actual_cid = "ne555" if cid == "ic_555" else cid
+                pm = win.symbol_library.create_palette_icon(
+                    actual_cid, theme=mode, size=(40, 22)
+                ).pixmap(QSize(40, 22), 3.0)
+                assert pm.width() == 120 and pm.height() == 66
+                img_icon = pm.toImage().convertToFormat(QImage.Format.Format_ARGB32)
+                buf_ic = img_icon.constBits()
+                arr_ic = np.frombuffer(
+                    buf_ic, dtype=np.uint8, count=img_icon.height() * img_icon.bytesPerLine()
+                ).reshape(img_icon.height(), img_icon.bytesPerLine() // 4, 4)
+                alpha_ic = arr_ic[:, : img_icon.width(), 3]
+                # Top & bottom rows (3x DPR -> >= 3 px logical / 9 px physical vertical margin; >= 6 px clear)
+                assert int(alpha_ic[:6, :].max()) <= 16, f"{actual_cid} clipped top in {mode.value}"
+                assert int(alpha_ic[-6:, :].max()) <= 16, f"{actual_cid} clipped bottom in {mode.value}"
+
+        # Explicit Classic LTspice (Old Mode) pixel verification
+        win.apply_theme(ThemeMode.LTSPICE)
+        qapp.processEvents()
+        lt_pal = get_theme_palette("ltspice")
+        assert lt_pal.canvas_bg.upper() == "#C8C8C8"
+        assert lt_pal.wire_color.upper() == "#000080"
+        assert lt_pal.symbol_fill.upper() == "#FFFFC8"
+
+        prev_grid = scene.show_grid
+        scene.set_show_grid(False)
+        img_lt = QImage(240, 120, QImage.Format.Format_ARGB32_Premultiplied)
+        img_lt.fill(QColor(lt_pal.canvas_bg))
+        p_lt = QPainter(img_lt)
+        scene.render(p_lt, QRectF(0, 0, 240, 120), QRectF(-60, -40, 160, 80))
+        p_lt.end()
+        scene.set_show_grid(prev_grid)
+
+        buf_lt = img_lt.constBits()
+        arr_lt = np.frombuffer(
+            buf_lt, dtype=np.uint8, count=img_lt.height() * img_lt.bytesPerLine()
+        ).reshape(img_lt.height(), img_lt.bytesPerLine() // 4, 4)
+        b_ch, g_ch, r_ch = arr_lt[:, :240, 0], arr_lt[:, :240, 1], arr_lt[:, :240, 2]
+        # Background #C8C8C8 (200, 200, 200)
+        assert int(np.count_nonzero((r_ch == 200) & (g_ch == 200) & (b_ch == 200))) > 5000
+        # LTspice pale yellow body fill #FFFFC8 (255, 255, 200)
+        assert int(np.count_nonzero((r_ch >= 245) & (g_ch >= 245) & (b_ch <= 215) & (b_ch >= 185))) > 50
+        # LTspice navy wires & strokes #000080 (0, 0, 128)
+        assert int(np.count_nonzero((r_ch <= 15) & (g_ch <= 15) & (b_ch >= 110) & (b_ch <= 145))) > 50
+
+        # .circ persistence for new ltspice theme + legacy dark/light compatibility
+        circ_path = tmp_path / "ltspice_test.circ"
+        assert win.save_to_path(circ_path) is True
+        raw_json = json.loads(circ_path.read_text(encoding="utf-8"))
+        assert raw_json["view"]["theme"] == "ltspice"
+        doc_reloaded = load_document_v2(circ_path)
+        assert doc_reloaded.view.theme == "ltspice"
+
+        for legacy_theme in ("dark", "light"):
+            raw_copy = dict(raw_json)
+            raw_copy["view"] = dict(raw_json["view"], theme=legacy_theme)
+            leg_path = tmp_path / f"legacy_{legacy_theme}.circ"
+            leg_path.write_text(json.dumps(raw_copy), encoding="utf-8")
+            assert load_document_v2(leg_path).view.theme == legacy_theme
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._is_closing = True
+        win.close()
+        qapp.processEvents()
+
+    # Reopening with QSettings restores Classic LTspice automatically
+    qs2 = QSettings(str(ini_path), QSettings.Format.IniFormat)
+    win2 = MainWindow(
+        settings=AppSettings(data_dir=tmp_path / "app_data"),
+        restore_saved_theme=True,
+        qsettings=qs2,
+    )
+    try:
+        assert win2.theme == ThemeMode.LTSPICE
+        assert win2.circuit_scene.theme == ThemeMode.LTSPICE
+    finally:
+        win2.circuit_scene.undo_stack.setClean()
+        win2._is_closing = True
+        win2.close()
+        qapp.processEvents()

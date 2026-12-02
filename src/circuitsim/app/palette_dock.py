@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from circuitsim.app.themes import ThemeMode
+from circuitsim.app.themes import ThemeMode, resolve_theme_mode
 from circuitsim.canvas.symbol_renderer import SymbolLibrary
 from circuitsim.canvas.view import MIME_COMPONENT_ID
 
@@ -174,10 +174,11 @@ class ComponentPaletteWidget(QWidget):
         """Collapse every category in the component palette tree."""
         self.tree.collapseAll()
 
-    def set_theme(self, theme: ThemeMode) -> None:
+    def set_theme(self, theme: ThemeMode | str) -> None:
         """Rebuild palette icons for the active theme."""
-        self.theme = theme
-        self.tree.theme = theme
+        resolved = resolve_theme_mode(theme)
+        self.theme = resolved
+        self.tree.theme = resolved
         self._populate_tree()
         self._apply_search_filter(self.search_input.text())
 

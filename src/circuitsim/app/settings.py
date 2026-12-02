@@ -253,6 +253,21 @@ class AppSettings:
         self.save()
 
     # -------------------------------------------------------------
+    # Visual Theme setting (P2)
+    # -------------------------------------------------------------
+    def get_theme(self) -> str:
+        """Return saved theme ID string (default 'dark')."""
+        return str(self._data.get("theme", "dark")).strip().lower() or "dark"
+
+    def set_theme(self, theme: str) -> None:
+        """Persist active theme ID into atomic JSON settings."""
+        from circuitsim.app.themes import resolve_theme_mode
+
+        resolved = resolve_theme_mode(theme)
+        self._data["theme"] = resolved.value
+        self.save()
+
+    # -------------------------------------------------------------
     # New meters default mode: Ideal vs Realistic
     # -------------------------------------------------------------
     def get_new_meters_mode(self) -> str:

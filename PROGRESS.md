@@ -769,7 +769,7 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | :--- | :--- | :--- | :--- |
 | `P0` | Create `phase-p-fluidity-themes-ui` branch, add Phase P queue to `PROGRESS.md` & create `tests/test_p_ui_themes_and_fluidity.py` | `[x]` | Done |
 | `P1` | Butter-smooth signal generation: Qt-free cached LU linear solver, `Qt.PreciseTimer` 60 FPS pacing & DSO phosphor persistence | `[x]` | Done (`51 passed in 15.33s` across `test_p_ui_themes_and_fluidity`, `test_j_dso_and_release`, `test_transient_and_reactive`, `test_simulation_session_and_step2c`; `51 passed in 5.05s` incl. `test_logic_gates_engine`, `test_dc_solver_and_components`; LU cache 2000-step benchmark `0.0817s` vs `0.2548s` = `3.12x`) |
-| `P2` | 6-Theme Community Engine (`dark`, `ltspice` Old Mode, `light`, `catppuccin`, `gruvbox`, `retro_crt`), 3× DPR icons, `QSettings`/`.circ` persistence | `[ ]` | Pending |
+| `P2` | 6-Theme Community Engine (`dark`, `ltspice` Old Mode, `light`, `catppuccin`, `gruvbox`, `retro_crt`), 3× DPR icons, `QSettings`/`.circ` persistence | `[x]` | Done (`87 passed in 29.92s` across `test_p_ui_themes_and_fluidity`, `test_paint_safety_and_theme_palette`, `test_o_community_suite`, `test_i_advanced_workbench`, `test_circ_io`, `test_problems_panel`, `test_simulation_session_and_step2c`) |
 | `P3` | Sleek monochrome vector icon Command Bar, Hero Transport Pill, Floating Canvas Quick-Strip & 3-step tonal chrome | `[ ]` | Pending |
 | `P4` | Smart Workbench Overview Inspector (Zero `QSlider`s — G2) & unified deduplicated 3-zone bottom HUD | `[ ]` | Pending |
 | `P5` | Two-tier engineering canvas grid (`ltspice_dots` + zoom-faded minor dots/major lines) & muted origin reticle + clean export restoration | `[ ]` | Pending |

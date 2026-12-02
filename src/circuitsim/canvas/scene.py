@@ -14,7 +14,7 @@ from PySide6.QtCore import QLineF, QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QUndoStack
 from PySide6.QtWidgets import QGraphicsScene, QInputDialog
 
-from circuitsim.app.themes import ThemeMode, get_theme_palette
+from circuitsim.app.themes import ThemeMode, get_theme_palette, resolve_theme_mode
 from circuitsim.components.logic_gate import LogicGate
 from circuitsim.components.power import Fuse
 from circuitsim.components.push_button import PushButton
@@ -267,19 +267,20 @@ class CircuitScene(QGraphicsScene):
         """Return True if an interactive wire route is currently in progress."""
         return self._wire_start_pt is not None
 
-    def set_theme(self, theme: ThemeMode) -> None:
-        """Switch canvas and all placed items/wires between Dark and Light themes."""
-        self.theme = theme
+    def set_theme(self, theme: ThemeMode | str) -> None:
+        """Switch canvas and all placed items/wires across all supported themes."""
+        resolved = resolve_theme_mode(theme)
+        self.theme = resolved
         for item in self._placed_items:
-            item.set_theme(theme)
+            item.set_theme(resolved)
         for wire in self._wire_items:
-            wire.set_theme(theme)
+            wire.set_theme(resolved)
         for junc in self._junction_items_by_id.values():
-            junc.set_theme(theme)
+            junc.set_theme(resolved)
         if self._ghost_item is not None:
-            self. _ghost_item.set_theme(theme)
+            self._ghost_item.set_theme(resolved)
         if self._preview_wire_item is not None:
-            self._preview_wire_item.set_theme(theme)
+            self._preview_wire_item.set_theme(resolved)
         self.update()
 
     def set_show_grid(self, visible: bool) -> None:
@@ -4514,7 +4515,7 @@ class CircuitScene(QGraphicsScene):
                 (int(round(j.pos().x())), int(round(j.pos().y())))
                 for j in self._junction_items_by_id.values()
             }
-            junc_color = QColor(palette.symbol_stroke)
+            junc_color = QColor(palette.wire_junction)
             painter.setPen(QPen(junc_color, 1.2))
             painter.setBrush(QBrush(junc_color))
             for jx, jy in self._active_junction_dots:
