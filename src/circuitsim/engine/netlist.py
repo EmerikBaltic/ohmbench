@@ -90,6 +90,11 @@ class Circuit:
         self._flat_cache_ver: int = -1
         self._flat_cache: list[Component] = []
 
+    @property
+    def topology_version(self) -> int:
+        """Monotonic circuit topology version counter."""
+        return self.version
+
     def flat_components(self) -> list[Component]:
         """Return components with any ``CustomMacroBlock`` instances recursively flattened."""
         if self._flat_cache_ver == self.version:

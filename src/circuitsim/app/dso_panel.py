@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 import csv
 import math
 from pathlib import Path
@@ -132,6 +133,19 @@ class _DSOScreenWidget(QWidget):
         self._graticule_cache: QPixmap | None = None
         self._graticule_cache_key: tuple[object, ...] | None = None
         self._graticule_build_count: int = 0
+        self._phosphor_history: deque[
+            tuple[
+                list[tuple[np.ndarray, np.ndarray]],
+                list[tuple[np.ndarray, np.ndarray]],
+            ]
+        ] = deque(maxlen=3)
+        self._last_phosphor_key: tuple[object, ...] | None = None
+
+    def clear_persistence(self) -> None:
+        """Clear stored Digital Phosphor afterglow frames."""
+        self._phosphor_history.clear()
+        self._last_phosphor_key = None
+        self.update()
 
     def resizeEvent(self, event: QResizeEvent) -> None:  # type: ignore[override]
         sz = event.size()
@@ -631,24 +645,52 @@ class _DSOScreenWidget(QWidget):
                         ch1_cnt = len(px_xy)
                 return
 
-            # Persistence ghosts
-            for idx_p, (p1, p2) in enumerate(frame.persistence_traces[:-1]):
-                alpha = 40 + idx_p * 25
-                if self.state.ch1.enabled:
-                    segs1 = self._map_yt_xy_arrays(frame.times_rel_s, p1, self.state.ch1.volts_per_div, self.state.ch1.position_div, plot)
-                    self._draw_trace(painter, segs1, QColor(250, 204, 21, alpha), 1.2)
-                if self.state.ch2.enabled:
-                    segs2 = self._map_yt_xy_arrays(frame.times_rel_s, p2, self.state.ch2.volts_per_div, self.state.ch2.position_div, plot)
-                    self._draw_trace(painter, segs2, QColor(34, 211, 238, alpha), 1.2)
-
+            segs1: list[tuple[np.ndarray, np.ndarray]] = []
             if self.state.ch1.enabled:
                 segs1 = self._map_yt_xy_arrays(frame.times_rel_s, frame.ch1_v, self.state.ch1.volts_per_div, self.state.ch1.position_div, plot)
                 ch1_cnt = sum(len(s[0]) for s in segs1)
-                self._draw_trace(painter, segs1, QColor("#FACC15"), 1.8)
 
+            segs2: list[tuple[np.ndarray, np.ndarray]] = []
             if self.state.ch2.enabled:
                 segs2 = self._map_yt_xy_arrays(frame.times_rel_s, frame.ch2_v, self.state.ch2.volts_per_div, self.state.ch2.position_div, plot)
                 ch2_cnt = sum(len(s[0]) for s in segs2)
+
+            if self.state.display.persistence:
+                p_key = (
+                    id(frame),
+                    round(plot.width(), 1),
+                    round(plot.height(), 1),
+                    self.state.ch1.enabled,
+                    self.state.ch1.volts_per_div,
+                    self.state.ch1.position_div,
+                    self.state.ch2.enabled,
+                    self.state.ch2.volts_per_div,
+                    self.state.ch2.position_div,
+                    self.state.horizontal.sec_per_div,
+                    self.state.horizontal.zoom_enabled,
+                )
+                if p_key != self._last_phosphor_key:
+                    self._last_phosphor_key = p_key
+                    self._phosphor_history.append((segs1, segs2))
+                prior_frames = list(self._phosphor_history)[:-1]
+                # Paint up to 2 previous polylines at fading alpha (0.10, 0.22) behind live trace (1.0)
+                if len(prior_frames) == 1:
+                    alphas = (56,)
+                else:
+                    alphas = (26, 56)
+                for alpha_p, (p_segs1, p_segs2) in zip(alphas, prior_frames[-2:]):
+                    if self.state.ch1.enabled and p_segs1:
+                        self._draw_trace(painter, p_segs1, QColor(250, 204, 21, alpha_p), 1.4)
+                    if self.state.ch2.enabled and p_segs2:
+                        self._draw_trace(painter, p_segs2, QColor(34, 211, 238, alpha_p), 1.4)
+            elif self._phosphor_history:
+                self._phosphor_history.clear()
+                self._last_phosphor_key = None
+
+            if self.state.ch1.enabled and segs1:
+                self._draw_trace(painter, segs1, QColor("#FACC15"), 1.8)
+
+            if self.state.ch2.enabled and segs2:
                 self._draw_trace(painter, segs2, QColor("#22D3EE"), 1.8)
 
             if self.state.math.enabled:
@@ -908,6 +950,7 @@ class DSOOscilloscopeDialog(QDialog):
         self._build_ui()
 
         self._refresh_timer = QTimer(self)
+        self._refresh_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._refresh_timer.setInterval(16)
         self._refresh_timer.timeout.connect(self._on_refresh_timer)
         self._refresh_timer.start()
@@ -1386,9 +1429,10 @@ class DSOOscilloscopeDialog(QDialog):
         if m == "DISPLAY":
             return [
                 ("Type", s.display.render_style),
-                ("Persist", "ON" if s.display.persistence else "OFF"),
+                ("Persistence", "ON" if s.display.persistence else "OFF"),
                 ("Grid", f"{int(round(s.display.grid_brightness * 100))}%"),
                 ("Format", s.horizontal.format_mode),
+                ("Clear", "Persist"),
             ]
         if m == "HORIZ":
             return [
@@ -1441,8 +1485,10 @@ class DSOOscilloscopeDialog(QDialog):
                 ch.invert = not ch.invert
             elif index == 5:
                 ch.volts_per_div = _step_table(ch.volts_per_div, DSO_VOLTS_PER_DIV, 1)
+                self.screen_widget.clear_persistence()
             elif index == 6:
                 ch.volts_per_div = _step_table(ch.volts_per_div, DSO_VOLTS_PER_DIV, -1)
+                self.screen_widget.clear_persistence()
         elif m == "MATH":
             if index == 0:
                 s.math.enabled = not s.math.enabled
@@ -1500,10 +1546,14 @@ class DSOOscilloscopeDialog(QDialog):
                 s.display.render_style = "DOTS" if s.display.render_style == "VECTORS" else "VECTORS"
             elif index == 1:
                 s.display.persistence = not s.display.persistence
+                if not s.display.persistence:
+                    self.screen_widget.clear_persistence()
             elif index == 2:
                 s.display.grid_brightness = float(_cycle_choice(round(s.display.grid_brightness, 1), (0.8, 1.0, 0.4)))
             elif index == 3:
                 s.horizontal.format_mode = "XY" if s.horizontal.format_mode == "YT" else "YT"
+            elif index == 4:
+                self.screen_widget.clear_persistence()
         elif m == "HORIZ":
             if index == 0:
                 s.horizontal.format_mode = "XY" if s.horizontal.format_mode == "YT" else "YT"
@@ -1612,6 +1662,7 @@ class DSOOscilloscopeDialog(QDialog):
         if self._syncing_dials:
             return
         self.state.ch1.volts_per_div = float(DSO_VOLTS_PER_DIV[max(0, min(len(DSO_VOLTS_PER_DIV) - 1, idx))])
+        self.screen_widget.clear_persistence()
         self.knob_status_label.setText(f"CH1 Scale: {format_vdiv(self.state.ch1.volts_per_div)}/div")
         self._persist_state_to_component()
         self._sync_ui_from_state()
@@ -1620,6 +1671,7 @@ class DSOOscilloscopeDialog(QDialog):
         if self._syncing_dials:
             return
         self.state.ch2.volts_per_div = float(DSO_VOLTS_PER_DIV[max(0, min(len(DSO_VOLTS_PER_DIV) - 1, idx))])
+        self.screen_widget.clear_persistence()
         self.knob_status_label.setText(f"CH2 Scale: {format_vdiv(self.state.ch2.volts_per_div)}/div")
         self._persist_state_to_component()
         self._sync_ui_from_state()
@@ -1648,6 +1700,7 @@ class DSOOscilloscopeDialog(QDialog):
         self, sec_per_div: float, *, status_prefix: bool = False
     ) -> None:
         self.state.horizontal.sec_per_div = float(sec_per_div)
+        self.screen_widget.clear_persistence()
         self._sync_ring_timebase()
         if status_prefix:
             self.knob_status_label.setText(
@@ -1689,6 +1742,7 @@ class DSOOscilloscopeDialog(QDialog):
     def _on_auto_set(self) -> None:
         if hasattr(self, "_sec_div_debounce_timer"):
             self._sec_div_debounce_timer.stop()
+        self.screen_widget.clear_persistence()
         prev_sec_div = float(self.state.horizontal.sec_per_div)
         is_live = self._is_sim_currently_running() or self._received_sample_blocks
         t_arr, c1, c2, ext_arr = self._raw_arrays_for_processing()
@@ -1811,6 +1865,7 @@ class DSOOscilloscopeDialog(QDialog):
             self._single_hold_locked = False
             self._single_trig_t = None
             self._last_live_t = None
+            self.screen_widget.clear_persistence()
             is_live = self._is_sim_currently_running() or self._received_sample_blocks
             if is_live:
                 # Discard stale pre-pause samples while holding _latest_frame cleanly until fresh samples arrive
@@ -1842,6 +1897,7 @@ class DSOOscilloscopeDialog(QDialog):
 
     def _on_default_setup(self) -> None:
         self.state = reset_default_setup()
+        self.screen_widget.clear_persistence()
         self._single_trig_t = None
         self._single_hold_locked = False
         self.knob_status_label.setText("Factory default setup restored")

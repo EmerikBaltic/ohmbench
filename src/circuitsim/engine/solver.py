@@ -138,6 +138,42 @@ class TransientResult:
     step_count: int = 0
 
 
+@dataclass
+class _LinearLUPlan:
+    """Pre-indexed fixed-step LU factorization plan for strictly linear LTI circuits."""
+
+    topology_version: int
+    dt: float
+    method_str: str
+    eff_gmin: float
+    eff_loop_reg: float
+    state_signature: tuple[object, ...]
+    dim: int
+    lu_piv: tuple[np.ndarray, np.ndarray]
+    rhs_buf: np.ndarray
+    grounded_nodes: tuple[str, ...]
+    non_gnd_pairs: tuple[tuple[str, int], ...]
+    dc_is_entries: tuple[tuple[DCCurrentSource, int | None, int | None], ...]
+    dc_vs_entries: tuple[tuple[DCVoltageSource, int | None, int | None, int], ...]
+    ac_vs_entries: tuple[tuple[ACVoltageSource, int | None, int | None, int], ...]
+    cap_entries: tuple[tuple[Capacitor, int | None, int | None, float, float, bool], ...]
+    cap_ieq_buf: list[float]
+    ind_entries: tuple[tuple[Inductor, int | None, int | None, float, float, bool], ...]
+    ind_ihist_buf: list[float]
+    sw_entries: tuple[tuple[Switch, int | None, int | None, bool], ...]
+    xfmr_entries: tuple[tuple[Transformer, tuple[int | None, ...]], ...]
+    ct_xfmr_entries: tuple[tuple[CenterTapTransformer, tuple[int | None, ...]], ...]
+    ammeter_entries: tuple[tuple[Ammeter, int | None, int | None, bool, int | None], ...]
+    voltmeter_entries: tuple[tuple[Voltmeter, int | None, int | None, bool], ...]
+    res_entries: tuple[tuple[Component, int | None, int | None], ...]
+    pot_entries: tuple[tuple[Potentiometer, int | None, int | None, int | None], ...]
+    fuse_entries: tuple[tuple[Fuse, int | None, int | None], ...]
+    spdt_entries: tuple[SPDTSwitch, ...]
+    osc_entries: tuple[tuple[Oscilloscope, bool], ...]
+    gnd_nl_comps: tuple[Component, ...]
+    source_comps: tuple[tuple[Component, bool], ...]
+
+
 class MNASolver:
     """Modified Nodal Analysis (MNA) solver for DC and Transient circuit analysis.
 
@@ -191,6 +227,10 @@ class MNASolver:
         self._auto_regularized_warnings: list[CircuitWarning] = []
 
         # Cached MNA system state
+        self.use_lu_cache: bool = True
+        self.lu_cache_hits: int = 0
+        self.lu_cache_misses: int = 0
+        self._lu_plan: _LinearLUPlan | None = None
         self._cached_mode: str = ""
         self._cached_circuit_version: int = -1
         self._cached_conductance_signature: tuple[float, ...] = ()
@@ -205,6 +245,7 @@ class MNASolver:
         # Per-circuit-version component type buckets (avoids repeated ABC isinstance checks in inner transient loops)
         self._buckets_version: int = -1
         self._buckets_len: int = -1
+        self._bucket_is_linear_lu: bool = False
         self._bucket_grounded_nodes: tuple[str, ...] = ()
         self._bucket_tagged_comps: tuple[tuple[Component, int], ...] = ()
         self._bucket_rhs_comps: tuple[tuple[Component, int], ...] = ()
@@ -226,8 +267,13 @@ class MNASolver:
         self._bucket_sequential: tuple[DigitalSequentialBlock, ...] = ()
         self._bucket_oscilloscopes: tuple[Oscilloscope, ...] = ()
 
+    def invalidate_lu_cache(self) -> None:
+        """Invalidate the fast linear LU cache plan without resetting solver time."""
+        self._lu_plan = None
+
     def invalidate_cache(self) -> None:
         """Force the solver to rebuild and re-factorize the MNA matrix on next solve."""
+        self._lu_plan = None
         self._lu_piv = None
         self._cached_circuit_version = -1
         self._cached_mode = ""
@@ -261,6 +307,7 @@ class MNASolver:
         sequential_blocks: list[DigitalSequentialBlock] = []
         oscilloscopes: list[Oscilloscope] = []
 
+        is_linear_lu = True
         for comp in raw_comps:
             if isinstance(comp, Ground):
                 tagged.append((comp, _TAG_GROUND))
@@ -270,6 +317,7 @@ class MNASolver:
             elif isinstance(comp, Lightbulb):
                 tagged.append((comp, _TAG_LIGHTBULB))
                 lightbulbs.append(comp)
+                is_linear_lu = False
             elif isinstance(comp, Voltmeter):
                 tagged.append((comp, _TAG_VOLTMETER))
                 voltmeters.append(comp)
@@ -280,22 +328,27 @@ class MNASolver:
                 tagged.append((comp, _TAG_LED))
                 rhs_tagged.append((comp, _TAG_LED))
                 leds.append(comp)
+                is_linear_lu = False
             elif isinstance(comp, Diode):
                 tagged.append((comp, _TAG_DIODE))
                 rhs_tagged.append((comp, _TAG_DIODE))
                 diodes.append(comp)
+                is_linear_lu = False
             elif isinstance(comp, BJTBase):
                 tagged.append((comp, _TAG_BJT))
                 rhs_tagged.append((comp, _TAG_BJT))
                 bjts.append(comp)
+                is_linear_lu = False
             elif isinstance(comp, MOSFETBase):
                 tagged.append((comp, _TAG_MOSFET))
                 rhs_tagged.append((comp, _TAG_MOSFET))
                 mosfets.append(comp)
+                is_linear_lu = False
             elif isinstance(comp, OpAmp):
                 tagged.append((comp, _TAG_OPAMP))
                 rhs_tagged.append((comp, _TAG_OPAMP))
                 opamps.append(comp)
+                is_linear_lu = False
             elif isinstance(comp, (Switch, PushButton)):
                 tagged.append((comp, _TAG_SWITCH))
                 rhs_tagged.append((comp, _TAG_SWITCH))
@@ -311,13 +364,16 @@ class MNASolver:
                 tagged.append((comp, _TAG_LOGIC_GATE))
                 rhs_tagged.append((comp, _TAG_LOGIC_GATE))
                 logic_gates.append(comp)
+                is_linear_lu = False
             elif isinstance(comp, MCUBlock):
                 tagged.append((comp, _TAG_MCU))
                 rhs_tagged.append((comp, _TAG_MCU))
                 mcus.append(comp)
+                is_linear_lu = False
             elif isinstance(comp, NE555):
                 tagged.append((comp, _TAG_NE555))
                 ne555_ics.append(comp)
+                is_linear_lu = False
             elif isinstance(comp, Fuse):
                 tagged.append((comp, _TAG_FUSE))
                 fuses.append(comp)
@@ -331,17 +387,20 @@ class MNASolver:
             elif isinstance(comp, SPDTRelay):
                 tagged.append((comp, _TAG_RELAY))
                 relays.append(comp)
+                is_linear_lu = False
             elif isinstance(comp, SPDTSwitch):
                 tagged.append((comp, _TAG_SPDT_SWITCH))
             elif isinstance(comp, DigitalSequentialBlock):
                 tagged.append((comp, _TAG_SEQUENTIAL))
                 rhs_tagged.append((comp, _TAG_SEQUENTIAL))
                 sequential_blocks.append(comp)
+                is_linear_lu = False
             elif isinstance(comp, Oscilloscope):
                 tagged.append((comp, _TAG_OSCILLOSCOPE))
                 oscilloscopes.append(comp)
             elif isinstance(comp, LogicProbe):
                 tagged.append((comp, _TAG_LOGIC_PROBE))
+                is_linear_lu = False
             elif isinstance(comp, NetLabel):
                 tagged.append((comp, _TAG_NET_LABEL))
                 if comp.is_ground_label:
@@ -359,7 +418,9 @@ class MNASolver:
                 rhs_tagged.append((comp, _TAG_DC_IS))
             else:
                 tagged.append((comp, _TAG_OTHER))
+                is_linear_lu = False
 
+        self._bucket_is_linear_lu = is_linear_lu
         self._bucket_grounded_nodes = tuple(grounded_nodes)
         self._bucket_tagged_comps = tuple(tagged)
         self._bucket_rhs_comps = tuple(rhs_tagged)
@@ -382,6 +443,514 @@ class MNASolver:
         self._bucket_oscilloscopes = tuple(oscilloscopes)
         self._buckets_len = len(tagged)
         self._buckets_version = circ_ver
+
+    def _is_linear_lu_eligible(self) -> bool:
+        """Return True when every circuit component is strictly linear and LTI at fixed `dt`."""
+        self._ensure_component_buckets()
+        if not self._bucket_is_linear_lu:
+            return False
+        for fuse in self._bucket_fuses:
+            if fuse.is_blown:
+                return False
+        return True
+
+    def _compute_linear_state_signature(self) -> tuple[object, ...]:
+        """Compute parameter/switch state tuple for LU plan validity."""
+        eff_loop_reg = 1e-6 if self.regularize_ideal_loops else 0.0
+        parts: list[object] = [self.gmin, eff_loop_reg]
+        for comp, tag in self._bucket_tagged_comps:
+            if tag == _TAG_RESISTOR:
+                parts.append(comp.conductance)
+            elif tag == _TAG_POTENTIOMETER:
+                parts.append((comp.total_resistance, comp.alpha))
+            elif tag == _TAG_CAPACITOR:
+                parts.append((comp.capacitance, comp.esr))
+            elif tag == _TAG_INDUCTOR:
+                parts.append((comp.inductance, comp.dcr))
+            elif tag == _TAG_SWITCH:
+                parts.append((comp.closed, comp.arcing, comp.r_on, comp.r_off, comp.c_parasitic, comp.r_arc))
+            elif tag == _TAG_SPDT_SWITCH:
+                parts.append((comp.position, comp.r_on, comp.r_off))
+            elif tag == _TAG_FUSE:
+                parts.append((comp.is_blown, comp.r_cold_ohm, comp.r_blown_ohm))
+            elif tag == _TAG_TRANSFORMER:
+                parts.append(
+                    (
+                        comp.is_ideal,
+                        comp.primary_turns,
+                        comp.secondary_turns,
+                        comp.r_primary_ohm,
+                        comp.r_secondary_ohm,
+                        comp.l_primary_h,
+                        comp.coupling_k,
+                    )
+                )
+            elif tag == _TAG_CT_TRANSFORMER:
+                parts.append(
+                    (
+                        comp.is_ideal,
+                        comp.l_primary,
+                        comp.l_secondary_total,
+                        comp.coupling_k,
+                        comp.r_winding,
+                    )
+                )
+            elif tag == _TAG_VOLTMETER:
+                parts.append((comp.is_ideal, comp.r_internal))
+            elif tag == _TAG_AMMETER:
+                parts.append(
+                    (
+                        comp.is_ideal,
+                        comp.r_internal,
+                        self.circuit.is_ammeter_in_parallel(comp) if comp.is_ideal else False,
+                    )
+                )
+            elif tag == _TAG_OSCILLOSCOPE:
+                parts.append((comp.r_in, self.circuit.is_oscilloscope_gnd_wired(comp)))
+            elif tag <= _TAG_AC_VS:
+                parts.append(comp.r_internal)
+        return tuple(parts)
+
+    def _build_linear_lu_plan(
+        self,
+        dt: float,
+        method_str: str,
+        state_sig: tuple[object, ...],
+    ) -> _LinearLUPlan:
+        """Assemble, factorize, and pre-index matrix/RHS metadata for fixed-`dt` linear steps."""
+        self._assemble_and_factorize(mode="transient", dt=dt, method_str=method_str)
+        assert self._lu_piv is not None
+        assert self._matrix_a is not None
+        node_to_idx = self._node_to_idx
+        vs_to_idx = self._vs_to_idx
+        dim = int(self._matrix_a.shape[0])
+        is_trap = method_str == "trapezoidal"
+
+        dc_is_entries: list[tuple[DCCurrentSource, int | None, int | None]] = []
+        dc_vs_entries: list[tuple[DCVoltageSource, int | None, int | None, int]] = []
+        ac_vs_entries: list[tuple[ACVoltageSource, int | None, int | None, int]] = []
+        cap_entries: list[tuple[Capacitor, int | None, int | None, float, float, bool]] = []
+        ind_entries: list[tuple[Inductor, int | None, int | None, float, float, bool]] = []
+        sw_entries: list[tuple[Switch, int | None, int | None, bool]] = []
+        xfmr_entries: list[tuple[Transformer, tuple[int | None, ...]]] = []
+        ct_xfmr_entries: list[tuple[CenterTapTransformer, tuple[int | None, ...]]] = []
+        ammeter_entries: list[tuple[Ammeter, int | None, int | None, bool, int | None]] = []
+        voltmeter_entries: list[tuple[Voltmeter, int | None, int | None, bool]] = []
+        res_entries: list[tuple[Component, int | None, int | None]] = []
+        pot_entries: list[tuple[Potentiometer, int | None, int | None, int | None]] = []
+        fuse_entries: list[tuple[Fuse, int | None, int | None]] = []
+        spdt_entries: list[SPDTSwitch] = []
+        osc_entries: list[tuple[Oscilloscope, bool]] = []
+        gnd_nl_comps: list[Component] = []
+        source_comps: list[tuple[Component, bool]] = []
+
+        for comp, tag in self._bucket_tagged_comps:
+            if tag == _TAG_GROUND or tag == _TAG_NET_LABEL:
+                gnd_nl_comps.append(comp)
+            elif tag == _TAG_RESISTOR:
+                res_entries.append(
+                    (comp, node_to_idx.get(comp.nodes[0]), node_to_idx.get(comp.nodes[1]))
+                )
+            elif tag == _TAG_POTENTIOMETER:
+                pot_entries.append(
+                    (
+                        comp,
+                        node_to_idx.get(comp.node_a),
+                        node_to_idx.get(comp.node_w),
+                        node_to_idx.get(comp.node_b),
+                    )
+                )
+            elif tag == _TAG_CAPACITOR:
+                ia = node_to_idx.get(comp.nodes[0])
+                ib = node_to_idx.get(comp.nodes[1])
+                if is_trap:
+                    half_dt_over_c = dt / (2.0 * comp.capacitance)
+                    g_eq = 1.0 / (comp.esr + half_dt_over_c)
+                    cap_entries.append((comp, ia, ib, g_eq, half_dt_over_c, True))
+                else:
+                    g_eq = 1.0 / (comp.esr + dt / comp.capacitance)
+                    cap_entries.append((comp, ia, ib, g_eq, 0.0, False))
+            elif tag == _TAG_INDUCTOR:
+                ia = node_to_idx.get(comp.nodes[0])
+                ib = node_to_idx.get(comp.nodes[1])
+                if is_trap:
+                    l_scale = (2.0 * comp.inductance) / dt
+                    g_eq = 1.0 / (comp.dcr + l_scale)
+                    ind_entries.append((comp, ia, ib, g_eq, l_scale, True))
+                else:
+                    l_scale = comp.inductance / dt
+                    g_eq = 1.0 / (comp.dcr + l_scale)
+                    ind_entries.append((comp, ia, ib, g_eq, l_scale, False))
+            elif tag == _TAG_SWITCH:
+                ia = node_to_idx.get(comp.nodes[0])
+                ib = node_to_idx.get(comp.nodes[1])
+                has_dyn = comp.c_parasitic > 0.0 or comp.arcing
+                sw_entries.append((comp, ia, ib, has_dyn))
+            elif tag == _TAG_TRANSFORMER:
+                xfmr_entries.append((comp, tuple(node_to_idx.get(n) for n in comp.nodes)))
+            elif tag == _TAG_CT_TRANSFORMER:
+                ct_xfmr_entries.append((comp, tuple(node_to_idx.get(n) for n in comp.nodes)))
+            elif tag == _TAG_AMMETER:
+                ia = node_to_idx.get(comp.nodes[0])
+                ib = node_to_idx.get(comp.nodes[1])
+                rk = vs_to_idx.get(comp.name) if comp.is_ideal else None
+                ammeter_entries.append((comp, ia, ib, comp.is_ideal, rk))
+            elif tag == _TAG_VOLTMETER:
+                voltmeter_entries.append(
+                    (
+                        comp,
+                        node_to_idx.get(comp.nodes[0]),
+                        node_to_idx.get(comp.nodes[1]),
+                        comp.is_ideal,
+                    )
+                )
+            elif tag == _TAG_FUSE:
+                fuse_entries.append(
+                    (comp, node_to_idx.get(comp.nodes[0]), node_to_idx.get(comp.nodes[1]))
+                )
+            elif tag == _TAG_SPDT_SWITCH:
+                spdt_entries.append(comp)
+            elif tag == _TAG_OSCILLOSCOPE:
+                osc_entries.append((comp, self.circuit.is_oscilloscope_gnd_wired(comp)))
+            elif tag == _TAG_DC_VS:
+                dc_vs_entries.append(
+                    (
+                        comp,
+                        node_to_idx.get(comp.nodes[0]),
+                        node_to_idx.get(comp.nodes[1]),
+                        vs_to_idx[comp.name],
+                    )
+                )
+                source_comps.append((comp, False))
+            elif tag == _TAG_AC_VS:
+                ac_vs_entries.append(
+                    (
+                        comp,
+                        node_to_idx.get(comp.nodes[0]),
+                        node_to_idx.get(comp.nodes[1]),
+                        vs_to_idx[comp.name],
+                    )
+                )
+                source_comps.append((comp, True))
+            elif tag == _TAG_DC_IS:
+                dc_is_entries.append(
+                    (comp, node_to_idx.get(comp.nodes[0]), node_to_idx.get(comp.nodes[1]))
+                )
+
+        return _LinearLUPlan(
+            topology_version=self.circuit.version,
+            dt=dt,
+            method_str=method_str,
+            eff_gmin=self.gmin,
+            eff_loop_reg=1e-6 if self.regularize_ideal_loops else 0.0,
+            state_signature=state_sig,
+            dim=dim,
+            lu_piv=self._lu_piv,
+            rhs_buf=np.zeros(dim, dtype=np.float64),
+            grounded_nodes=tuple(dict.fromkeys(self._bucket_grounded_nodes)),
+            non_gnd_pairs=tuple(node_to_idx.items()),
+            dc_is_entries=tuple(dc_is_entries),
+            dc_vs_entries=tuple(dc_vs_entries),
+            ac_vs_entries=tuple(ac_vs_entries),
+            cap_entries=tuple(cap_entries),
+            cap_ieq_buf=[0.0] * len(cap_entries),
+            ind_entries=tuple(ind_entries),
+            ind_ihist_buf=[0.0] * len(ind_entries),
+            sw_entries=tuple(sw_entries),
+            xfmr_entries=tuple(xfmr_entries),
+            ct_xfmr_entries=tuple(ct_xfmr_entries),
+            ammeter_entries=tuple(ammeter_entries),
+            voltmeter_entries=tuple(voltmeter_entries),
+            res_entries=tuple(res_entries),
+            pot_entries=tuple(pot_entries),
+            fuse_entries=tuple(fuse_entries),
+            spdt_entries=tuple(spdt_entries),
+            osc_entries=tuple(osc_entries),
+            gnd_nl_comps=tuple(gnd_nl_comps),
+            source_comps=tuple(source_comps),
+        )
+
+    def _step_linear_lu_cached(
+        self,
+        plan: _LinearLUPlan,
+        t_next: float,
+        dt: float,
+        method_str: str,
+        *,
+        rebuilt: bool,
+        switch_opened: bool,
+        use_be_on_switch: bool,
+        compute_cond: bool,
+    ) -> SolveResult:
+        """Execute one fixed-`dt` linear transient step reusing precomputed LU factors."""
+        rhs_buf = plan.rhs_buf
+        dim = plan.dim
+        if dim > 0:
+            rhs_buf.fill(0.0)
+            for comp, ia, ib in plan.dc_is_entries:
+                i_dc = comp.dc_current
+                if ia is not None:
+                    rhs_buf[ia] += i_dc
+                if ib is not None:
+                    rhs_buf[ib] -= i_dc
+            for comp, _ia, _ib, row_k in plan.dc_vs_entries:
+                rhs_buf[row_k] = comp.dc_voltage
+            for comp, _ia, _ib, row_k in plan.ac_vs_entries:
+                rhs_buf[row_k] = comp.voltage_at(t_next)
+            for idx_c, (comp, ia, ib, g_eq, half_dt_c, is_trap) in enumerate(plan.cap_entries):
+                if is_trap:
+                    i_eq = g_eq * (comp.cap_voltage + half_dt_c * comp.cap_current)
+                else:
+                    i_eq = g_eq * comp.cap_voltage
+                plan.cap_ieq_buf[idx_c] = i_eq
+                if ia is not None:
+                    rhs_buf[ia] += i_eq
+                if ib is not None:
+                    rhs_buf[ib] -= i_eq
+            for idx_l, (comp, ia, ib, g_eq, l_scale, is_trap) in enumerate(plan.ind_entries):
+                if is_trap:
+                    i_hist = g_eq * (l_scale * comp.ind_current + comp.ind_voltage)
+                else:
+                    i_hist = g_eq * l_scale * comp.ind_current
+                plan.ind_ihist_buf[idx_l] = i_hist
+                if ia is not None:
+                    rhs_buf[ia] -= i_hist
+                if ib is not None:
+                    rhs_buf[ib] += i_hist
+            for comp, ia, ib, has_dyn in plan.sw_entries:
+                if has_dyn or comp.arcing or comp.c_parasitic > 0.0:
+                    _, i_sw_eq = comp.companion_model(dt, method_str)
+                    if ia is not None:
+                        rhs_buf[ia] += i_sw_eq
+                    if ib is not None:
+                        rhs_buf[ib] -= i_sw_eq
+            for comp, idxs in plan.xfmr_entries:
+                _, rhs_xf = comp.companion_stamp(dt=dt, method=method_str, mode="transient")
+                for n_idx, val in zip(idxs, rhs_xf):
+                    if n_idx is not None:
+                        rhs_buf[n_idx] += val
+            for comp, idxs in plan.ct_xfmr_entries:
+                _, rhs_ct = comp.companion_stamp(dt=dt, method=method_str, mode="transient")
+                for n_idx, val in zip(idxs, rhs_ct):
+                    if n_idx is not None:
+                        rhs_buf[n_idx] += val
+
+            sol = lu_solve(plan.lu_piv, rhs_buf, check_finite=False)
+            if not np.all(np.isfinite(sol)):
+                raise SingularMatrixError(
+                    f"Transient solve did not converge at t = {t_next:.6g} s."
+                )
+        else:
+            sol = np.zeros(0, dtype=np.float64)
+
+        node_voltages: dict[str, float] = {g: 0.0 for g in plan.grounded_nodes}
+        for node, n_idx in plan.non_gnd_pairs:
+            node_voltages[node] = float(sol[n_idx])
+
+        # Switch arc ignition / extinction safety check
+        arc_ignited_switches: list[str] = []
+        arc_state_changed = False
+        if plan.sw_entries:
+            for comp, ia, ib, _has_dyn in plan.sw_entries:
+                if not comp.closed:
+                    v_sw = (0.0 if ia is None else float(sol[ia])) - (0.0 if ib is None else float(sol[ib]))
+                    if not comp.arcing and comp.check_arc_ignition(v_sw):
+                        arc_state_changed = True
+                        arc_ignited_switches.append(comp.name)
+                    elif comp.arcing and comp.check_arc_extinction(v_sw):
+                        arc_state_changed = True
+            if arc_state_changed:
+                if use_be_on_switch:
+                    method_str = IntegrationMethod.BACKWARD_EULER.value
+                    self._be_steps_remaining = max(self._be_steps_remaining, 2)
+                self._lu_plan = None
+                new_sig = self._compute_linear_state_signature()
+                plan = self._build_linear_lu_plan(dt, method_str, new_sig)
+                self._lu_plan = plan
+                rebuilt = True
+                return self._step_linear_lu_cached(
+                    plan,
+                    t_next,
+                    dt,
+                    method_str,
+                    rebuilt=rebuilt,
+                    switch_opened=switch_opened,
+                    use_be_on_switch=False,
+                    compute_cond=compute_cond,
+                )
+
+        # Fuse thermal check (state flips trigger rebuild on next step)
+        for comp, ia, ib in plan.fuse_entries:
+            if not comp.is_blown:
+                va_f = 0.0 if ia is None else float(sol[ia])
+                vb_f = 0.0 if ib is None else float(sol[ib])
+                if comp.check_blow((va_f - vb_f) * comp.conductance):
+                    self._be_steps_remaining = max(self._be_steps_remaining, 2)
+
+        branch_currents: dict[str, float] = {}
+        for comp in plan.gnd_nl_comps:
+            if isinstance(comp, Ground):
+                comp.voltage = 0.0
+                comp.current = 0.0
+                comp.power = 0.0
+                branch_currents[comp.name] = 0.0
+            else:
+                comp.voltage = float(node_voltages.get(comp.nodes[0], 0.0))
+                comp.current = 0.0
+                comp.power = 0.0
+                branch_currents[comp.name] = 0.0
+
+        for comp, ia, ib in plan.res_entries:
+            v_ab = (0.0 if ia is None else float(sol[ia])) - (0.0 if ib is None else float(sol[ib]))
+            i_ab = v_ab * comp.conductance
+            comp.voltage = v_ab
+            comp.current = i_ab
+            comp.power = v_ab * i_ab
+            branch_currents[comp.name] = i_ab
+
+        for comp, ia, iw, ib in plan.pot_entries:
+            va = 0.0 if ia is None else float(sol[ia])
+            vw = 0.0 if iw is None else float(sol[iw])
+            vb = 0.0 if ib is None else float(sol[ib])
+            iaw = (va - vw) * comp.g_aw
+            iwb = (vw - vb) * comp.g_wb
+            comp.voltage = va - vb
+            comp.current = iaw
+            comp.power = (va - vw) * iaw + (vw - vb) * iwb
+            branch_currents[comp.name] = iaw
+
+        for comp, ia, ib, is_ideal in plan.voltmeter_entries:
+            v_ab = (0.0 if ia is None else float(sol[ia])) - (0.0 if ib is None else float(sol[ib]))
+            comp.voltage = v_ab
+            if is_ideal:
+                comp.current = 0.0
+                comp.power = 0.0
+                comp.record_sample(t_next, v_ab, dt)
+                branch_currents[comp.name] = 0.0
+            else:
+                i_ab = v_ab * comp.conductance
+                comp.current = i_ab
+                comp.power = v_ab * i_ab
+                comp.record_sample(t_next, v_ab, dt)
+                branch_currents[comp.name] = i_ab
+
+        for comp, ia, ib, is_ideal, rk in plan.ammeter_entries:
+            v_ab = (0.0 if ia is None else float(sol[ia])) - (0.0 if ib is None else float(sol[ib]))
+            if is_ideal and rk is not None:
+                i_ab = float(sol[rk])
+            else:
+                i_ab = v_ab * comp.conductance
+            comp.voltage = v_ab
+            comp.current = i_ab
+            comp.power = v_ab * i_ab
+            comp.record_sample(t_next, i_ab, dt)
+            branch_currents[comp.name] = i_ab
+
+        for comp, ia, ib in plan.fuse_entries:
+            v_ab = (0.0 if ia is None else float(sol[ia])) - (0.0 if ib is None else float(sol[ib]))
+            i_ab = v_ab * comp.conductance
+            comp.voltage = v_ab
+            comp.current = i_ab
+            comp.power = v_ab * i_ab
+            branch_currents[comp.name] = i_ab
+
+        for comp, ia, ib, _has_dyn in plan.sw_entries:
+            v_ab = (0.0 if ia is None else float(sol[ia])) - (0.0 if ib is None else float(sol[ib]))
+            comp.update_companion_state(v_ab, dt, method_str)
+            branch_currents[comp.name] = comp.current
+
+        for idx_c, (comp, ia, ib, g_eq, _hd, _it) in enumerate(plan.cap_entries):
+            v_ab = (0.0 if ia is None else float(sol[ia])) - (0.0 if ib is None else float(sol[ib]))
+            i_ab = g_eq * v_ab - plan.cap_ieq_buf[idx_c]
+            comp.update_companion_state(v_ab, i_ab)
+            branch_currents[comp.name] = i_ab
+
+        step_warnings = list(self._topology_warnings)
+        if plan.ind_entries:
+            max_source_v = max(
+                (
+                    (abs(c.amplitude) + abs(c.dc_offset)) if is_ac else abs(c.dc_voltage)
+                    for c, is_ac in plan.source_comps
+                ),
+                default=10.0,
+            )
+            kickback_threshold = max(
+                self.KICKBACK_VOLTAGE_WARNING_MIN, 5.0 * max_source_v
+            )
+            for idx_l, (comp, ia, ib, g_eq, _ls, _it) in enumerate(plan.ind_entries):
+                v_ab = (0.0 if ia is None else float(sol[ia])) - (0.0 if ib is None else float(sol[ib]))
+                i_ab = g_eq * v_ab + plan.ind_ihist_buf[idx_l]
+                comp.update_companion_state(v_ab, i_ab)
+                branch_currents[comp.name] = i_ab
+                if (
+                    abs(comp.ind_voltage) >= kickback_threshold
+                    or (switch_opened and abs(comp.ind_voltage) > 2.0 * max_source_v)
+                    or bool(arc_ignited_switches)
+                ):
+                    step_warnings.append(
+                        CircuitWarning(
+                            code="inductive_kickback",
+                            message="Inductive kickback, consider a flyback diode",
+                            component_names=(comp.name,),
+                        )
+                    )
+
+        for comp, _idxs in plan.xfmr_entries:
+            branch_currents[comp.name] = comp.update_companion_state(
+                node_voltages, dt=dt, method=method_str, mode="transient"
+            )
+        for comp, _idxs in plan.ct_xfmr_entries:
+            branch_currents[comp.name] = comp.update_companion_state(
+                node_voltages, dt=dt, method=method_str, mode="transient"
+            )
+        for comp in plan.spdt_entries:
+            branch_currents[comp.name] = comp.update_telemetry(node_voltages)
+        for comp, gnd_wired in plan.osc_entries:
+            branch_currents[comp.name] = comp.update_telemetry(
+                node_voltages, gnd_wired=gnd_wired
+            )
+        for comp, ia, ib, rk in plan.dc_vs_entries:
+            v_ab = (0.0 if ia is None else float(sol[ia])) - (0.0 if ib is None else float(sol[ib]))
+            i_ab = float(sol[rk])
+            comp.voltage = v_ab
+            comp.current = i_ab
+            comp.power = v_ab * i_ab
+            branch_currents[comp.name] = i_ab
+        for comp, ia, ib, rk in plan.ac_vs_entries:
+            v_ab = (0.0 if ia is None else float(sol[ia])) - (0.0 if ib is None else float(sol[ib]))
+            i_ab = float(sol[rk])
+            comp.voltage = v_ab
+            comp.current = i_ab
+            comp.power = v_ab * i_ab
+            branch_currents[comp.name] = i_ab
+        for comp, ia, ib in plan.dc_is_entries:
+            v_ab = (0.0 if ia is None else float(sol[ia])) - (0.0 if ib is None else float(sol[ib]))
+            i_ab = -comp.dc_current
+            comp.voltage = v_ab
+            comp.current = i_ab
+            comp.power = v_ab * i_ab
+            branch_currents[comp.name] = i_ab
+
+        for comp, _ia, _ib, is_ideal in plan.voltmeter_entries:
+            if not is_ideal:
+                self._update_voltmeter_loading(comp)
+            else:
+                comp.loading_error_message = None
+                comp.loading_error_percent = 0.0
+
+        self.sim_time = t_next
+        self._transient_step_index += 1
+        cond_num = self.compute_condition_number() if (compute_cond and dim > 0) else None
+        return SolveResult(
+            node_voltages=node_voltages,
+            branch_currents=branch_currents,
+            sim_time=t_next,
+            dt=dt,
+            integration_method=method_str,
+            condition_number=cond_num,
+            warnings=step_warnings,
+            rebuilt_matrix=rebuilt,
+        )
 
     def reset_transient(self) -> None:
         """Reset simulation time, component states, and solver cache."""
@@ -2650,7 +3219,44 @@ class MNASolver:
         needs_rebuild = False
 
         try:
+            if (not has_smooth_nl) and self.use_lu_cache and self._is_linear_lu_eligible():
+                linear_sig = self._compute_linear_state_signature()
+                plan = self._lu_plan
+                plan_hit = (
+                    plan is not None
+                    and plan.topology_version == self.circuit.version
+                    and plan.method_str == method_str
+                    and abs(dt - plan.dt) <= 1e-12 * max(dt, 1e-12)
+                    and plan.state_signature == linear_sig
+                )
+                if plan_hit and plan is not None:
+                    self.lu_cache_hits += 1
+                    return self._step_linear_lu_cached(
+                        plan,
+                        t_next,
+                        dt,
+                        method_str,
+                        rebuilt=False,
+                        switch_opened=switch_opened,
+                        use_be_on_switch=use_be_on_switch,
+                        compute_cond=compute_cond,
+                    )
+                self.lu_cache_misses += 1
+                plan = self._build_linear_lu_plan(dt, method_str, linear_sig)
+                self._lu_plan = plan
+                return self._step_linear_lu_cached(
+                    plan,
+                    t_next,
+                    dt,
+                    method_str,
+                    rebuilt=True,
+                    switch_opened=switch_opened,
+                    use_be_on_switch=use_be_on_switch,
+                    compute_cond=compute_cond,
+                )
+
             if has_smooth_nl:
+                self.lu_cache_misses += 1
                 solution_x, node_voltages, needs_rebuild = self._solve_step_with_recovery(
                     mode="transient",
                     sim_time=t_next,
@@ -2662,13 +3268,15 @@ class MNASolver:
                 assert self._matrix_a is not None
                 dim = self._matrix_a.shape[0]
             else:
+                self.lu_cache_misses += 1
                 # 2. Check if we can reuse the cached LU factorization or must rebuild A.
                 eff_loop_reg = 1e-6 if self.regularize_ideal_loops else 0.0
                 current_sig = self._transient_conductance_signature(
                     dt, method_str, extra_gmin=0.0, loop_reg_r=eff_loop_reg
                 )
                 needs_rebuild = (
-                    self._lu_piv is None
+                    (not self.use_lu_cache)
+                    or self._lu_piv is None
                     or self._cached_mode != "transient"
                     or self._cached_circuit_version != self.circuit.version
                     or self._cached_conductance_signature != current_sig
