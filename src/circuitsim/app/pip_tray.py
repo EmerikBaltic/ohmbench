@@ -373,9 +373,6 @@ class MiniOscilloscopeCard(QFrame):
         nxt = max(0, min(len(DSO_SEC_PER_DIV) - 1, idx + delta))
         if nxt != idx:
             self.dialog._on_sec_div_dial(nxt)
-            if hasattr(self.dialog, "_sec_div_debounce_timer"):
-                self.dialog._sec_div_debounce_timer.stop()
-            self.dialog._on_sec_div_debounced()
         self.sync_from_dialog()
 
     def _step_ch1_vdiv(self, delta: int) -> None:

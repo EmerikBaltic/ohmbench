@@ -58,9 +58,11 @@ from circuitsim.scope.dso_engine import (
     DSORingBuffer,
     DSOState,
     _measure_dso_channel,
+    auto_set_dso,
     compute_auto_set,
     compute_set_to_50_percent,
     decimate_xy_minmax,
+    estimate_signal_frequency,
     format_dso_scale_value,
     process_dso_capture,
     recall_setup_json,
@@ -912,7 +914,7 @@ class DSOOscilloscopeDialog(QDialog):
 
         self._sec_div_debounce_timer = QTimer(self)
         self._sec_div_debounce_timer.setSingleShot(True)
-        self._sec_div_debounce_timer.setInterval(80)
+        self._sec_div_debounce_timer.setInterval(45)
         self._sec_div_debounce_timer.timeout.connect(self._on_sec_div_debounced)
 
         self._drag_release_timer = QTimer(self)
@@ -1005,14 +1007,19 @@ class DSOOscilloscopeDialog(QDialog):
             return
         self._flush_dirty_frame(force_readouts=False)
 
-    def _flush_dirty_frame(self, *, force_readouts: bool = False) -> None:
+    def _flush_dirty_frame(
+        self,
+        *,
+        force_readouts: bool = False,
+        skip_readouts: bool = False,
+    ) -> None:
         if self._is_closed:
             return
         self._dirty = False
         t_arr, c1, c2, ext = self._raw_arrays_for_processing()
         if len(t_arr) >= 2:
             now = time.perf_counter()
-            due_meas = bool(
+            due_meas = False if skip_readouts else bool(
                 force_readouts
                 or (self._latest_frame is None)
                 or (self.state.trigger.mode.upper() == "SINGLE")
@@ -1503,24 +1510,14 @@ class DSOOscilloscopeDialog(QDialog):
             elif index == 1:
                 s.horizontal.zoom_enabled = not s.horizontal.zoom_enabled
             elif index == 2:
-                s.horizontal.sec_per_div = _step_table(s.horizontal.sec_per_div, DSO_SEC_PER_DIV, -1)
-                self._sync_ring_timebase()
-                self._persist_state_to_component()
-                if len(self._ring_buffer) >= 4:
-                    self._flush_dirty_frame(force_readouts=True)
-                else:
-                    self._sync_ui_from_state()
-                self._sec_div_debounce_timer.start()
+                self._apply_interactive_sec_per_div(
+                    _step_table(s.horizontal.sec_per_div, DSO_SEC_PER_DIV, -1)
+                )
                 return
             elif index == 3:
-                s.horizontal.sec_per_div = _step_table(s.horizontal.sec_per_div, DSO_SEC_PER_DIV, 1)
-                self._sync_ring_timebase()
-                self._persist_state_to_component()
-                if len(self._ring_buffer) >= 4:
-                    self._flush_dirty_frame(force_readouts=True)
-                else:
-                    self._sync_ui_from_state()
-                self._sec_div_debounce_timer.start()
+                self._apply_interactive_sec_per_div(
+                    _step_table(s.horizontal.sec_per_div, DSO_SEC_PER_DIV, 1)
+                )
                 return
             elif index == 4:
                 s.horizontal.position_s = 0.0
@@ -1647,23 +1644,34 @@ class DSOOscilloscopeDialog(QDialog):
             except Exception:
                 pass
 
-    def _on_sec_div_dial(self, idx: int) -> None:
-        if self._syncing_dials:
-            return
-        self.state.horizontal.sec_per_div = float(DSO_SEC_PER_DIV[max(0, min(len(DSO_SEC_PER_DIV) - 1, idx))])
+    def _apply_interactive_sec_per_div(
+        self, sec_per_div: float, *, status_prefix: bool = False
+    ) -> None:
+        self.state.horizontal.sec_per_div = float(sec_per_div)
         self._sync_ring_timebase()
-        self.knob_status_label.setText(f"Timebase: {format_sdiv(self.state.horizontal.sec_per_div)}/div")
-        self._persist_state_to_component()
+        if status_prefix:
+            self.knob_status_label.setText(
+                f"Timebase: {format_sdiv(self.state.horizontal.sec_per_div)}/div"
+            )
         if len(self._ring_buffer) >= 4:
-            self._flush_dirty_frame(force_readouts=True)
+            self._flush_dirty_frame(skip_readouts=True)
         else:
             self._sync_ui_from_state()
         self._sec_div_debounce_timer.start()
 
+    def _on_sec_div_dial(self, idx: int) -> None:
+        if self._syncing_dials:
+            return
+        target_sd = float(DSO_SEC_PER_DIV[max(0, min(len(DSO_SEC_PER_DIV) - 1, idx))])
+        self._apply_interactive_sec_per_div(target_sd, status_prefix=True)
+
     def _on_sec_div_debounced(self) -> None:
         if self._is_closed:
             return
+        self._persist_state_to_component()
         self._notify_timebase_changed()
+        self._last_readout_update_s = 0.0
+        self._dirty = True
         if not self._is_sim_currently_running() and not self._received_sample_blocks:
             self.capture_from_scene()
 
@@ -1679,6 +1687,8 @@ class DSOOscilloscopeDialog(QDialog):
         self._sync_ui_from_state()
 
     def _on_auto_set(self) -> None:
+        if hasattr(self, "_sec_div_debounce_timer"):
+            self._sec_div_debounce_timer.stop()
         prev_sec_div = float(self.state.horizontal.sec_per_div)
         is_live = self._is_sim_currently_running() or self._received_sample_blocks
         t_arr, c1, c2, ext_arr = self._raw_arrays_for_processing()
@@ -1710,15 +1720,15 @@ class DSOOscilloscopeDialog(QDialog):
         has_enough_cycles = False
         if len(t_arr) >= 16 and len(active) == len(t_arr):
             span = float(t_arr[-1] - t_arr[0])
-            meas = _measure_dso_channel(t_arr, active)
+            est_f = estimate_signal_frequency(t_arr, active)
             if min_f is not None:
                 has_enough_cycles = (
-                    meas.freq_hz is not None
-                    and meas.freq_hz > 0.0
+                    est_f is not None
+                    and est_f > 0.0
                     and span >= (2.0 / min_f)
                 )
             else:
-                has_enough_cycles = meas.freq_hz is not None or span >= 0.02
+                has_enough_cycles = est_f is not None or span >= 0.02
 
         if not has_enough_cycles and circuit is not None and osc_in_circuit is not None:
             probe_dur = min(
@@ -1743,12 +1753,19 @@ class DSOOscilloscopeDialog(QDialog):
             t_arr, c1, c2, ext_arr = tr.times, p_c1, p_c2, p_ext
 
         if len(t_arr) >= 4:
-            self.state = compute_auto_set(t_arr, c1, c2, self.state)
+            self.state = auto_set_dso(
+                t_arr, c1, c2, self.state, source_freq_hint_hz=min_f
+            )
         elif not self._is_sim_currently_running():
             self.capture_from_scene()
             t_arr, c1, c2, ext_arr = self._raw_arrays_for_processing()
-            if len(t_arr) >= 4:
-                self.state = compute_auto_set(t_arr, c1, c2, self.state)
+            self.state = auto_set_dso(
+                t_arr, c1, c2, self.state, source_freq_hint_hz=min_f
+            )
+        elif min_f is not None:
+            self.state = auto_set_dso(
+                t_arr, c1, c2, self.state, source_freq_hint_hz=min_f
+            )
 
         if abs(self.state.trigger.level_v) < 1e-12:
             self.state.trigger.level_v = 0.0

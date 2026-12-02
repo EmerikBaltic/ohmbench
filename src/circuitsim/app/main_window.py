@@ -1755,18 +1755,20 @@ class MainWindow(QMainWindow):
                     active_sec_divs.append(float(dlg.state.horizontal.sec_per_div))  # type: ignore[attr-defined]
             except RuntimeError:
                 pass
+        target_sd: float | None = None
         if active_sec_divs:
-            self.sim_controller.set_timebase(min(active_sec_divs), points_per_div=100)
+            target_sd = min(active_sec_divs)
         elif self._dso_dialogs:
             # Keep last open DSO timebase if any dialog exists
             first_dlg = next(iter(self._dso_dialogs.values()))
             try:
-                self.sim_controller.set_timebase(
-                    float(first_dlg.state.horizontal.sec_per_div),  # type: ignore[attr-defined]
-                    points_per_div=100,
-                )
+                target_sd = float(first_dlg.state.horizontal.sec_per_div)  # type: ignore[attr-defined]
             except RuntimeError:
-                self.sim_controller.set_timebase(None, points_per_div=100)
+                target_sd = None
+        if target_sd is not None and target_sd > 0.0:
+            span_s = 12.0 * target_sd
+            target_dt = min(max(span_s / 1200.0, 1e-7), 2e-3)
+            self.sim_controller.set_timebase(target_dt * 100.0, points_per_div=100)
         else:
             self.sim_controller.set_timebase(None, points_per_div=100)
 

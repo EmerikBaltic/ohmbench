@@ -1272,3 +1272,146 @@ def test_o7e_sim_worker_never_stretches_dt_after_pause_jump() -> None:
     t_snap, _, _, _ = rb.snapshot()
     assert float(t_snap[0]) >= 0.5 - 1e-12
     assert float(np.max(np.diff(t_snap))) <= 0.25e-6
+
+
+def test_o7f_auto_set_selects_optimal_timebase_for_10khz_1khz_and_short_buffer(qapp) -> None:
+    """O7f: 3-tier freq estimator + auto_set_dso select optimal 1-2-5 timebase (never 5 ms/div fallback)."""
+    from circuitsim.app.dso_panel import DSOOscilloscopeDialog
+    from circuitsim.components import FunctionGenerator, Ground, Oscilloscope, Resistor
+    from circuitsim.scope.dso_engine import (
+        DSOState,
+        auto_set_dso,
+        estimate_signal_frequency,
+        process_dso_capture,
+    )
+
+    # Case 1: Screenshot scenario — ~1.2 cycles of 10 kHz, 100 mVpp sine with tiny 493 nV asymmetry at 5 ms/div
+    t_10k = np.linspace(0.0, 120e-6, 400, dtype=np.float64)
+    ch1_10k = 0.05 * np.sin(2.0 * np.pi * 10_000.0 * t_10k) + 493.479e-9
+    zeros_10k = np.zeros_like(t_10k)
+
+    assert estimate_signal_frequency(t_10k, ch1_10k) == pytest.approx(10_000.0, rel=0.02)
+
+    st = DSOState()
+    st.horizontal.sec_per_div = 5e-3
+    st_10k = auto_set_dso(t_10k, ch1_10k, zeros_10k, st)
+    assert st_10k.horizontal.sec_per_div == pytest.approx(20e-6)
+    cycles_10k = 12.0 * st_10k.horizontal.sec_per_div * 10_000.0
+    assert 1.5 <= cycles_10k <= 6.0
+    assert st_10k.ch1.volts_per_div == pytest.approx(0.02)
+    assert st_10k.trigger.level_v == 0.0
+
+    # Even 0.7 cycles (Tier 2 interior extremum / half-period) still detects ~10 kHz & avoids 5 ms/div
+    t_07 = np.linspace(0.0, 70e-6, 250, dtype=np.float64)
+    ch1_07 = 0.05 * np.cos(2.0 * np.pi * 10_000.0 * t_07 - 0.5)
+    f_07 = estimate_signal_frequency(t_07, ch1_07)
+    assert f_07 is not None and f_07 == pytest.approx(10_000.0, rel=0.08)
+    st_07 = auto_set_dso(t_07, ch1_07, np.zeros_like(t_07), st)
+    assert st_07.horizontal.sec_per_div in (20e-6, 50e-6)
+
+    # Full-buffer frequency populates f: & trig_freq_hz on ~1.2 cycles (no '---- Hz')
+    frame_10k = process_dso_capture(t_10k, ch1_10k, zeros_10k, None, st_10k)
+    assert frame_10k.trig_freq_hz == pytest.approx(10_000.0, rel=0.02)
+    assert frame_10k.ch1_meas.freq_hz == pytest.approx(10_000.0, rel=0.02)
+
+    # Tier 3 FFT fallback recovers frequency from noisy distorted waveform
+    rng = np.random.default_rng(7)
+    t_fft = np.linspace(0.0, 5e-3, 1024, dtype=np.float64)
+    ch1_fft = (
+        2.0 * np.sin(2.0 * np.pi * 1000.0 * t_fft)
+        + 0.4 * np.sin(2.0 * np.pi * 3000.0 * t_fft)
+        + rng.normal(0.0, 0.25, size=len(t_fft))
+    )
+    f_fft = estimate_signal_frequency(t_fft, ch1_fft)
+    assert f_fft is not None and f_fft == pytest.approx(1000.0, rel=0.05)
+
+    # Case 2: 1 kHz, 100 Hz, and 2 Hz waves select optimal 1-2-5 sec/div (2.0..5.0 cycles)
+    for freq_hz, expected_sd in ((1000.0, 200e-6), (100.0, 2e-3), (2.0, 100e-3)):
+        dur = 4.0 / freq_hz
+        tw = np.linspace(0.0, dur, 800, dtype=np.float64)
+        vw = 1.0 * np.sin(2.0 * np.pi * freq_hz * tw)
+        sw = auto_set_dso(tw, vw, np.zeros_like(tw), st)
+        assert sw.horizontal.sec_per_div == pytest.approx(expected_sd)
+
+    # Case 3: Empty/tiny buffer with source_freq_hint_hz=10000.0 picks 20 us/div immediately
+    st_hint = auto_set_dso(
+        np.empty(0, dtype=np.float64),
+        np.empty(0, dtype=np.float64),
+        np.empty(0, dtype=np.float64),
+        st,
+        source_freq_hint_hz=10_000.0,
+    )
+    assert st_hint.horizontal.sec_per_div == pytest.approx(20e-6)
+
+    # Dialog _on_auto_set() with live FunctionGenerator pushes 20 us/div immediately
+    circuit = Circuit()
+    circuit.add(FunctionGenerator("FG1", "n_sig", "0", amplitude=0.05, frequency=10_000.0, dc_offset=0.0))
+    circuit.add(Resistor("R1", "n_sig", "0", resistance=1000.0))
+    circuit.add(Ground("G1", "0"))
+    osc = Oscilloscope("OSC1", node_ch1="n_sig", node_gnd="0")
+    circuit.add(osc)
+    circuit.validate_topology()
+
+    immediate_syncs: list[float] = []
+    dlg = DSOOscilloscopeDialog(
+        osc,
+        circuit_provider=lambda: circuit,
+        timebase_changed_callback=lambda: immediate_syncs.append(float(dlg.state.horizontal.sec_per_div)),
+    )
+    try:
+        dlg.state.horizontal.sec_per_div = 5e-3
+        dlg._on_auto_set()
+        qapp.processEvents()
+        assert dlg.state.horizontal.sec_per_div == pytest.approx(20e-6)
+        assert len(immediate_syncs) >= 1
+        assert immediate_syncs[-1] == pytest.approx(20e-6)
+    finally:
+        dlg.close()
+        qapp.processEvents()
+
+
+def test_o7f_rapid_timebase_dial_scrubbing_is_fast_and_coalesced(qapp) -> None:
+    """O7f: 10-detent rapid SEC/DIV scrubbing over 65k buffer completes < 80 ms & coalesces worker sync."""
+    import time
+
+    from PySide6.QtTest import QTest
+
+    from circuitsim.app.dso_panel import DSOOscilloscopeDialog
+    from circuitsim.components import Oscilloscope
+    from circuitsim.scope.dso_engine import DSO_SEC_PER_DIV
+
+    sync_calls: list[float] = []
+    dlg = DSOOscilloscopeDialog(
+        Oscilloscope("OSC1"),
+        timebase_changed_callback=lambda: sync_calls.append(float(dlg.state.horizontal.sec_per_div)),
+    )
+    dlg.screen_widget.resize(700, 460)
+    try:
+        t_65k = np.linspace(0.0, 0.06, 65536, dtype=np.float64)
+        ch1_65k = 0.05 * np.sin(2.0 * np.pi * 10_000.0 * t_65k)
+        zeros_65k = np.zeros_like(t_65k)
+        dlg.load_ring_buffer(t_65k, ch1_65k, zeros_65k, zeros_65k)
+        dlg._flush_dirty_frame(force_readouts=True)
+        sync_calls.clear()
+
+        start_idx = DSO_SEC_PER_DIV.index(5e-3)
+        end_idx = DSO_SEC_PER_DIV.index(5e-6)
+        detent_indices = list(range(start_idx - 1, end_idx - 1, -1))
+        assert len(detent_indices) >= 9
+
+        t0 = time.perf_counter()
+        for idx in detent_indices:
+            dlg._on_sec_div_dial(idx)
+        elapsed_s = time.perf_counter() - t0
+
+        assert dlg.state.horizontal.sec_per_div == pytest.approx(5e-6)
+        assert len(sync_calls) == 0, "Worker timebase sync must be coalesced during rapid scrubbing"
+        assert elapsed_s < 0.08, f"10-detent 65k SEC/DIV scrub took {elapsed_s * 1000.0:.1f} ms (>= 80 ms)"
+
+        QTest.qWait(80)
+        qapp.processEvents()
+        assert len(sync_calls) == 1
+        assert sync_calls[0] == pytest.approx(5e-6)
+    finally:
+        dlg.close()
+        qapp.processEvents()

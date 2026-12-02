@@ -1207,6 +1207,7 @@ def _find_edge_crossings(
     level_v: float,
     slope: str,
     holdoff_s: float = 0.0,
+    _hyst_frac: float = 0.05,
 ) -> np.ndarray:
     """Return linearly interpolated crossing timestamps with noise hysteresis."""
     if len(times) < 2 or len(times) != len(trig_sig):
@@ -1218,7 +1219,7 @@ def _find_edge_crossings(
     if v_pp < max(1e-4, 1e-5 * abs(v_mid)):
         return np.empty(0, dtype=np.float64)
 
-    hyst = min(max(0.05 * v_pp, 1e-4), 0.25 * v_pp)
+    hyst = min(max(float(_hyst_frac) * v_pp, 1e-4), 0.25 * v_pp)
     low_arm = max(level_v - hyst, 0.5 * (level_v + v_min)) if level_v > v_min else level_v
     high_arm = min(level_v + hyst, 0.5 * (level_v + v_max)) if level_v < v_max else level_v
 
@@ -1252,6 +1253,35 @@ def _find_edge_crossings(
     )
 
     v0 = float(trig_sig[0])
+    # Vectorized fast path for clean signals without holdoff
+    if holdoff_s <= 0.0 and want_rise != want_fall:
+        if want_rise and low_seen is not None:
+            c0 = int(cands[0])
+            armed0 = (v0 <= low_arm or v0 < level_v - 0.1 * hyst) or (int(low_seen[c0]) >= 0)
+            if armed0 and (len(cands) == 1 or bool(np.all(low_seen[cands[1:]] > cands[:-1]))):
+                av_arr = trig_sig[cands]
+                bv_arr = trig_sig[cands + 1]
+                denom_arr = bv_arr - av_arr
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    frac_arr = np.where(
+                        np.abs(denom_arr) >= 1e-15, (level_v - av_arr) / denom_arr, 0.0
+                    )
+                frac_arr = np.clip(frac_arr, 0.0, 1.0)
+                return times[cands] + frac_arr * (times[cands + 1] - times[cands])
+        elif want_fall and high_seen is not None:
+            c0 = int(cands[0])
+            armed0 = (v0 >= high_arm or v0 > level_v + 0.1 * hyst) or (int(high_seen[c0]) >= 0)
+            if armed0 and (len(cands) == 1 or bool(np.all(high_seen[cands[1:]] > cands[:-1]))):
+                av_arr = trig_sig[cands]
+                bv_arr = trig_sig[cands + 1]
+                denom_arr = bv_arr - av_arr
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    frac_arr = np.where(
+                        np.abs(denom_arr) >= 1e-15, (level_v - av_arr) / denom_arr, 0.0
+                    )
+                frac_arr = np.clip(frac_arr, 0.0, 1.0)
+                return times[cands] + frac_arr * (times[cands + 1] - times[cands])
+
     crossings: list[float] = []
     last_t = -math.inf
     last_rise_idx: int | None = None
@@ -1302,6 +1332,137 @@ def _find_edge_crossings(
     return np.array(crossings, dtype=np.float64) if crossings else np.empty(0, dtype=np.float64)
 
 
+def _estimate_freq_cascade(t_sub: np.ndarray, v_sub: np.ndarray) -> float | None:
+    """Run the 3-tier Qt-free frequency cascade on a sanitized monotonic segment."""
+    if len(t_sub) < 4 or len(v_sub) != len(t_sub):
+        return None
+    v_min = float(np.min(v_sub))
+    v_max = float(np.max(v_sub))
+    v_pp = v_max - v_min
+    v_mid = 0.5 * (v_max + v_min)
+    if v_pp < max(1e-4, 1e-4 * abs(v_mid)):
+        return None
+    span = float(t_sub[-1] - t_sub[0])
+    if span <= 1e-15:
+        return None
+
+    # Tier 1: Hysteresis rising-edge (then falling-edge) crossings across midpoint
+    rises = _find_edge_crossings(t_sub, v_sub, v_mid, "RISING", 0.0, _hyst_frac=0.15)
+    if len(rises) >= 2:
+        diffs = np.diff(rises)
+        pos = diffs[diffs > 1e-15]
+        if len(pos) > 0:
+            med_p = float(np.median(pos))
+            consistent = len(pos) == 1 or float(np.std(pos)) <= 0.35 * med_p
+            if consistent and med_p > 1e-15 and (1.0 / med_p) >= 0.1:
+                return 1.0 / med_p
+
+    falls = _find_edge_crossings(t_sub, v_sub, v_mid, "FALLING", 0.0, _hyst_frac=0.15)
+    if len(falls) >= 2:
+        diffs = np.diff(falls)
+        pos = diffs[diffs > 1e-15]
+        if len(pos) > 0:
+            med_p = float(np.median(pos))
+            consistent = len(pos) == 1 or float(np.std(pos)) <= 0.35 * med_p
+            if consistent and med_p > 1e-15 and (1.0 / med_p) >= 0.1:
+                return 1.0 / med_p
+
+    # Tier 2: Half-period / alternating-crossing or interior peak-to-trough fallback (~0.6-1.9 cycles)
+    if len(rises) == 1 and len(falls) == 1:
+        dt_half = abs(float(falls[0]) - float(rises[0]))
+        if dt_half > 1e-15:
+            freq = 1.0 / (2.0 * dt_half)
+            if freq >= 0.1 and math.isfinite(freq):
+                return freq
+
+    total_var = float(np.sum(np.abs(np.diff(v_sub))))
+    if 1.08 * v_pp <= total_var <= 2.8 * v_pp and len(rises) <= 1 and len(falls) <= 1:
+        i_max = int(np.argmax(v_sub))
+        i_min = int(np.argmin(v_sub))
+        min_exc = 0.05 * v_pp
+        max_interior = (
+            0 < i_max < (len(v_sub) - 1)
+            and (float(v_sub[i_max]) - float(np.min(v_sub[: i_max + 1]))) >= min_exc
+            and (float(v_sub[i_max]) - float(np.min(v_sub[i_max:]))) >= min_exc
+        )
+        min_interior = (
+            0 < i_min < (len(v_sub) - 1)
+            and (float(np.max(v_sub[: i_min + 1])) - float(v_sub[i_min])) >= min_exc
+            and (float(np.max(v_sub[i_min:])) - float(v_sub[i_min])) >= min_exc
+        )
+        if max_interior or min_interior:
+            dt_half = abs(float(t_sub[i_max]) - float(t_sub[i_min]))
+            if dt_half > 1e-15:
+                freq = 1.0 / (2.0 * dt_half)
+                if freq >= 0.1 and math.isfinite(freq):
+                    return freq
+
+    # Tier 3: Hann-windowed FFT dominant peak fallback (non-monotonic periodic waveforms)
+    if len(t_sub) >= 16 and total_var >= 1.5 * v_pp:
+        n_fft = min(len(t_sub), 4096)
+        dt_uni = span / max(1, n_fft - 1)
+        if dt_uni > 1e-15:
+            diffs = np.diff(t_sub)
+            if n_fft == len(t_sub) and float(np.max(np.abs(diffs - dt_uni))) <= 1e-3 * dt_uni:
+                v_uni = v_sub
+            else:
+                t_uni = np.linspace(float(t_sub[0]), float(t_sub[-1]), n_fft, dtype=np.float64)
+                v_uni = np.interp(t_uni, t_sub, v_sub)
+            ac = v_uni - float(np.mean(v_uni))
+            win = np.hanning(n_fft)
+            mag = np.abs(np.fft.rfft(ac * win))
+            if len(mag) > 5:
+                freqs = np.fft.rfftfreq(n_fft, d=dt_uni)
+                df = float(freqs[1] - freqs[0]) if len(freqs) > 1 else 0.0
+                k = int(np.argmax(mag[2:])) + 2
+                noise_floor = max(float(np.median(mag[2:])), 1e-15)
+                if mag[k] > mag[k - 1] and mag[k] >= 4.0 * noise_floor and df > 0.0:
+                    delta = 0.0
+                    if 2 <= k < len(mag) - 1:
+                        y0, y1, y2 = float(mag[k - 1]), float(mag[k]), float(mag[k + 1])
+                        denom = y0 - 2.0 * y1 + y2
+                        if abs(denom) > 1e-18:
+                            delta = max(-0.5, min(0.5, 0.5 * (y0 - y2) / denom))
+                    freq = float(freqs[k]) + delta * df
+                    if freq >= 0.1 and math.isfinite(freq):
+                        return freq
+    return None
+
+
+def estimate_signal_frequency(times: np.ndarray, values: np.ndarray) -> float | None:
+    """Estimate waveform frequency (Hz) from full contiguous raw samples using a 3-tier cascade."""
+    t_arr = np.asarray(times, dtype=np.float64)
+    v_arr = np.asarray(values, dtype=np.float64)
+    n = min(len(t_arr), len(v_arr))
+    if n < 4:
+        return None
+    t_arr = t_arr[:n]
+    v_arr = v_arr[:n]
+
+    contig = _latest_contiguous_slice(t_arr)
+    t_arr = t_arr[contig]
+    v_arr = v_arr[contig]
+    if len(t_arr) < 4:
+        return None
+
+    v_arr = np.clip(np.nan_to_num(v_arr, nan=0.0, posinf=1e6, neginf=-1e6), -1e6, 1e6)
+    if len(t_arr) > 1 and bool(np.any(np.diff(t_arr) <= 1e-15)):
+        keep = _strict_increasing_mask(t_arr)
+        t_arr = t_arr[keep]
+        v_arr = v_arr[keep]
+        if len(t_arr) < 4:
+            return None
+
+    m = len(t_arr)
+    if m > 8192:
+        freq_tail = _estimate_freq_cascade(t_arr[-8192:], v_arr[-8192:])
+        if freq_tail is not None:
+            return freq_tail
+        step = max(1, m // 8192)
+        return _estimate_freq_cascade(t_arr[::step], v_arr[::step])
+    return _estimate_freq_cascade(t_arr, v_arr)
+
+
 def _measure_dso_channel(times: np.ndarray, sig: np.ndarray) -> DSOChannelMeasurements:
     if len(times) < 2 or len(sig) < 2:
         val = float(sig[0]) if len(sig) > 0 else 0.0
@@ -1325,9 +1486,17 @@ def _measure_dso_channel(times: np.ndarray, sig: np.ndarray) -> DSOChannelMeasur
     vavg = float(m.vavg)
     freq = None if m.frequency_hz is None else float(m.frequency_hz)
     per = None if m.period_s is None else float(m.period_s)
-    if vpp < max(1e-4, 1e-4 * abs(vavg)) or (freq is not None and freq < 1.0):
+    if vpp < max(1e-4, 1e-4 * abs(vavg)):
         freq = None
         per = None
+    elif freq is None or freq < 1.0:
+        est_f = estimate_signal_frequency(times[:n], sig[:n])
+        if est_f is not None and est_f >= 0.1:
+            freq = est_f
+            per = 1.0 / est_f
+        elif freq is not None and freq < 1.0:
+            freq = None
+            per = None
     return DSOChannelMeasurements(
         v_pp=vpp,
         v_max=v_max,
@@ -1338,6 +1507,9 @@ def _measure_dso_channel(times: np.ndarray, sig: np.ndarray) -> DSOChannelMeasur
         period_s=per,
         duty_cycle_pct=None if m.duty_cycle_pct is None else float(m.duty_cycle_pct),
     )
+
+
+compute_channel_measurements = _measure_dso_channel
 
 
 def compute_dso_fft(
@@ -1637,16 +1809,49 @@ def format_dso_scale_value(value: float, unit: str = "") -> str:
     return f"{sign}{num_str} {unit_str}" if unit_str else f"{sign}{num_str}"
 
 
-def compute_auto_set(
+def _choose_optimal_sec_per_div(freq_hz: float) -> float:
+    """Pick the standard 1-2-5 SEC/DIV step showing ~3 full cycles across 12 divisions."""
+    f = float(freq_hz)
+    if not math.isfinite(f) or f <= 0.0:
+        return 5e-3
+    target_sec_div = 3.0 / (float(DSO_HORIZONTAL_DIVS) * f)
+    best_ideal = [
+        s for s in DSO_SEC_PER_DIV if 2.0 <= float(DSO_HORIZONTAL_DIVS) * s * f <= 5.0
+    ]
+    if best_ideal:
+        return min(
+            best_ideal,
+            key=lambda s: abs(math.log10((float(DSO_HORIZONTAL_DIVS) * s * f) / 3.0)),
+        )
+    wider = [
+        s for s in DSO_SEC_PER_DIV if 1.5 <= float(DSO_HORIZONTAL_DIVS) * s * f <= 6.0
+    ]
+    if wider:
+        return min(
+            wider,
+            key=lambda s: abs(math.log10((float(DSO_HORIZONTAL_DIVS) * s * f) / 3.0)),
+        )
+    return snap_dso_step(target_sec_div, DSO_SEC_PER_DIV)
+
+
+def auto_set_dso(
     times: np.ndarray,
     ch1_raw: np.ndarray,
     ch2_raw: np.ndarray,
     state: DSOState,
+    *,
+    source_freq_hint_hz: float | None = None,
 ) -> DSOState:
-    """Compute ideal V/div, vertical centering, sec/div (~3 cycles), and 50% trigger."""
+    """Compute ideal V/div, vertical centering, optimal 1-2-5 sec/div (2-5 cycles), and 50% trigger."""
     t_arr = np.asarray(times, dtype=np.float64)
     c1 = np.asarray(ch1_raw, dtype=np.float64)
     c2 = np.asarray(ch2_raw, dtype=np.float64)
+    if len(t_arr) >= 2:
+        contig = _latest_contiguous_slice(t_arr)
+        t_arr = t_arr[contig]
+        c1 = c1[contig] if len(c1) >= contig.stop else c1
+        c2 = c2[contig] if len(c2) >= contig.stop else c2
+
     new_state = copy.deepcopy(state)
     new_state.ch1 = _auto_scale_channel(c1, new_state.ch1)
     new_state.ch2 = _auto_scale_channel(c2, new_state.ch2)
@@ -1660,21 +1865,34 @@ def compute_auto_set(
     new_state.trigger.source = active_name
     new_state.trigger.slope = "RISING"
     new_state.trigger.mode = "AUTO"
-    new_state.trigger.level_v = compute_set_to_50_percent(active)
+    v_pp_active = float(np.ptp(active)) if len(active) > 0 else 0.0
+    mid = compute_set_to_50_percent(active)
+    if v_pp_active > 0.0 and abs(mid) < 0.02 * v_pp_active:
+        mid = 0.0
+    new_state.trigger.level_v = mid
 
-    if len(t_arr) >= 4 and len(active) == len(t_arr) and float(np.ptp(active)) > 1e-6:
-        meas = _measure_dso_channel(t_arr, active)
-        if meas.freq_hz is not None and meas.freq_hz > 0.0:
-            period_s = 1.0 / meas.freq_hz
-            # Target ~3.0 full cycles across the 12 horizontal divisions
-            target_sec_div = (3.0 * period_s) / float(DSO_HORIZONTAL_DIVS)
-            new_state.horizontal.sec_per_div = snap_dso_step(target_sec_div, DSO_SEC_PER_DIV)
-        else:
-            # Never shrink into microseconds on an unmeasured startup ramp
-            new_state.horizontal.sec_per_div = max(float(state.horizontal.sec_per_div), 5e-3)
+    detected_freq: float | None = None
+    if len(t_arr) >= 4 and len(active) == len(t_arr) and v_pp_active > 1e-6:
+        detected_freq = estimate_signal_frequency(t_arr, active)
+    if (
+        detected_freq is None
+        and source_freq_hint_hz is not None
+        and math.isfinite(float(source_freq_hint_hz))
+        and float(source_freq_hint_hz) > 0.0
+    ):
+        detected_freq = float(source_freq_hint_hz)
+
+    if detected_freq is not None and detected_freq > 0.0:
+        new_state.horizontal.sec_per_div = _choose_optimal_sec_per_div(detected_freq)
+    elif len(t_arr) >= 4 and len(active) == len(t_arr) and v_pp_active > 1e-6:
+        # Never shrink into microseconds on an unmeasured startup ramp
+        new_state.horizontal.sec_per_div = max(float(state.horizontal.sec_per_div), 5e-3)
     new_state.horizontal.position_s = 0.0
     new_state.running = True
     return new_state
+
+
+compute_auto_set = auto_set_dso
 
 
 def _hold_prev_frame(
@@ -2083,29 +2301,29 @@ def process_dso_capture(
         ch1_meas = _measure_dso_channel(t_win, ch1_win)
         ch2_meas = _measure_dso_channel(t_win, ch2_win)
         if ch1_meas.freq_hz is None and len(t_arr) >= 8:
-            full1 = _measure_dso_channel(t_arr, ch1_cond)
-            if full1.freq_hz is not None:
+            f1_full = estimate_signal_frequency(t_arr, ch1_cond)
+            if f1_full is not None and f1_full > 0.0:
                 ch1_meas = DSOChannelMeasurements(
                     v_pp=ch1_meas.v_pp,
                     v_max=ch1_meas.v_max,
                     v_min=ch1_meas.v_min,
                     v_avg=ch1_meas.v_avg,
                     v_rms=ch1_meas.v_rms,
-                    freq_hz=full1.freq_hz,
-                    period_s=full1.period_s,
+                    freq_hz=f1_full,
+                    period_s=1.0 / f1_full,
                     duty_cycle_pct=ch1_meas.duty_cycle_pct,
                 )
         if ch2_meas.freq_hz is None and len(t_arr) >= 8:
-            full2 = _measure_dso_channel(t_arr, ch2_cond)
-            if full2.freq_hz is not None:
+            f2_full = estimate_signal_frequency(t_arr, ch2_cond)
+            if f2_full is not None and f2_full > 0.0:
                 ch2_meas = DSOChannelMeasurements(
                     v_pp=ch2_meas.v_pp,
                     v_max=ch2_meas.v_max,
                     v_min=ch2_meas.v_min,
                     v_avg=ch2_meas.v_avg,
                     v_rms=ch2_meas.v_rms,
-                    freq_hz=full2.freq_hz,
-                    period_s=full2.period_s,
+                    freq_hz=f2_full,
+                    period_s=1.0 / f2_full,
                     duty_cycle_pct=ch2_meas.duty_cycle_pct,
                 )
 
@@ -2126,6 +2344,8 @@ def process_dso_capture(
             trig_freq_hz = ch1_meas.freq_hz
         elif trig_src_name == "CH2" and ch2_meas.freq_hz is not None and (trig_freq_hz is None or len(win_crossings) < 3):
             trig_freq_hz = ch2_meas.freq_hz
+        elif trig_src_name == "EXT" and trig_freq_hz is None and len(t_arr) >= 8:
+            trig_freq_hz = estimate_signal_frequency(t_arr, trig_sig)
         elif trig_freq_hz is None:
             trig_freq_hz = (
                 ch2_meas.freq_hz if trig_src_name == "CH2" else ch1_meas.freq_hz

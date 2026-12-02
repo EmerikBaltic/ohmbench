@@ -165,7 +165,7 @@ class _SessionThreadWorker(QObject):
         else:
             self.session.attach_scope_sink(self._on_sample_block)
         new_dt = self.session.set_timebase(sec_div, points_per_div=int(points_per_div))
-        if new_dt < prev_dt * 0.99:
+        if abs(new_dt - prev_dt) > 0.01 * max(prev_dt, 1e-12):
             with self._outbox_lock:
                 self._outbox_blocks.clear()
                 self._outbox_in_flight = False
