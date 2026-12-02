@@ -19,9 +19,20 @@ from PySide6.QtGui import (
     QPen,
     QWheelEvent,
 )
-from PySide6.QtWidgets import QApplication, QGraphicsView, QMenu, QToolTip, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QGraphicsView,
+    QHBoxLayout,
+    QMenu,
+    QToolButton,
+    QToolTip,
+    QWidget,
+)
 
 from circuitsim.app.settings import DEFAULT_SHORTCUTS, AppSettings
+from circuitsim.app.themes import ThemeMode, get_theme_palette, resolve_theme_mode
+from circuitsim.app.ui_icons import make_ui_icon
 from circuitsim.canvas.component_item import ComponentItem
 from circuitsim.canvas.probe_hud import ProbeHUDWidget
 from circuitsim.canvas.scene import CircuitScene
@@ -41,6 +52,118 @@ from circuitsim.dialogs.mcu_firmware_dialog import MCUFirmwareDialog
 from circuitsim.dialogs.quick_edit_dialog import QuickValueDialog
 
 MIME_COMPONENT_ID = "application/x-circuitsim-component-id"
+
+
+class FloatingQuickPlaceStrip(QFrame):
+    """Compact translucent quick-place pill (`R C L D V I G` + Search) anchored top-left in viewport."""
+
+    place_requested = Signal(str)
+    search_requested = Signal()
+
+    QUICK_ITEMS: tuple[tuple[str, str, str], ...] = (
+        ("R", "resistor", "Place Resistor (R)"),
+        ("C", "capacitor", "Place Capacitor (C)"),
+        ("L", "inductor", "Place Inductor (L)"),
+        ("D", "led", "Place Diode / LED (D)"),
+        ("V", "dc_voltage", "Place DC Voltage Source (V)"),
+        ("I", "dc_current", "Place DC Current Source (I)"),
+        ("G", "ground", "Place Ground (G)"),
+    )
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("FloatingQuickStrip")
+        self._theme: ThemeMode = ThemeMode.DARK
+        self._active_cid: str = ""
+        self._buttons: dict[str, QToolButton] = {}
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(6, 4, 6, 4)
+        lay.setSpacing(3)
+
+        for short_txt, cid, tip in self.QUICK_ITEMS:
+            btn = QToolButton(self)
+            btn.setObjectName(f"quick_strip_{cid}")
+            btn.setText(short_txt)
+            btn.setToolTip(tip)
+            btn.setCheckable(True)
+            btn.setFixedSize(26, 24)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _chk=False, comp_id=cid: self.place_requested.emit(comp_id))
+            lay.addWidget(btn)
+            self._buttons[cid] = btn
+
+        self._sep = QFrame(self)
+        self._sep.setFrameShape(QFrame.Shape.VLine)
+        self._sep.setFixedWidth(1)
+        self._sep.setFixedHeight(16)
+        lay.addWidget(self._sep)
+
+        self.search_btn = QToolButton(self)
+        self.search_btn.setObjectName("quick_strip_search")
+        self.search_btn.setToolTip("Quick Place Search (Space)")
+        self.search_btn.setFixedSize(26, 24)
+        self.search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.search_btn.clicked.connect(self.search_requested.emit)
+        lay.addWidget(self.search_btn)
+
+        self.adjustSize()
+        self.set_theme(ThemeMode.DARK)
+
+    @property
+    def buttons(self) -> dict[str, QToolButton]:
+        return self._buttons
+
+    def set_active_component(self, component_id: str) -> None:
+        """Highlight whichever quick-place button matches active placement mode."""
+        self._active_cid = str(component_id or "")
+        for cid, btn in self._buttons.items():
+            blocked = btn.blockSignals(True)
+            try:
+                btn.setChecked(cid == self._active_cid)
+            finally:
+                btn.blockSignals(blocked)
+
+    def set_theme(self, theme: ThemeMode | str) -> None:
+        """Restyle strip translucency, border, and icons for `theme`."""
+        resolved = resolve_theme_mode(theme)
+        self._theme = resolved
+        pal = get_theme_palette(resolved)
+        card_c = QColor(pal.ui_bg_card)
+        bg_rgba = f"rgba({card_c.red()}, {card_c.green()}, {card_c.blue()}, 232)"
+        hover_c = QColor(pal.ui_border)
+        hover_rgba = f"rgba({hover_c.red()}, {hover_c.green()}, {hover_c.blue()}, 215)"
+        checked_fg = "#0B0F14" if pal.is_dark and pal.accent in ("#38BDF8", "#FAB387", "#FABD2F", "#22C55E") else "#FFFFFF"
+        self.setStyleSheet(
+            f"""
+            QFrame#FloatingQuickStrip {{
+                background-color: {bg_rgba};
+                border: 1px solid {pal.ui_border};
+                border-radius: 8px;
+            }}
+            QFrame#FloatingQuickStrip QToolButton {{
+                background-color: transparent;
+                color: {pal.ui_text};
+                border: 1px solid transparent;
+                border-radius: 5px;
+                font-weight: 700;
+                font-size: 9pt;
+                padding: 0px;
+            }}
+            QFrame#FloatingQuickStrip QToolButton:hover {{
+                background-color: {hover_rgba};
+                border: 1px solid {pal.accent};
+            }}
+            QFrame#FloatingQuickStrip QToolButton:checked {{
+                background-color: {pal.selection_accent};
+                border: 1px solid {pal.selection_accent};
+                color: {checked_fg};
+            }}
+            """
+        )
+        self._sep.setStyleSheet(f"background-color: {pal.ui_border}; border: none;")
+        self.search_btn.setIcon(make_ui_icon("search", pal.ui_text, size=14, accent=pal.accent))
+        self.search_btn.setIconSize(QSize(14, 14))
 
 
 class _MinimapOverlay(QWidget):
@@ -191,6 +314,23 @@ class CircuitView(QGraphicsView):
         self._pip_drop_banner.hide()
         self.live_probe_hud_enabled: bool = False
         self.probe_hud: ProbeHUDWidget = ProbeHUDWidget(self.viewport())
+        self.quick_strip: FloatingQuickPlaceStrip = FloatingQuickPlaceStrip(self.viewport())
+        self._quick_strip_enabled: bool = True
+        self.quick_strip.place_requested.connect(self.start_component_placement)
+        self.quick_strip.search_requested.connect(lambda: self.open_quick_place_dialog())
+        self.placement_mode_changed.connect(self.quick_strip.set_active_component)
+        self._reposition_minimap()
+
+    def set_quick_strip_visible(self, visible: bool) -> None:
+        """Show or hide the top-left Floating Canvas Quick-Place Strip."""
+        self._quick_strip_enabled = bool(visible)
+        self.quick_strip.setVisible(self._quick_strip_enabled)
+        self._reposition_minimap()
+
+    def set_theme(self, theme: ThemeMode | str) -> None:
+        """Propagate active theme styling to floating viewport overlays."""
+        if hasattr(self, "quick_strip"):
+            self.quick_strip.set_theme(theme)
 
     def set_live_probe_hud_enabled(self, enabled: bool) -> None:
         """Enable or disable sticky Live Hover-Probe HUD overlay mode."""
@@ -211,6 +351,9 @@ class CircuitView(QGraphicsView):
 
     def _reposition_minimap(self) -> None:
         vp = self.viewport().rect()
+        if hasattr(self, "quick_strip"):
+            self.quick_strip.adjustSize()
+            self.quick_strip.move(12, 12)
         self._minimap.move(
             max(8, vp.width() - self._minimap.width() - 10),
             max(8, vp.height() - self._minimap.height() - 10),

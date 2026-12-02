@@ -428,20 +428,23 @@ def build_stylesheet(palette: ThemePalette) -> str:
     QToolBar {{
         background-color: {palette.ui_bg_panel};
         border-bottom: 1px solid {palette.ui_border};
-        spacing: 3px;
-        padding: 3px 6px;
+        spacing: 2px;
+        padding: 2px 5px;
     }}
     QToolBar::separator {{
         background-color: {palette.ui_border};
         width: 1px;
-        margin: 4px 6px;
+        margin: 4px 4px;
+    }}
+    QToolBar QToolButton {{
+        padding: 3px 4px;
     }}
     QToolButton {{
         background-color: transparent;
         color: {palette.ui_text};
         border: 1px solid transparent;
         border-radius: 5px;
-        padding: 3px 6px;
+        padding: 3px 5px;
     }}
     QToolButton:hover {{
         background-color: {tb_hover};

@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDockWidget,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -42,6 +44,7 @@ from circuitsim.app.palette_dock import ComponentPaletteWidget
 from circuitsim.app.problems_panel import ProblemsDock
 from circuitsim.app.settings import AppSettings, DEFAULT_SHORTCUTS
 from circuitsim.app.sim_worker import SimulationWorkerController
+from circuitsim.app.ui_icons import make_theme_swatch_icon, make_ui_icon
 from circuitsim.app.themes import (
     THEME_ORDER,
     THEME_REGISTRY,
@@ -180,32 +183,6 @@ class _StatusWarningsLabel(QLabel):
         if isinstance(self._custom_text, (DiagnosticStatusText, str)):
             return self._custom_text  # type: ignore[return-value]
         return super().text()
-
-
-def _make_swatch_dot_icon(
-    canvas_hex: str,
-    stroke_hex: str,
-    accent_hex: str,
-    size: int = 14,
-) -> QIcon:
-    """Render a crisp 3x DPR dual-tone circular swatch dot for the theme picker."""
-    dpr = 3.0
-    px = max(1, int(round(size * dpr)))
-    pm = QPixmap(px, px)
-    pm.setDevicePixelRatio(dpr)
-    pm.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pm)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    r = size / 2.0 - 1.5
-    c = QPointF(size / 2.0, size / 2.0)
-    painter.setPen(QPen(QColor(stroke_hex), 1.3))
-    painter.setBrush(QColor(canvas_hex))
-    painter.drawEllipse(c, r, r)
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(QColor(accent_hex))
-    painter.drawEllipse(c, max(2.0, r * 0.42), max(2.0, r * 0.42))
-    painter.end()
-    return QIcon(pm)
 
 
 class MainWindow(QMainWindow):
@@ -573,7 +550,7 @@ class MainWindow(QMainWindow):
         for mode in THEME_ORDER:
             pal = THEME_REGISTRY[mode.value]
             act_t = QAction(pal.display_name, self, checkable=True)
-            act_t.setIcon(_make_swatch_dot_icon(pal.canvas_bg, pal.symbol_stroke, pal.accent))
+            act_t.setIcon(make_theme_swatch_icon(pal.canvas_bg, pal.symbol_stroke, pal.accent))
             act_t.setChecked(mode == self.theme)
             act_t.triggered.connect(lambda _chk=False, m=mode: self.apply_theme(m))
             self._theme_action_group.addAction(act_t)
@@ -637,6 +614,14 @@ class MainWindow(QMainWindow):
         self.act_show_minimap.setToolTip("Show 160x110 px schematic overview minimap in the bottom-right corner")
         self.act_show_minimap.toggled.connect(self.circuit_view.set_minimap_visible)
         self.view_menu.addAction(self.act_show_minimap)
+
+        self.act_show_quick_strip = QAction("Show &Quick-Place Strip", self, checkable=True)
+        self.act_show_quick_strip.setChecked(True)
+        self.act_show_quick_strip.setToolTip(
+            "Show floating R C L D V I G quick-place strip on the schematic canvas"
+        )
+        self.act_show_quick_strip.toggled.connect(self.circuit_view.set_quick_strip_visible)
+        self.view_menu.addAction(self.act_show_quick_strip)
 
         self.act_live_probe_hud = QAction("&Live Probe HUD (or Hold Shift)", self, checkable=True)
         self.act_live_probe_hud.setChecked(False)
@@ -800,61 +785,104 @@ class MainWindow(QMainWindow):
         self.act_about.triggered.connect(self._show_about_dialog)
         help_menu.addAction(self.act_about)
 
-        # Compact Top Toolbar (sized so Speed dropdown is always visible without overflow)
-        main_tb = QToolBar("Main Toolbar", self)
-        main_tb.setMovable(False)
-        main_tb.addAction(self.act_new)
-        main_tb.addAction(self.act_open)
-        main_tb.addAction(self.act_save)
-        main_tb.addSeparator()
-        main_tb.addAction(self.act_undo)
-        main_tb.addAction(self.act_redo)
-        main_tb.addSeparator()
-        main_tb.addAction(self.act_rotate)
-        main_tb.addAction(self.act_flip)
-        main_tb.addAction(self.act_wire_mode)
-        main_tb.addAction(self.act_junction)
-        main_tb.addAction(self.act_delete)
-        main_tb.addSeparator()
-        main_tb.addAction(self.act_run)
-        main_tb.addAction(self.act_pause)
-        main_tb.addAction(self.act_stop)
-        self.btn_run = main_tb.widgetForAction(self.act_run)
-        self.btn_pause = main_tb.widgetForAction(self.act_pause)
-        self.btn_stop = main_tb.widgetForAction(self.act_stop)
-        main_tb.addWidget(QLabel(" Speed:"))
-        self.speed_combo = QComboBox()
+        # Unified Single-Row Grouped Command Bar
+        self.main_tb = QToolBar("Main Toolbar", self)
+        self.main_tb.setObjectName("MainToolbar")
+        self.main_tb.setMovable(False)
+        self.main_tb.setIconSize(QSize(16, 16))
+        self.main_tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        if self.main_tb.layout() is not None:
+            self.main_tb.layout().setSpacing(2)
+
+        # Group 1: File
+        self.main_tb.addAction(self.act_new)
+        self.main_tb.addAction(self.act_open)
+        self.main_tb.addAction(self.act_save)
+        self.main_tb.addSeparator()
+
+        # Group 2: Edit & Wiring
+        self.main_tb.addAction(self.act_undo)
+        self.main_tb.addAction(self.act_redo)
+        self.main_tb.addSeparator()
+        self.main_tb.addAction(self.act_rotate)
+        self.main_tb.addAction(self.act_flip)
+        self.main_tb.addAction(self.act_wire_mode)
+        self.main_tb.addAction(self.act_junction)
+        self.main_tb.addAction(self.act_delete)
+        self.main_tb.addSeparator()
+
+        # Group 3: Hero Simulation Transport Pill
+        self.sim_transport_pill = QFrame(self.main_tb)
+        self.sim_transport_pill.setObjectName("SimTransportPill")
+        pill_layout = QHBoxLayout(self.sim_transport_pill)
+        pill_layout.setContentsMargins(4, 2, 4, 2)
+        pill_layout.setSpacing(3)
+
+        self.btn_run = QToolButton(self.sim_transport_pill)
+        self.btn_run.setObjectName("HeroRunButton")
+        self.btn_run.setDefaultAction(self.act_run)
+        self.btn_run.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.btn_run.setAutoRaise(True)
+        self.btn_run.setIconSize(QSize(14, 14))
+
+        self.btn_pause = QToolButton(self.sim_transport_pill)
+        self.btn_pause.setObjectName("HeroPauseButton")
+        self.btn_pause.setDefaultAction(self.act_pause)
+        self.btn_pause.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.btn_pause.setAutoRaise(True)
+        self.btn_pause.setFixedSize(28, 26)
+        self.btn_pause.setIconSize(QSize(14, 14))
+
+        self.btn_stop = QToolButton(self.sim_transport_pill)
+        self.btn_stop.setObjectName("HeroStopButton")
+        self.btn_stop.setDefaultAction(self.act_stop)
+        self.btn_stop.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.btn_stop.setAutoRaise(True)
+        self.btn_stop.setFixedSize(28, 26)
+        self.btn_stop.setIconSize(QSize(14, 14))
+
+        self.speed_combo = QComboBox(self.sim_transport_pill)
         self.speed_combo.setToolTip("Select simulation speed relative to real time")
         self.speed_combo.addItem("1x Real-Time", SimulationSpeed.REAL_TIME.value)
         self.speed_combo.addItem("0.1x Slow", SimulationSpeed.SLOW_MOTION.value)
         self.speed_combo.addItem("10x Fast", SimulationSpeed.FAST.value)
-        self.speed_combo.setMinimumWidth(115)
+        self.speed_combo.setMinimumWidth(94)
+        self.speed_combo.setMaximumWidth(114)
         self.speed_combo.currentIndexChanged.connect(self._on_speed_combo_changed)
-        main_tb.addWidget(self.speed_combo)
-        main_tb.addSeparator()
-        self.theme_combo = QComboBox()
+
+        pill_layout.addWidget(self.btn_run)
+        pill_layout.addWidget(self.btn_pause)
+        pill_layout.addWidget(self.btn_stop)
+        pill_layout.addWidget(self.speed_combo)
+        self.main_tb.addWidget(self.sim_transport_pill)
+
+        # Group 4: Expanding Spacer & Right Utilities / Theme Picker
+        tb_spacer = QWidget(self.main_tb)
+        tb_spacer.setMinimumWidth(0)
+        tb_spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.main_tb.addWidget(tb_spacer)
+
+        self.main_tb.addAction(self.act_live_probe_hud)
+        self.main_tb.addAction(self.act_calculators)
+
+        self.theme_combo = QComboBox(self.main_tb)
         self.theme_combo.setObjectName("ThemePickerCombo")
         self.theme_combo.setToolTip("Choose workbench & schematic color theme (Cycle: Ctrl+T)")
         self.theme_combo.setIconSize(QSize(14, 14))
         for mode in THEME_ORDER:
             pal = THEME_REGISTRY[mode.value]
             self.theme_combo.addItem(
-                _make_swatch_dot_icon(pal.canvas_bg, pal.symbol_stroke, pal.accent),
+                make_theme_swatch_icon(pal.canvas_bg, pal.symbol_stroke, pal.accent),
                 pal.display_name,
                 mode.value,
             )
-        self.theme_combo.setMinimumWidth(136)
-        self.theme_combo.setMaximumWidth(168)
+        self.theme_combo.setMinimumWidth(120)
+        self.theme_combo.setMaximumWidth(144)
         self.theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
-        main_tb.addWidget(self.theme_combo)
-        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, main_tb)
+        self.main_tb.addWidget(self.theme_combo)
 
-        self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
-        self.place_tb = QToolBar("Quick Place", self)
-        self.place_tb.setMovable(False)
-        for cid in ("resistor", "capacitor", "inductor", "led", "dc_voltage", "dc_current", "ground"):
-            self.place_tb.addAction(self.place_actions[cid])
-        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.place_tb)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.main_tb)
+        self._refresh_toolbar_icons()
 
     def _build_docks(self) -> None:
         self.setDockOptions(
@@ -1041,23 +1069,53 @@ class MainWindow(QMainWindow):
             if ui.run_visual_role == "active_green":
                 self.btn_run.setStyleSheet(
                     f"background-color: rgba(46, 160, 67, 0.22); "
-                    f"border: 2px solid {green_fg}; color: {green_fg}; font-weight: 700;"
+                    f"border: 1.5px solid {green_fg}; border-radius: 5px; "
+                    f"color: {green_fg}; font-weight: 700; padding: 2px 7px;"
                 )
             elif ui.run_visual_role == "error_red":
                 self.btn_run.setStyleSheet(
-                    f"border: 2px solid {red_fg}; color: {red_fg}; font-weight: 700;"
+                    f"background-color: rgba(248, 81, 73, 0.14); "
+                    f"border: 1.5px solid {red_fg}; border-radius: 5px; "
+                    f"color: {red_fg}; font-weight: 700; padding: 2px 7px;"
                 )
             else:
-                self.btn_run.setStyleSheet("")
+                self.btn_run.setStyleSheet(
+                    f"border-radius: 5px; color: {green_fg}; font-weight: 600; padding: 2px 7px;"
+                )
+            self.act_run.setIcon(
+                make_ui_icon(
+                    "run",
+                    red_fg if ui.run_visual_role == "error_red" else green_fg,
+                    size=16,
+                )
+            )
 
         if self.btn_pause is not None:
             if ui.pause_visual_role == "active_amber":
                 self.btn_pause.setStyleSheet(
                     f"background-color: rgba(210, 153, 34, 0.22); "
-                    f"border: 2px solid {amber_fg}; color: {amber_fg}; font-weight: 700;"
+                    f"border: 1.5px solid {amber_fg}; border-radius: 5px; "
+                    f"color: {amber_fg}; font-weight: 700; padding: 2px 7px;"
                 )
             else:
-                self.btn_pause.setStyleSheet("")
+                self.btn_pause.setStyleSheet("border-radius: 5px; padding: 2px 7px;")
+            self.act_pause.setIcon(
+                make_ui_icon(
+                    "pause",
+                    amber_fg if ui.pause_visual_role == "active_amber" else muted_fg,
+                    size=16,
+                )
+            )
+
+        if self.btn_stop is not None:
+            self.btn_stop.setStyleSheet("border-radius: 5px; padding: 2px 7px;")
+            self.act_stop.setIcon(
+                make_ui_icon(
+                    "stop",
+                    red_fg if ui.stop_enabled else muted_fg,
+                    size=16,
+                )
+            )
 
         self.status_state_indicator.setText(ui.status_indicator_text)
         if ui.status_indicator_role == "running":
@@ -2309,6 +2367,33 @@ class MainWindow(QMainWindow):
         """Convenience alias for `apply_theme(theme)`."""
         self.apply_theme(theme)
 
+    def _refresh_toolbar_icons(self) -> None:
+        """Refresh monochrome vector action icons to match the active theme palette."""
+        theme_pal = get_theme_palette(self.theme)
+        fg = theme_pal.symbol_stroke
+        accent = theme_pal.accent
+        icon_map = (
+            (self.act_new, "new", fg),
+            (self.act_open, "open", fg),
+            (self.act_save, "save", fg),
+            (self.act_undo, "undo", fg),
+            (self.act_redo, "redo", fg),
+            (self.act_rotate, "rotate", fg),
+            (self.act_flip, "flip", fg),
+            (self.act_wire_mode, "wire", accent),
+            (self.act_junction, "junction", fg),
+            (self.act_delete, "delete", fg),
+            (self.act_live_probe_hud, "probe", accent),
+            (self.act_calculators, "calculators", fg),
+            (self.act_auto_bom, "bom", fg),
+            (self.act_zoom_fit, "zoom_fit", fg),
+            (self.act_toggle_theme, "theme", accent),
+            (self.act_report_issue, "report", fg),
+        )
+        for act, name, color in icon_map:
+            if act is not None:
+                act.setIcon(make_ui_icon(name, color, size=18))
+
     def apply_theme(self, theme: ThemeMode | str, *, persist: bool = True) -> None:
         """Apply any supported `ThemeMode` across window chrome, palette icons, and canvas."""
         resolved = resolve_theme_mode(theme)
@@ -2316,9 +2401,11 @@ class MainWindow(QMainWindow):
         palette = get_theme_palette(resolved)
         self.setStyleSheet(build_stylesheet(palette))
         self.circuit_scene.set_theme(resolved)
+        self.circuit_view.set_theme(resolved)
         self.palette_widget.set_theme(resolved)
         if hasattr(self, "problems_dock"):
             self.problems_dock.panel.set_theme(resolved)
+        self._refresh_toolbar_icons()
 
         if hasattr(self, "theme_combo"):
             t_idx = self.theme_combo.findData(resolved.value)

@@ -304,6 +304,7 @@ def test_p2_all_six_themes_switch_cleanly_ltspice_colors_and_persistence(
             leg_path.write_text(json.dumps(raw_copy), encoding="utf-8")
             assert load_document_v2(leg_path).view.theme == legacy_theme
     finally:
+        win.circuit_view.pip_tray.clear_all()
         win.circuit_scene.undo_stack.setClean()
         win._is_closing = True
         win.close()
@@ -323,4 +324,99 @@ def test_p2_all_six_themes_switch_cleanly_ltspice_colors_and_persistence(
         win2.circuit_scene.undo_stack.setClean()
         win2._is_closing = True
         win2.close()
+        qapp.processEvents()
+
+
+def test_p3_command_bar_icons_and_floating_quick_strip(
+    qapp: QApplication, tmp_path
+) -> None:
+    """P3: Single-row grouped Command Bar, Hero Transport Pill, vector icons, and Floating Quick-Place Strip."""
+    from PySide6.QtWidgets import QToolBar
+
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.app.settings import AppSettings
+    from circuitsim.app.themes import ThemeMode
+
+    win = MainWindow(settings=AppSettings(data_dir=tmp_path / "app_data"))
+    try:
+        win.resize(1280, 800)
+        win.show()
+        qapp.processEvents()
+
+        # Single grouped toolbar; redundant 3rd-row place_tb removed
+        toolbars = win.findChildren(QToolBar)
+        assert len(toolbars) == 1
+        assert not hasattr(win, "place_tb")
+        assert hasattr(win, "sim_transport_pill")
+        assert win.sim_transport_pill.objectName() == "SimTransportPill"
+
+        # Every primary toolbar action has a non-null vector QIcon
+        primary_actions = (
+            win.act_new,
+            win.act_open,
+            win.act_save,
+            win.act_undo,
+            win.act_redo,
+            win.act_rotate,
+            win.act_flip,
+            win.act_wire_mode,
+            win.act_junction,
+            win.act_delete,
+            win.act_run,
+            win.act_pause,
+            win.act_stop,
+            win.act_live_probe_hud,
+            win.act_calculators,
+        )
+        for act in primary_actions:
+            assert not act.icon().isNull(), f"Missing icon on {act.text()}"
+
+        # Floating Quick-Place Strip visible inside viewport top-left
+        strip = win.circuit_view.quick_strip
+        assert strip.isVisible()
+        assert strip.parent() is win.circuit_view.viewport()
+        assert len(strip.buttons) == 7
+
+        # Clicking "R" starts resistor placement & esc/toggle hides strip
+        strip.buttons["resistor"].click()
+        qapp.processEvents()
+        assert win.circuit_view.placing_component_type == "resistor"
+        assert strip.buttons["resistor"].isChecked()
+        win.circuit_view.cancel_component_placement()
+        qapp.processEvents()
+        assert win.circuit_view.placing_component_type is None
+
+        # Non-overlapping with minimap & PiP tray at 1280x800
+        from PySide6.QtCore import QPointF
+
+        osc = win.circuit_scene.place_new_component("oscilloscope", QPointF(0.0, 0.0))
+        dso_dlg = win.open_dso_dialog_for_item(osc)
+        win.minimize_instrument_to_pip(dso_dlg)
+        win.act_show_minimap.setChecked(True)
+        win.circuit_view._reposition_minimap()
+        qapp.processEvents()
+        assert win.circuit_view._minimap.isVisible()
+        assert win.circuit_view.pip_tray.isVisible()
+        assert not strip.geometry().intersects(win.circuit_view._minimap.geometry())
+        assert not strip.geometry().intersects(win.circuit_view.pip_tray.geometry())
+
+        # Quick-place toggle action in View menu works
+        win.act_show_quick_strip.setChecked(False)
+        qapp.processEvents()
+        assert not strip.isVisible()
+        win.act_show_quick_strip.setChecked(True)
+        qapp.processEvents()
+        assert strip.isVisible()
+
+        # Recolors cleanly across themes and stays unclipped at 1024x768
+        win.apply_theme(ThemeMode.RETRO_CRT)
+        win.resize(1024, 768)
+        qapp.processEvents()
+        assert win.speed_combo.isVisible()
+        assert win.theme_combo.isVisible()
+    finally:
+        win.circuit_view.pip_tray.clear_all()
+        win.circuit_scene.undo_stack.setClean()
+        win._is_closing = True
+        win.close()
         qapp.processEvents()
