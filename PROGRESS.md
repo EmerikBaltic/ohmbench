@@ -731,6 +731,40 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `M6` | Persistent User Custom Parts Library (`My Custom Parts` palette + Import/Export) | `[x]` | Done (`13 passed in 3.06s`) |
 | `GATE M` | Phase M regression verification & `checkpoint/M-done` tag | `[x]` | Done (`43 passed in 8.06s`; zero Qt imports in Qt-free layers; post-sweep fixes: synced `Voltmeter`/`Ammeter` `mode` & `measurement_mode` in `meters.py`/`circ_serializer.py`, updated `tests/test_logic_gates_ui_and_io.py:94,145` for intentional `M4` `logic_probe` catalog addition to `"Logic Gates"`) |
 
+## PHASE N QUEUE (PALETTE DEDUP, FLOATING PiP INSTRUMENTS, NET LABELS & NOTES, DSO FFT/THD, MONTE CARLO & E24, HOVER PROBE & CIRCUIT DOCTOR)
+
+| Item | Description | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| `N0` | Create `phase-n-pro-workbench` branch, Phase N queue in `PROGRESS.md` & `tests/test_n_pro_workbench.py` | `[x]` | Done |
+| `N1` | Palette deduplication (single-home catalog hygiene) | `[x]` | Done (`32 passed in 4.03s`) |
+| `N2` | Floating PiP instrument tray (`OSC1` & `FG1`) | `[x]` | Done (`10 passed in 2.97s`) |
+| `N3` | Named net labels (`NetLabel`) & canvas sticky notes (`SchematicNoteItem`) | `[x]` | Done (`36 passed in 6.03s`) |
+| `N4` | DSO-1062D real-time FFT spectrum analyzer + THD % (`MATH MENU`) | `[x]` | Done (`17 passed in 5.54s`) |
+| `N5` | 1-click Monte Carlo tolerance analyzer & E12/E24 standard value snap | `[x]` | Done (`6 passed in 2.38s`) |
+| `N6` | Live hover-probe HUD & smart Circuit Doctor rules | `[x]` | Done (`13 passed in 3.72s`) |
+| `GATE N` | Phase N regression verification & `checkpoint/N-done` tag | `[x]` | Done (`20+31+43=94` passed across Phase N/M/J/Logic/G/H/Problems/IO suites; zero Qt imports in Qt-free layers; fixed `Key_T` shortcut precedence over rebound shortcuts) |
+
+## PHASE O QUEUE (NET LABEL UX FIX, OHMBENCH APP ICON & HIDPI SHARP PALETTE ICONS, JELLYBEAN PART LIBRARY, PUSH-BUTTON/SPDT/CENTER-TAP XFMR, LAB REPORT EXPORT & BOM, BODE METRICS & EE CALCULATORS)
+
+| Item | Description | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| `O0` | Create `phase-o-community-suite` branch, Phase O queue in `PROGRESS.md` & `tests/test_o_community_suite.py` | `[x]` | Done |
+| `O1` | `NetLabel` double-click properties / renaming, peer match counter & built-in explanation | `[x]` | Done (`9 passed in 2.69s`) |
+| `O2` | Custom Ohmbench app icon (`ohmbench.svg`/`.ico`) & razor-sharp 3× HiDPI palette icons | `[x]` | Done (`32 passed in 4.15s`) |
+| `O2b` | Hotfix palette icon sizing (`40×22` @ 3× DPR), CoM centering & `QTreeWidget` row height alignment (`30 px`) | `[x]` | Done (`25 passed in 4.11s` across `test_o_community_suite`, `test_n_pro_workbench`, `test_led_symbol_and_palette`) |
+| `O3` | Built-in real-world "Jellybean" component preset library (`part_presets.py` & `QuickValueDialog`) | `[x]` | Done (`17 passed in 4.70s`) |
+| `O4` | Momentary Push-Button (`NO`/`NC`), 3-pin SPDT toggle switch & 5-pin center-tap transformer | `[x]` | Done (`12 passed in 3.39s`) |
+| `O5` | 1-click lab report exporter (clean light-paper PNG/SVG/clipboard) & auto BOM | `[x]` | Done (`10 passed in 2.53s`) |
+| `O6` | Bode plot auto-metrics (`−3 dB`, BW, margins) & modeless EE pocket calculators | `[x]` | Done (`12 passed in 2.67s`) |
+| `O7` | DSO-1062D 60 FPS rendering, sub-sample zero-jitter trigger & timebase-adaptive peak-detect ingestion | `[x]` | Done (`42 passed in 9.50s` across `test_j_dso_and_release`, `test_scope_core`, `test_scope_core_exact`, `test_n_pro_workbench`; `40 passed in 21.13s` across `test_simulation_session_and_step2c`, `test_scope_performance`, `test_o_community_suite`, `test_i_advanced_workbench`) |
+| `O7c` | Fix `Counter4Bit` float-to-bitwise `TypeError` on file open / `stop_simulation()` and preserve `int` parameters across serializer & editors | `[x]` | Done (`52 passed in 8.17s` across `test_o_community_suite`, `test_h_workbench_expansion`, `test_circ_io`; `16 passed in 2.65s` across `test_i_advanced_workbench`, `test_f11_mixed_signal_mcu`) |
+| `O7d+O7e` | Fix DSO-1062D continuous 12-div trigger lock, eliminate boundary-duplicate buffer wipes (`Auto` / `---- Hz` drops), prevent coarse `SimulationFrame` mixing & fix `RUN/STOP` pause/resume trace deformation | `[x]` | Done (`66 passed in 16.07s` across `test_j_dso_and_release`, `test_scope_core`, `test_scope_core_exact`, `test_simulation_session_and_step2c`, `test_o_community_suite`; zero Qt imports in Qt-free layers) |
+| `O7f` | Fix DSO-1062D `AUTO SET` optimal `1-2-5` timebase via 3-tier `estimate_signal_frequency()` (`< 2`-cycle & FFT fallbacks) + circuit-source hint & lag-free coalesced `45 ms` `SEC/DIV` scrubbing (`skip_readouts` fast path + clamped worker `dt`) | `[x]` | Done (`50 passed in 10.90s` across `test_j_dso_and_release`, `test_scope_core`, `test_scope_core_exact`, `test_o_community_suite`; `32 passed in 16.68s` across `test_m_workbench_final`, `test_n_pro_workbench`, `test_simulation_session_and_step2c`; zero Qt imports in `scope/dso_engine.py`) |
+| `O8` | Placeable Benchtop RLC / LCR Meter (`rlc_meter`, `LCR1`), Qt-free active impedance analyzer & front-panel dialog | `[x]` | Done (`49 passed in 13.72s` across `test_o_community_suite`, `test_n_pro_workbench`, `test_circ_io`; `9 passed in 2.73s` across `test_f12_pinout_overlay`, `test_m_workbench_final`; zero Qt imports across `components/rlc_meter.py` and `engine/rlc_meter.py`) |
+| `GATE O` | Phase O regression verification & `checkpoint/O-done` tag | `[x]` | Done (`21+25+45=91` passed across `test_o_community_suite`, `test_n_pro_workbench`, `test_m_workbench_final`, `test_app_info`, `test_led_symbol_and_palette`, `test_f9_share_kicad_export`, `test_f6_instruments_and_ac`, `test_i_advanced_workbench`, `test_circ_io`, `test_led_stray_background_and_bounding_rect`; zero Qt imports across `components/`, `engine/`, `scope/`, `io/`, `wiring/`) |
+
+
+
 
 
 

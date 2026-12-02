@@ -32,6 +32,7 @@ from circuitsim.canvas.symbol_geometry import (
 )
 from circuitsim.components.base import Component
 from circuitsim.components.ground import Ground
+from circuitsim.components.net_label import NetLabel
 from circuitsim.engine.netlist import Circuit
 from circuitsim.wiring.model import (
     Attachment,
@@ -155,6 +156,12 @@ def build_circuit(
         norm_lbl = str(getattr(junc, "net_label", "") or "").strip().upper()
         if norm_lbl:
             label_keys.setdefault(norm_lbl, []).append(JunctionRef(junc.id))
+
+    for comp in components:
+        if isinstance(comp, NetLabel):
+            norm_nl = comp.normalized_net_name
+            if norm_nl and "pin" in terminals.get(comp.name, ()):
+                label_keys.setdefault(norm_nl, []).append(TerminalRef(comp.name, "pin"))
 
     for norm_lbl, keys in label_keys.items():
         if len(keys) >= 2:

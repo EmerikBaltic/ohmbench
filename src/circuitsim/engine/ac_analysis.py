@@ -9,6 +9,7 @@ import numpy as np
 
 from circuitsim.components.bjt import BJTBase
 from circuitsim.components.capacitor import Capacitor
+from circuitsim.components.center_tap_transformer import CenterTapTransformer
 from circuitsim.components.diode import Diode
 from circuitsim.components.ground import Ground
 from circuitsim.components.inductor import Inductor
@@ -20,17 +21,21 @@ from circuitsim.components.mcu import MCUBlock
 from circuitsim.components.meters import Ammeter, Voltmeter
 from circuitsim.components.mosfet import MOSFETBase
 from circuitsim.components.ne555 import NE555
+from circuitsim.components.net_label import NetLabel
 from circuitsim.components.opamp import OpAmp
 from circuitsim.components.oscilloscope import Oscilloscope
 from circuitsim.components.potentiometer import Potentiometer
 from circuitsim.components.power import Fuse, SPDTRelay, Transformer
+from circuitsim.components.push_button import PushButton
 from circuitsim.components.resistor import Resistor
+from circuitsim.components.rlc_meter import RLCMeter
 from circuitsim.components.sequential import DigitalSequentialBlock
 from circuitsim.components.sources import (
     ACVoltageSource,
     DCCurrentSource,
     DCVoltageSource,
 )
+from circuitsim.components.spdt_switch import SPDTSwitch
 from circuitsim.components.switch import Switch
 from circuitsim.engine.errors import CircuitError
 from circuitsim.engine.netlist import Circuit
@@ -263,9 +268,9 @@ def run_ac_sweep(
             mat_y[idx, idx] += eff_gmin
 
         for comp in circuit.flat_components():
-            if isinstance(comp, Ground) or isinstance(comp, DCCurrentSource):
+            if isinstance(comp, (Ground, NetLabel)) or isinstance(comp, DCCurrentSource):
                 continue
-            if isinstance(comp, (Resistor, Fuse, Lightbulb, Voltmeter, Ammeter)):
+            if isinstance(comp, (Resistor, RLCMeter, Fuse, Lightbulb, Voltmeter, Ammeter)):
                 if isinstance(comp, (Voltmeter, Ammeter)) and comp.is_ideal:
                     continue
                 _stamp_complex_admittance(
@@ -276,7 +281,7 @@ def run_ac_sweep(
                 _stamp_complex_admittance(
                     mat_y, node_to_idx, comp.nodes[0], comp.nodes[1], complex(g_lin)
                 )
-            elif isinstance(comp, Transformer):
+            elif isinstance(comp, (Transformer, CenterTapTransformer)):
                 y_mat = comp.ac_admittance_matrix(omega)
                 idxs = [node_to_idx.get(n) for n in comp.nodes]
                 for r_i, row_idx in enumerate(idxs):
@@ -285,7 +290,7 @@ def run_ac_sweep(
                     for c_j, col_idx in enumerate(idxs):
                         if col_idx is not None:
                             mat_y[row_idx, col_idx] += y_mat[r_i][c_j]
-            elif isinstance(comp, (BJTBase, MOSFETBase, OpAmp, NE555, SPDTRelay)):
+            elif isinstance(comp, (BJTBase, MOSFETBase, OpAmp, NE555, SPDTRelay, SPDTSwitch)):
                 g_mat, _ = comp.companion_stamp()
                 idxs = [node_to_idx.get(n) for n in comp.nodes]
                 for r_i, row_idx in enumerate(idxs):
@@ -294,7 +299,7 @@ def run_ac_sweep(
                     for c_j, col_idx in enumerate(idxs):
                         if col_idx is not None:
                             mat_y[row_idx, col_idx] += g_mat[r_i][c_j]
-            elif isinstance(comp, Switch):
+            elif isinstance(comp, (Switch, PushButton)):
                 y_sw = complex(comp.conductance)
                 if getattr(comp, "c_parasitic", 0.0) > 0.0:
                     y_sw += 1j * omega * comp.c_parasitic
@@ -409,3 +414,140 @@ def run_ac_sweep(
         gamma=gamma_arr,
         dc_operating_point=dc_res,
     )
+
+
+@dataclass(frozen=True)
+class BodeMetrics:
+    """Automatic `-3 dB` cutoff, bandwidth, and stability-margin metrics from a Bode sweep."""
+
+    peak_gain_db: float
+    peak_freq_hz: float
+    f_low_3db_hz: float | None
+    f_high_3db_hz: float | None
+    bandwidth_hz: float | None
+    unity_gain_freq_hz: float | None
+    phase_margin_deg: float | None
+    gain_margin_db: float | None
+    classification: str
+
+
+def _log_interp_crossing(
+    f0: float, y0: float, f1: float, y1: float, target: float
+) -> float:
+    if f0 <= 0.0 or f1 <= 0.0:
+        return float(0.5 * (f0 + f1))
+    if y1 == y0:
+        return float(math.sqrt(f0 * f1))
+    t = max(0.0, min(1.0, (target - y0) / (y1 - y0)))
+    log_f = (1.0 - t) * math.log10(f0) + t * math.log10(f1)
+    return float(10.0**log_f)
+
+
+def _linear_interp(f0: float, y0: float, f1: float, y1: float, f_cross: float) -> float:
+    if f0 <= 0.0 or f1 <= 0.0 or f1 == f0:
+        return float(0.5 * (y0 + y1))
+    t = max(0.0, min(1.0, (math.log10(f_cross) - math.log10(f0)) / (math.log10(f1) - math.log10(f0))))
+    return float(y0 + t * (y1 - y0))
+
+
+def compute_bode_metrics(
+    frequencies_hz: np.ndarray | Iterable[float],
+    mag_db: np.ndarray | Iterable[float],
+    phase_deg: np.ndarray | Iterable[float],
+) -> BodeMetrics:
+    """Compute `-3.01 dB` cutoffs, bandwidth, and gain/phase margins using log-frequency interpolation."""
+    freqs = np.asarray(frequencies_hz, dtype=np.float64)
+    db = np.asarray(mag_db, dtype=np.float64)
+    raw_phase = np.asarray(phase_deg, dtype=np.float64)
+    if freqs.size == 0 or db.size != freqs.size or raw_phase.size != freqs.size:
+        raise ValueError("Bode arrays must be non-empty and equal length.")
+
+    # Ensure sorted ascending frequency order
+    if freqs.size > 1 and np.any(np.diff(freqs) < 0.0):
+        order = np.argsort(freqs)
+        freqs = freqs[order]
+        db = db[order]
+        raw_phase = raw_phase[order]
+
+    phase = np.rad2deg(np.unwrap(np.deg2rad(raw_phase)))
+    peak_idx = int(np.argmax(db))
+    peak_db = float(db[peak_idx])
+    peak_f = float(freqs[peak_idx])
+    target_db = peak_db - 20.0 * math.log10(math.sqrt(2.0))  # -3.0103 dB
+
+    # Lower -3 dB cutoff: search left of peak toward DC
+    f_low: float | None = None
+    for i in range(peak_idx - 1, -1, -1):
+        d0, d1 = float(db[i]), float(db[i + 1])
+        if (d0 <= target_db <= d1) or (d1 <= target_db <= d0):
+            f_low = _log_interp_crossing(float(freqs[i]), d0, float(freqs[i + 1]), d1, target_db)
+            break
+
+    # Upper -3 dB cutoff: search right of peak toward high frequencies
+    f_high: float | None = None
+    for i in range(peak_idx, freqs.size - 1):
+        d0, d1 = float(db[i]), float(db[i + 1])
+        if (d0 >= target_db >= d1) or (d1 >= target_db >= d0):
+            f_high = _log_interp_crossing(float(freqs[i]), d0, float(freqs[i + 1]), d1, target_db)
+            break
+
+    if f_low is not None and f_high is not None:
+        bw: float | None = float(max(0.0, f_high - f_low))
+        kind = "bandpass"
+    elif f_high is not None:
+        bw = float(f_high)
+        kind = "lowpass"
+    elif f_low is not None:
+        bw = None
+        kind = "highpass"
+    else:
+        bw = None
+        kind = "allpass"
+
+    # Unity-gain (0 dB) frequency & Phase Margin
+    f_unity: float | None = None
+    pm_deg: float | None = None
+    for i in range(freqs.size - 1):
+        d0, d1 = float(db[i]), float(db[i + 1])
+        if (d0 >= 0.0 >= d1) or (d0 <= 0.0 <= d1):
+            if d0 == d1:
+                continue
+            f_u = _log_interp_crossing(float(freqs[i]), d0, float(freqs[i + 1]), d1, 0.0)
+            phi_u = _linear_interp(
+                float(freqs[i]), float(phase[i]), float(freqs[i + 1]), float(phase[i + 1]), f_u
+            )
+            f_unity = f_u
+            # Normalize phase modulo 360 into (-360, 0] for standard PM = 180 + phase
+            while phi_u > 0.0:
+                phi_u -= 360.0
+            while phi_u <= -360.0:
+                phi_u += 360.0
+            pm_deg = 180.0 + phi_u
+            break
+
+    # Gain Margin at -180 deg phase crossing
+    gm_db: float | None = None
+    for i in range(freqs.size - 1):
+        p0, p1 = float(phase[i]), float(phase[i + 1])
+        if (p0 >= -180.0 >= p1) or (p0 <= -180.0 <= p1):
+            if p0 == p1:
+                continue
+            f_180 = _log_interp_crossing(float(freqs[i]), p0, float(freqs[i + 1]), p1, -180.0)
+            mag_180 = _linear_interp(
+                float(freqs[i]), float(db[i]), float(freqs[i + 1]), float(db[i + 1]), f_180
+            )
+            gm_db = -mag_180
+            break
+
+    return BodeMetrics(
+        peak_gain_db=peak_db,
+        peak_freq_hz=peak_f,
+        f_low_3db_hz=f_low,
+        f_high_3db_hz=f_high,
+        bandwidth_hz=bw,
+        unity_gain_freq_hz=f_unity,
+        phase_margin_deg=pm_deg,
+        gain_margin_db=gm_db,
+        classification=kind,
+    )
+

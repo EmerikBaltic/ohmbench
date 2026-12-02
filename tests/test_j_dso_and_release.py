@@ -880,3 +880,538 @@ def test_l2_65k_decimation_no_hang_and_sec_per_div_speed(qapp) -> None:
         data=np.column_stack([np.full(10, 5.0), np.zeros(10)]),
     )
     dlg.on_sample_block(late_block)
+
+
+def test_o7_subsample_trigger_eliminates_horizontal_jitter() -> None:
+    """O7: Sub-sample linear trigger interpolation keeps crossing locked at x_norm=0.5 across half-sample shift."""
+    from circuitsim.scope.dso_engine import DSOState, process_dso_capture
+
+    dt = 500e-6  # 20 samples per cycle at 100 Hz
+    t_a = np.arange(0.0, 0.24, dt, dtype=np.float64)
+    t_b = t_a + 0.5 * dt
+    ch1_a = 5.0 * np.sin(2.0 * np.pi * 100.0 * t_a)
+    ch1_b = 5.0 * np.sin(2.0 * np.pi * 100.0 * t_b)
+    zeros = np.zeros_like(t_a)
+
+    state = DSOState()
+    state.horizontal.sec_per_div = 5e-3
+    state.horizontal.position_s = 0.0
+    state.trigger.source = "CH1"
+    state.trigger.slope = "RISING"
+    state.trigger.level_v = 0.0
+    state.trigger.mode = "AUTO"
+
+    frame_a = process_dso_capture(t_a, ch1_a, zeros, None, state)
+    frame_b = process_dso_capture(t_b, ch1_b, zeros, None, state)
+
+    def _center_crossing_x(frame) -> float:
+        x = frame.ch1_x_norm
+        v = frame.ch1_v
+        rises = np.flatnonzero((v[:-1] < 0.0) & (v[1:] >= 0.0))
+        assert len(rises) >= 1
+        x_cross = []
+        for idx in rises:
+            dv = float(v[idx + 1] - v[idx])
+            frac = (-float(v[idx]) / dv) if abs(dv) >= 1e-15 else 0.0
+            frac = max(0.0, min(1.0, frac))
+            x_cross.append(float(x[idx] + frac * (x[idx + 1] - x[idx])))
+        return min(x_cross, key=lambda xv: abs(xv - 0.5))
+
+    cx_a = _center_crossing_x(frame_a)
+    cx_b = _center_crossing_x(frame_b)
+    assert cx_a == pytest.approx(0.5, abs=0.002)
+    assert cx_b == pytest.approx(0.5, abs=0.002)
+
+
+def test_o7_slow_timebase_1s_div_fills_all_12_divisions_without_truncation() -> None:
+    """O7: Peak-detect ingestion preserves >= 12 s history and 2 Hz / 10 Vpp metrics at 1 s/div."""
+    from circuitsim.scope.dso_engine import DSORingBuffer, DSOState, process_dso_capture
+
+    buf = DSORingBuffer(capacity=65536)
+    buf.set_timebase(1.0)
+
+    dt = 50e-6
+    total_samples = 300_000  # 15.0 seconds at 50 us
+    chunk_size = 320  # 16 ms chunks
+    freq_hz = 2.0
+
+    for start in range(0, total_samples, chunk_size):
+        end = min(total_samples, start + chunk_size)
+        idx = np.arange(start, end, dtype=np.float64)
+        t_chunk = idx * dt
+        phase = np.sin(2.0 * np.pi * freq_hz * t_chunk)
+        ch1_chunk = np.where(phase >= 0.0, 5.0, -5.0)
+        zeros = np.zeros_like(t_chunk)
+        buf.append_block(t_chunk, ch1_chunk, zeros, zeros)
+
+    t_snap, c1_snap, c2_snap, ext_snap = buf.snapshot()
+    assert len(t_snap) <= 65538
+    assert float(t_snap[-1] - t_snap[0]) >= 12.0
+    assert bool(np.all(np.diff(t_snap) > 0.0))
+
+    state = DSOState()
+    state.horizontal.sec_per_div = 1.0
+    state.trigger.mode = "AUTO"
+    frame = process_dso_capture(t_snap, c1_snap, c2_snap, ext_snap, state)
+
+    assert frame.roll_mode is True
+    assert float(frame.ch1_x_norm[0]) <= 0.02
+    assert float(frame.ch1_x_norm[-1]) >= 0.98
+    assert frame.ch1_meas.v_pp == pytest.approx(10.0, abs=0.2)
+    assert frame.ch1_meas.freq_hz == pytest.approx(2.0, rel=0.05)
+
+
+def test_o7_60fps_cached_graticule_and_throttled_frame_speed(qapp) -> None:
+    """O7: Cached static graticule pixmap, 16 ms refresh cadence, and < 16 ms fast-path frame + paint."""
+    import ast
+    from pathlib import Path
+    import time
+
+    from circuitsim.app.dso_panel import DSOOscilloscopeDialog
+    from circuitsim.app.sim_worker import _SessionThreadWorker
+    from circuitsim.components import Oscilloscope
+    from circuitsim.scope.dso_engine import process_dso_capture
+
+    # Verify dso_engine remains 100% Qt-free
+    eng_path = Path(__file__).resolve().parent.parent / "src" / "circuitsim" / "scope" / "dso_engine.py"
+    tree = ast.parse(eng_path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not alias.name.startswith(("PySide6", "PyQt")), alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            assert not node.module.startswith(("PySide6", "PyQt")), node.module
+
+    worker = _SessionThreadWorker()
+    assert worker.tick_interval_ms == 16
+
+    dlg = DSOOscilloscopeDialog(Oscilloscope("OSC1"))
+    dlg.screen_widget.resize(700, 460)
+    try:
+        assert dlg._refresh_timer.interval() == 16
+
+        t_65k = np.linspace(0.0, 0.12, 65536, dtype=np.float64)
+        ch1_65k = 5.0 * np.sin(2.0 * np.pi * 50.0 * t_65k)
+        zeros_65k = np.zeros_like(t_65k)
+        dlg.load_ring_buffer(t_65k, ch1_65k, zeros_65k, zeros_65k)
+
+        t_buf, c1_buf, c2_buf, ext_buf = dlg._ring_buffer.ordered_arrays()
+        dlg.latest_frame = process_dso_capture(
+            t_buf,
+            c1_buf,
+            c2_buf,
+            ext_buf,
+            dlg.state,
+            prev_frame=dlg._latest_frame,
+            compute_measurements=True,
+            compute_fft=True,
+        )
+        dlg._sync_ui_from_state()
+        dlg.screen_widget.grab()
+
+        cached_pm = dlg.screen_widget._graticule_cache
+        build_count = dlg.screen_widget._graticule_build_count
+        assert cached_pm is not None
+        assert build_count >= 1
+
+        t0 = time.perf_counter()
+        for _ in range(10):
+            t_buf, c1_buf, c2_buf, ext_buf = dlg._ring_buffer.ordered_arrays()
+            dlg.latest_frame = process_dso_capture(
+                t_buf,
+                c1_buf,
+                c2_buf,
+                ext_buf,
+                dlg.state,
+                prev_frame=dlg._latest_frame,
+                compute_measurements=False,
+                compute_fft=False,
+            )
+            dlg._sync_ui_from_state()
+            dlg.screen_widget.grab()
+        avg_ms = ((time.perf_counter() - t0) / 10.0) * 1000.0
+
+        assert dlg.screen_widget._graticule_cache is cached_pm
+        assert dlg.screen_widget._graticule_build_count == build_count
+        assert dlg.screen_widget.last_rendered_point_counts["CH1"] <= 1450
+        assert avg_ms < 16.0, f"Average fast-path frame + grab took {avg_ms:.2f} ms (>= 16.0 ms)"
+    finally:
+        dlg.close()
+        qapp.processEvents()
+
+
+def test_o7d_continuous_10khz_at_20us_div_never_erases_or_drops_to_auto(qapp) -> None:
+    """O7d: Boundary duplicates + interleaved SimulationFrames never wipe _ring_buffer or drop Trig'd."""
+    from circuitsim.app.dso_panel import DSOOscilloscopeDialog
+    from circuitsim.components import ACVoltageSource, Ground, Oscilloscope, Resistor
+    from circuitsim.engine.simulation_session import SimulationFrame, SimulationState
+    from circuitsim.scope.capture import SampleBlock
+    from circuitsim.scope.dso_engine import format_dso_scale_value
+
+    assert format_dso_scale_value(-1.2e-15, "V") == "0 V"
+
+    circuit = Circuit()
+    circuit.add(ACVoltageSource("V1", "n_sig", "0", amplitude=5.0, frequency=10_000.0, dc_offset=0.0))
+    circuit.add(Resistor("R1", "n_sig", "0", resistance=1000.0))
+    circuit.add(Ground("G1", "0"))
+    osc = Oscilloscope("OSC1", node_ch1="n_sig", node_gnd="0")
+    circuit.add(osc)
+    circuit.validate_topology()
+
+    dlg = DSOOscilloscopeDialog(osc, timebase_changed_callback=lambda: None)
+    dlg.screen_widget.resize(700, 460)
+    try:
+        dlg.state.horizontal.sec_per_div = 20e-6
+        dlg.state.trigger.mode = "AUTO"
+        dlg.state.trigger.level_v = -1e-16  # Should format cleanly as "0 V", never "-0 pV"
+        dlg._sync_ring_timebase()
+
+        dt = 0.2e-6
+        steps_per_block = 150  # 30 us per block
+        freq_hz = 10_000.0
+        t_cur = 0.0
+
+        for idx in range(35):
+            # Include deliberate exact boundary overlap (t0 == previous last_t) after chunk 0
+            n_pts = steps_per_block + (1 if idx > 0 else 0)
+            t_vec = (t_cur - (dt if idx > 0 else 0.0)) + np.arange(n_pts, dtype=np.float64) * dt
+            v1 = 5.0 * np.sin(2.0 * np.pi * freq_hz * t_vec)
+            v0 = np.zeros_like(t_vec)
+
+            # Deliver an interleaved coarse SimulationFrame slightly ahead of SampleBlock
+            frame_msg = SimulationFrame(
+                generation=1,
+                state=SimulationState.RUNNING,
+                sim_time=float(t_vec[-1]),
+                dt=dt,
+                speed_ratio=1.0,
+                node_voltages={"n_sig": float(v1[-1]), "0": 0.0},
+            )
+            dlg.on_simulation_frame(frame_msg)
+
+            block = SampleBlock(
+                t0=float(t_vec[0]),
+                dt=dt,
+                node_names=("n_sig", "0"),
+                data=np.column_stack([v1, v0]),
+            )
+            dlg.on_sample_block(block)
+            dlg._flush_dirty_frame(force_readouts=(idx % 4 == 0))
+            t_cur = float(t_vec[-1]) + dt
+
+            t_snap, _, _, _ = dlg._ring_buffer.snapshot()
+            assert bool(np.all(np.diff(t_snap) > 0.0))
+            assert dlg._ring_buffer._bucket_dt <= (12.0 * 20e-6) / 1000.0 + 1e-15
+
+            if t_cur >= 240e-6 + 100e-6:
+                f = dlg.latest_frame
+                assert f is not None
+                assert f.roll_mode is False
+                assert f.triggered is True
+                assert f.trigger_status == "Trig'd"
+                assert float(f.ch1_x_norm[0]) <= 0.01
+                assert float(f.ch1_x_norm[-1]) >= 0.99
+                assert f.trig_freq_hz == pytest.approx(10_000.0, rel=0.02)
+                assert float(np.max(np.diff(f.times_rel_s))) <= 0.5e-6
+
+        dlg.screen_widget.grab()
+        assert dlg.trig_lvl_readout.text() == "0 V"
+        assert format_dso_scale_value(dlg.state.trigger.level_v, "V") == "0 V"
+    finally:
+        dlg.close()
+        qapp.processEvents()
+
+
+def test_o7e_pause_resume_run_stop_keeps_smooth_waveform_and_live_rendering(qapp) -> None:
+    """O7e: RUN/STOP pause -> forward sim advance -> resume stays Trig'd with smooth sub-us samples."""
+    from circuitsim.app.dso_panel import DSOOscilloscopeDialog
+    from circuitsim.components import ACVoltageSource, Ground, Oscilloscope, Resistor
+    from circuitsim.engine.simulation_session import SimulationSession
+    from circuitsim.scope.capture import SampleBlock
+
+    circuit = Circuit()
+    circuit.add(ACVoltageSource("V1", "n_ch1", "0", amplitude=5.0, frequency=10_000.0, dc_offset=0.0))
+    circuit.add(ACVoltageSource("V2", "n_ch2", "0", amplitude=2.5, frequency=10_000.0, dc_offset=0.0))
+    circuit.add(Resistor("R1", "n_ch1", "0", resistance=1000.0))
+    circuit.add(Resistor("R2", "n_ch2", "0", resistance=1000.0))
+    circuit.add(Ground("G1", "0"))
+    osc = Oscilloscope("OSC1", node_ch1="n_ch1", node_ch2="n_ch2", node_gnd="0")
+    circuit.add(osc)
+    circuit.validate_topology()
+
+    timebase_syncs: list[float] = []
+    session = SimulationSession(circuit=circuit)
+    session.set_timebase(20e-6, points_per_div=100)
+
+    dlg = DSOOscilloscopeDialog(
+        osc,
+        timebase_changed_callback=lambda: timebase_syncs.append(float(dlg.state.horizontal.sec_per_div)),
+        is_simulation_running_provider=lambda: True,
+    )
+    dlg.screen_widget.resize(700, 460)
+    try:
+        dlg.state.horizontal.sec_per_div = 20e-6
+        dlg.state.trigger.mode = "AUTO"
+        dlg.state.trigger.level_v = 0.0
+        dlg._sync_ring_timebase()
+
+        session.attach_scope_sink(dlg)
+        session.start()
+
+        # Pre-pause stream: ~500 us at 0.2 us step
+        for _ in range(10):
+            session.step_chunk(steps=250, dt=0.2e-6)
+            dlg._flush_dirty_frame(force_readouts=True)
+
+        f_pre = dlg.latest_frame
+        assert f_pre is not None
+        assert f_pre.trigger_status == "Trig'd"
+        assert float(np.max(np.diff(f_pre.times_rel_s))) <= 0.5e-6
+
+        # Pause DSO (Stop)
+        dlg.btn_run_stop.click()
+        qapp.processEvents()
+        assert dlg.state.running is False
+        assert dlg.latest_frame is not None
+        assert dlg.latest_frame.trigger_status == "Stop"
+
+        # Advance background simulation by 0.5 s while paused
+        for _ in range(10):
+            session.step_chunk(steps=500, dt=1e-4)
+
+        # Resume DSO (Run)
+        sync_before = len(timebase_syncs)
+        dlg.btn_run_stop.click()
+        qapp.processEvents()
+        assert dlg.state.running is True
+        assert dlg._refresh_timer.isActive() is True
+        assert len(timebase_syncs) > sync_before
+
+        # First post-resume partial chunk (~30 us) must NOT flash blank right edge / Auto
+        session.step_chunk(steps=150, dt=0.2e-6)
+        dlg._flush_dirty_frame(force_readouts=True)
+        assert dlg.latest_frame is not None
+        assert dlg.latest_frame.trigger_status == "Trig'd"
+
+        # Complete full 12-div post-resume refill (> 300 us at 0.2 us step)
+        for _ in range(12):
+            session.step_chunk(steps=150, dt=0.2e-6)
+            dlg._flush_dirty_frame(force_readouts=True)
+
+        f_post = dlg.latest_frame
+        assert f_post is not None
+        assert f_post.trigger_status == "Trig'd"
+        assert f_post.roll_mode is False
+        assert f_post.trig_freq_hz == pytest.approx(10_000.0, rel=0.02)
+        assert f_post.ch1_meas.v_pp == pytest.approx(10.0, abs=0.2)
+        assert f_post.ch2_meas.v_pp == pytest.approx(5.0, abs=0.2)
+        assert float(f_post.ch1_x_norm[0]) <= 0.01
+        assert float(f_post.ch1_x_norm[-1]) >= 0.99
+        assert float(np.max(np.diff(f_post.times_rel_s))) <= 0.5e-6
+    finally:
+        session.detach_scope_sink(dlg)
+        dlg.close()
+        qapp.processEvents()
+
+
+def test_o7e_sim_worker_never_stretches_dt_after_pause_jump() -> None:
+    """O7e: Worker keeps coupled fine dt, clears stale outbox & detaches bound sink cleanly."""
+    from circuitsim.app.sim_worker import _SessionThreadWorker
+    from circuitsim.components import ACVoltageSource, Ground, Resistor
+    from circuitsim.engine import MNASolver
+    from circuitsim.scope.dso_engine import DSORingBuffer
+
+    worker = _SessionThreadWorker()
+    try:
+        assert worker._outbox_blocks.maxlen == 64
+        assert len(worker.session._scope_sinks) == 1
+
+        worker.handle_set_timebase(None, 100)
+        assert len(worker.session._scope_sinks) == 0
+
+        circuit = Circuit()
+        circuit.add(ACVoltageSource("V1", "n_sig", "0", amplitude=5.0, frequency=10_000.0, dc_offset=0.0))
+        circuit.add(Resistor("R1", "n_sig", "0", resistance=1000.0))
+        circuit.add(Ground("G1", "0"))
+        circuit.validate_topology()
+
+        worker.session.circuit = circuit
+        worker.session.solver = MNASolver(circuit)
+        worker.handle_set_timebase(20e-6, 100)
+        assert len(worker.session._scope_sinks) == 1
+        assert worker.session.dt <= 0.2e-6 + 1e-12
+
+        worker.handle_start()
+        worker._on_tick()
+        blocks = worker.drain_outbox_blocks()
+        assert len(blocks) >= 1
+        assert float(getattr(blocks[-1], "dt")) <= 0.2e-6 + 1e-12
+
+        # Pause & verify outbox blocks are cleared cleanly
+        worker._on_tick()
+        assert len(worker._outbox_blocks) >= 1
+        worker.handle_pause()
+        assert len(worker._outbox_blocks) == 0
+
+        # Resume with simulated UI stall (200 ms interval) -> dt MUST still remain <= 0.2 us
+        worker.handle_start()
+        worker.tick_interval_ms = 200
+        worker._on_tick()
+        post_blocks = worker.drain_outbox_blocks()
+        assert len(post_blocks) >= 1
+        assert float(getattr(post_blocks[-1], "dt")) <= 0.2e-6 + 1e-12
+    finally:
+        worker.cleanup_for_shutdown()
+
+    # Ring buffer forward pause/drop guard clears stale data cleanly across a large forward jump
+    rb = DSORingBuffer(capacity=8192, sec_per_div=20e-6)
+    t1 = np.arange(0.0, 200e-6, 0.2e-6, dtype=np.float64)
+    rb.append_block(t1, np.sin(2.0 * np.pi * 10_000.0 * t1))
+    t2 = 0.5 + np.arange(0.0, 200e-6, 0.2e-6, dtype=np.float64)
+    rb.append_block(t2, np.sin(2.0 * np.pi * 10_000.0 * t2))
+    t_snap, _, _, _ = rb.snapshot()
+    assert float(t_snap[0]) >= 0.5 - 1e-12
+    assert float(np.max(np.diff(t_snap))) <= 0.25e-6
+
+
+def test_o7f_auto_set_selects_optimal_timebase_for_10khz_1khz_and_short_buffer(qapp) -> None:
+    """O7f: 3-tier freq estimator + auto_set_dso select optimal 1-2-5 timebase (never 5 ms/div fallback)."""
+    from circuitsim.app.dso_panel import DSOOscilloscopeDialog
+    from circuitsim.components import FunctionGenerator, Ground, Oscilloscope, Resistor
+    from circuitsim.scope.dso_engine import (
+        DSOState,
+        auto_set_dso,
+        estimate_signal_frequency,
+        process_dso_capture,
+    )
+
+    # Case 1: Screenshot scenario — ~1.2 cycles of 10 kHz, 100 mVpp sine with tiny 493 nV asymmetry at 5 ms/div
+    t_10k = np.linspace(0.0, 120e-6, 400, dtype=np.float64)
+    ch1_10k = 0.05 * np.sin(2.0 * np.pi * 10_000.0 * t_10k) + 493.479e-9
+    zeros_10k = np.zeros_like(t_10k)
+
+    assert estimate_signal_frequency(t_10k, ch1_10k) == pytest.approx(10_000.0, rel=0.02)
+
+    st = DSOState()
+    st.horizontal.sec_per_div = 5e-3
+    st_10k = auto_set_dso(t_10k, ch1_10k, zeros_10k, st)
+    assert st_10k.horizontal.sec_per_div == pytest.approx(20e-6)
+    cycles_10k = 12.0 * st_10k.horizontal.sec_per_div * 10_000.0
+    assert 1.5 <= cycles_10k <= 6.0
+    assert st_10k.ch1.volts_per_div == pytest.approx(0.02)
+    assert st_10k.trigger.level_v == 0.0
+
+    # Even 0.7 cycles (Tier 2 interior extremum / half-period) still detects ~10 kHz & avoids 5 ms/div
+    t_07 = np.linspace(0.0, 70e-6, 250, dtype=np.float64)
+    ch1_07 = 0.05 * np.cos(2.0 * np.pi * 10_000.0 * t_07 - 0.5)
+    f_07 = estimate_signal_frequency(t_07, ch1_07)
+    assert f_07 is not None and f_07 == pytest.approx(10_000.0, rel=0.08)
+    st_07 = auto_set_dso(t_07, ch1_07, np.zeros_like(t_07), st)
+    assert st_07.horizontal.sec_per_div in (20e-6, 50e-6)
+
+    # Full-buffer frequency populates f: & trig_freq_hz on ~1.2 cycles (no '---- Hz')
+    frame_10k = process_dso_capture(t_10k, ch1_10k, zeros_10k, None, st_10k)
+    assert frame_10k.trig_freq_hz == pytest.approx(10_000.0, rel=0.02)
+    assert frame_10k.ch1_meas.freq_hz == pytest.approx(10_000.0, rel=0.02)
+
+    # Tier 3 FFT fallback recovers frequency from noisy distorted waveform
+    rng = np.random.default_rng(7)
+    t_fft = np.linspace(0.0, 5e-3, 1024, dtype=np.float64)
+    ch1_fft = (
+        2.0 * np.sin(2.0 * np.pi * 1000.0 * t_fft)
+        + 0.4 * np.sin(2.0 * np.pi * 3000.0 * t_fft)
+        + rng.normal(0.0, 0.25, size=len(t_fft))
+    )
+    f_fft = estimate_signal_frequency(t_fft, ch1_fft)
+    assert f_fft is not None and f_fft == pytest.approx(1000.0, rel=0.05)
+
+    # Case 2: 1 kHz, 100 Hz, and 2 Hz waves select optimal 1-2-5 sec/div (2.0..5.0 cycles)
+    for freq_hz, expected_sd in ((1000.0, 200e-6), (100.0, 2e-3), (2.0, 100e-3)):
+        dur = 4.0 / freq_hz
+        tw = np.linspace(0.0, dur, 800, dtype=np.float64)
+        vw = 1.0 * np.sin(2.0 * np.pi * freq_hz * tw)
+        sw = auto_set_dso(tw, vw, np.zeros_like(tw), st)
+        assert sw.horizontal.sec_per_div == pytest.approx(expected_sd)
+
+    # Case 3: Empty/tiny buffer with source_freq_hint_hz=10000.0 picks 20 us/div immediately
+    st_hint = auto_set_dso(
+        np.empty(0, dtype=np.float64),
+        np.empty(0, dtype=np.float64),
+        np.empty(0, dtype=np.float64),
+        st,
+        source_freq_hint_hz=10_000.0,
+    )
+    assert st_hint.horizontal.sec_per_div == pytest.approx(20e-6)
+
+    # Dialog _on_auto_set() with live FunctionGenerator pushes 20 us/div immediately
+    circuit = Circuit()
+    circuit.add(FunctionGenerator("FG1", "n_sig", "0", amplitude=0.05, frequency=10_000.0, dc_offset=0.0))
+    circuit.add(Resistor("R1", "n_sig", "0", resistance=1000.0))
+    circuit.add(Ground("G1", "0"))
+    osc = Oscilloscope("OSC1", node_ch1="n_sig", node_gnd="0")
+    circuit.add(osc)
+    circuit.validate_topology()
+
+    immediate_syncs: list[float] = []
+    dlg = DSOOscilloscopeDialog(
+        osc,
+        circuit_provider=lambda: circuit,
+        timebase_changed_callback=lambda: immediate_syncs.append(float(dlg.state.horizontal.sec_per_div)),
+    )
+    try:
+        dlg.state.horizontal.sec_per_div = 5e-3
+        dlg._on_auto_set()
+        qapp.processEvents()
+        assert dlg.state.horizontal.sec_per_div == pytest.approx(20e-6)
+        assert len(immediate_syncs) >= 1
+        assert immediate_syncs[-1] == pytest.approx(20e-6)
+    finally:
+        dlg.close()
+        qapp.processEvents()
+
+
+def test_o7f_rapid_timebase_dial_scrubbing_is_fast_and_coalesced(qapp) -> None:
+    """O7f: 10-detent rapid SEC/DIV scrubbing over 65k buffer completes < 80 ms & coalesces worker sync."""
+    import time
+
+    from PySide6.QtTest import QTest
+
+    from circuitsim.app.dso_panel import DSOOscilloscopeDialog
+    from circuitsim.components import Oscilloscope
+    from circuitsim.scope.dso_engine import DSO_SEC_PER_DIV
+
+    sync_calls: list[float] = []
+    dlg = DSOOscilloscopeDialog(
+        Oscilloscope("OSC1"),
+        timebase_changed_callback=lambda: sync_calls.append(float(dlg.state.horizontal.sec_per_div)),
+    )
+    dlg.screen_widget.resize(700, 460)
+    try:
+        t_65k = np.linspace(0.0, 0.06, 65536, dtype=np.float64)
+        ch1_65k = 0.05 * np.sin(2.0 * np.pi * 10_000.0 * t_65k)
+        zeros_65k = np.zeros_like(t_65k)
+        dlg.load_ring_buffer(t_65k, ch1_65k, zeros_65k, zeros_65k)
+        dlg._flush_dirty_frame(force_readouts=True)
+        sync_calls.clear()
+
+        start_idx = DSO_SEC_PER_DIV.index(5e-3)
+        end_idx = DSO_SEC_PER_DIV.index(5e-6)
+        detent_indices = list(range(start_idx - 1, end_idx - 1, -1))
+        assert len(detent_indices) >= 9
+
+        t0 = time.perf_counter()
+        for idx in detent_indices:
+            dlg._on_sec_div_dial(idx)
+        elapsed_s = time.perf_counter() - t0
+
+        assert dlg.state.horizontal.sec_per_div == pytest.approx(5e-6)
+        assert len(sync_calls) == 0, "Worker timebase sync must be coalesced during rapid scrubbing"
+        assert elapsed_s < 0.08, f"10-detent 65k SEC/DIV scrub took {elapsed_s * 1000.0:.1f} ms (>= 80 ms)"
+
+        QTest.qWait(80)
+        qapp.processEvents()
+        assert len(sync_calls) == 1
+        assert sync_calls[0] == pytest.approx(5e-6)
+    finally:
+        dlg.close()
+        qapp.processEvents()

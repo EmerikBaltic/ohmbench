@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1324"/>
+      <stop offset="55%" stop-color="#132038"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0.55"/>
+    </linearGradient>
+    <linearGradient id="ohmGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E2E8F0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded app badge -->
+  <rect x="14" y="14" width="228" height="228" rx="50" fill="url(#bgGrad)" stroke="url(#rimGrad)" stroke-width="6"/>
+
+  <!-- Subtle internal trace grid accent -->
+  <line x1="48" y1="68" x2="208" y2="68" stroke="#1E293B" stroke-width="2"/>
+  <line x1="48" y1="188" x2="208" y2="188" stroke="#1E293B" stroke-width="2"/>
+
+  <!-- Schematic leads connecting to Omega feet -->
+  <line x1="40" y1="168" x2="88" y2="168" stroke="#38BDF8" stroke-width="16" stroke-linecap="round"/>
+  <line x1="168" y1="168" x2="216" y2="168" stroke="#38BDF8" stroke-width="16" stroke-linecap="round"/>
+
+  <!-- Bold Ohm (Omega) symbol -->
+  <path d="M 74 168 L 98 168 A 56 56 0 1 1 158 168 L 182 168"
+        fill="none"
+        stroke="url(#ohmGrad)"
+        stroke-width="20"
+        stroke-linecap="round"
+        stroke-linejoin="round"/>
+
+  <!-- Oscilloscope sine wave nestled inside Omega loop -->
+  <path d="M 96 120 Q 112 90 128 120 T 160 120"
+        fill="none"
+        stroke="#22D3EE"
+        stroke-width="9"
+        stroke-linecap="round"
+        stroke-linejoin="round"/>
+
+  <!-- Glowing schematic terminal nodes -->
+  <circle cx="42" cy="168" r="14" fill="#34D399" stroke="#0B1324" stroke-width="4"/>
+  <circle cx="214" cy="168" r="14" fill="#34D399" stroke="#0B1324" stroke-width="4"/>
+</svg>

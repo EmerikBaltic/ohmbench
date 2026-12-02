@@ -35,11 +35,18 @@ CATEGORY_ORDER: tuple[str, ...] = (
 
 # Explicit component ordering within each category (matching Section 3.1 of spec)
 COMPONENT_ORDER_IN_CATEGORY: dict[str, tuple[str, ...]] = {
-    "Sources": ("dc_voltage", "ac_voltage", "function_generator", "wav_voltage", "dc_current", "ground"),
-    "Passive": ("resistor", "capacitor", "inductor", "potentiometer", "transformer"),
-    "Switches": ("switch", "spdt_relay", "fuse"),
-    "Semiconductors": ("diode", "zener_diode", "led", "npn_bjt", "pnp_bjt", "nmos", "pmos", "opamp"),
-    "Active": ("opamp", "npn_bjt", "pnp_bjt", "nmos", "pmos"),
+    "Sources": ("dc_voltage", "ac_voltage", "wav_voltage", "dc_current", "ground", "net_label"),
+    "Passive": (
+        "resistor",
+        "capacitor",
+        "inductor",
+        "potentiometer",
+        "transformer",
+        "center_tap_transformer",
+    ),
+    "Switches": ("switch", "push_button", "spdt_switch", "spdt_relay", "fuse"),
+    "Semiconductors": ("diode", "zener_diode", "led", "npn_bjt", "pnp_bjt", "nmos", "pmos"),
+    "Active": ("opamp",),
     "Logic Gates": (
         "gate_not",
         "gate_and",
@@ -48,12 +55,11 @@ COMPONENT_ORDER_IN_CATEGORY: dict[str, tuple[str, ...]] = {
         "gate_nor",
         "gate_xor",
         "gate_xnor",
-        "logic_probe",
     ),
-    "Digital": ("d_flipflop", "jk_flipflop", "counter_4bit", "seven_seg_display", "logic_probe"),
+    "Digital": ("d_flipflop", "jk_flipflop", "counter_4bit", "seven_seg_display"),
     "Mixed-Signal": ("ne555", "comparator", "mcu"),
     "Loads": ("lightbulb",),
-    "Instruments": ("voltmeter", "ammeter", "oscilloscope", "function_generator", "logic_probe"),
+    "Instruments": ("voltmeter", "ammeter", "oscilloscope", "function_generator", "rlc_meter", "logic_probe"),
 }
 
 
@@ -65,13 +71,13 @@ class _PaletteTreeWidget(QTreeWidget):
         self.symbol_library: SymbolLibrary = symbol_library
         self.theme: ThemeMode = ThemeMode.DARK
         self.setHeaderHidden(True)
-        self.setIconSize(QSize(48, 22))
+        self.setIconSize(QSize(40, 22))
         self.setDragEnabled(True)
         self.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setAnimated(True)
         self.setIndentation(12)
-        self.setUniformRowHeights(True)
+        self.setUniformRowHeights(False)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -193,12 +199,13 @@ class ComponentPaletteWidget(QWidget):
             custom_entries = list(self.user_library.list_parts())  # type: ignore[attr-defined]
             cat_item = QTreeWidgetItem(self.tree, ["My Custom Parts"])
             cat_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            cat_item.setSizeHint(0, QSize(0, 26))
             cat_item.setExpanded(True)
             for entry in custom_entries:
                 comp_role = f"custom:{entry.part_id}"
                 part_item = QTreeWidgetItem(cat_item, [entry.name])
                 part_item.setData(0, Qt.ItemDataRole.UserRole, comp_role)
-                part_item.setSizeHint(0, QSize(180, 26))
+                part_item.setSizeHint(0, QSize(0, 30))
                 kind_lbl = "Macro" if entry.kind == "macro" else f"Preset ({entry.base_component_type})"
                 tip = f"{entry.name} [{kind_lbl}]"
                 if entry.description:
@@ -213,19 +220,13 @@ class ComponentPaletteWidget(QWidget):
                 part_item.setIcon(
                     0,
                     self.symbol_library.create_palette_icon(
-                        icon_id, theme=self.theme, size=(48, 22)
+                        icon_id, theme=self.theme, size=(40, 22)
                     ),
                 )
 
         grouped: dict[str, list[str]] = {cat: [] for cat in CATEGORY_ORDER}
         for comp_id, meta in catalog.items():
             grouped.setdefault(meta.category, []).append(comp_id)
-        if "function_generator" in catalog and "function_generator" not in grouped.get("Sources", []):
-            grouped.setdefault("Sources", []).append("function_generator")
-        if "logic_probe" in catalog:
-            for extra_cat in ("Logic Gates", "Instruments"):
-                if "logic_probe" not in grouped.get(extra_cat, []):
-                    grouped.setdefault(extra_cat, []).append("logic_probe")
 
         for category, comp_ids in grouped.items():
             if not comp_ids:
@@ -239,22 +240,29 @@ class ComponentPaletteWidget(QWidget):
             )
             cat_item = QTreeWidgetItem(self.tree, [category])
             cat_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            cat_item.setSizeHint(0, QSize(0, 26))
             cat_item.setExpanded(True)
 
             for comp_id in comp_ids:
                 meta = catalog[comp_id]
                 part_item = QTreeWidgetItem(cat_item, [meta.display_name])
                 part_item.setData(0, Qt.ItemDataRole.UserRole, comp_id)
-                part_item.setSizeHint(0, QSize(180, 26))
-                part_item.setToolTip(
-                    0,
-                    f"{meta.display_name} ({comp_id})\n"
-                    "Drag onto the canvas or double-click to place at center.",
-                )
+                part_item.setSizeHint(0, QSize(0, 30))
+                if comp_id == "net_label":
+                    tip_txt = (
+                        "Net Label (Virtual Wire) — Connects all labels sharing the same name "
+                        "without drawing wires. Double-click to rename."
+                    )
+                else:
+                    tip_txt = (
+                        f"{meta.display_name} ({comp_id})\n"
+                        "Drag onto the canvas or double-click to place at center."
+                    )
+                part_item.setToolTip(0, tip_txt)
                 part_item.setIcon(
                     0,
                     self.symbol_library.create_palette_icon(
-                        comp_id, theme=self.theme, size=(48, 22)
+                        comp_id, theme=self.theme, size=(40, 22)
                     ),
                 )
 

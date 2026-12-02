@@ -144,6 +144,10 @@ def build_stylesheet(palette: ThemePalette) -> str:
         border-radius: 4px;
         padding: 4px;
     }}
+    QTreeWidget::item {{
+        min-height: 26px;
+        padding: 1px 4px;
+    }}
     QPushButton {{
         background-color: {'#FFFFFF' if palette.mode == ThemeMode.LIGHT else palette.panel_bg};
         border: 1px solid {palette.border_color};

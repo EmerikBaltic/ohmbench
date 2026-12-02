@@ -47,6 +47,7 @@ from circuitsim.components import (
     Ammeter,
     BJTBase,
     Capacitor,
+    CenterTapTransformer,
     Comparator,
     Component,
     Counter4Bit,
@@ -66,11 +67,15 @@ from circuitsim.components import (
     LogicProbe,
     MOSFETBase,
     NE555,
+    NetLabel,
     OpAmp,
     Oscilloscope,
     Potentiometer,
+    PushButton,
     Resistor,
+    RLCMeter,
     SPDTRelay,
+    SPDTSwitch,
     SevenSegDisplay,
     Switch,
     Transformer,
@@ -90,9 +95,12 @@ COMPONENT_PREFIXES: dict[str, str] = {
     "dc_current": "I",
     "ground": "GND",
     "switch": "SW",
+    "push_button": "PB",
+    "spdt_switch": "SW",
     "spdt_relay": "K",
     "fuse": "F",
     "transformer": "T",
+    "center_tap_transformer": "T",
     "diode": "D",
     "zener_diode": "DZ",
     "npn_bjt": "Q",
@@ -119,7 +127,9 @@ COMPONENT_PREFIXES: dict[str, str] = {
     "mcu": "U",
     "oscilloscope": "OSC",
     "function_generator": "FG",
+    "rlc_meter": "LCR",
     "logic_probe": "LP",
+    "net_label": "NET",
     "custom_macro": "X",
 }
 
@@ -142,6 +152,8 @@ def format_component_value_summary(comp: Component) -> str:
         return format_engineering_value(comp.dc_voltage, "V")
     if isinstance(comp, FunctionGenerator):
         return comp.display_value
+    if isinstance(comp, RLCMeter):
+        return comp.display_value
     if isinstance(comp, ACVoltageSource):
         v_str = format_engineering_value(comp.amplitude, "V")
         f_str = format_engineering_value(comp.frequency, "Hz")
@@ -152,27 +164,43 @@ def format_component_value_summary(comp: Component) -> str:
         if comp.arcing and not comp.closed:
             return "ARC!"
         return "ON" if comp.closed else "OFF"
+    if isinstance(comp, PushButton):
+        return comp.display_value
+    if isinstance(comp, SPDTSwitch):
+        return comp.display_value
     if isinstance(comp, Fuse):
         return comp.display_value
     if isinstance(comp, SPDTRelay):
         return comp.display_value
-    if isinstance(comp, Transformer):
+    if isinstance(comp, (Transformer, CenterTapTransformer)):
         return comp.display_value
     if isinstance(comp, Lightbulb):
         if comp.burned_out:
             return "BURNED OUT"
         return f"{comp.rated_power:g}W / {comp.rated_voltage:g}V"
     if isinstance(comp, ZenerDiode):
+        if comp.model_name and not comp.model_name.endswith("V"):
+            return f"{comp.model_name} ({comp.v_z:g}V)"
         return f"{comp.v_z:g} V"
+    if isinstance(comp, LED):
+        if getattr(comp, "model_name", ""):
+            return str(comp.model_name)
+        return ""
     if isinstance(comp, Diode):
         return comp.model_name
     if isinstance(comp, BJTBase):
+        if comp.model_name:
+            return f"{comp.model_name} (β={comp.beta_f:g})"
         return f"β={comp.beta_f:g}"
     if isinstance(comp, MOSFETBase):
+        if comp.model_name:
+            return f"{comp.model_name} (Vth={comp.v_th:g}V)"
         return f"Vth={comp.v_th:g}V"
     if isinstance(comp, Comparator):
         return comp.display_value
     if isinstance(comp, OpAmp):
+        if comp.model_name and comp.model_name != "IdealOpAmp":
+            return f"{comp.model_name} (A={comp.a_ol:.0e})"
         return f"A={comp.a_ol:.0e}"
     if isinstance(comp, NE555):
         return comp.display_value
@@ -181,6 +209,8 @@ def format_component_value_summary(comp: Component) -> str:
     if isinstance(comp, Oscilloscope):
         return comp.display_value
     if isinstance(comp, LogicProbe):
+        return comp.display_value
+    if isinstance(comp, NetLabel):
         return comp.display_value
     if isinstance(comp, CustomMacroBlock):
         return comp.display_value
@@ -345,6 +375,10 @@ class ComponentItem(QGraphicsObject):
             return "blown" if self.component.is_blown else "intact"
         if isinstance(self.component, SPDTRelay):
             return "closed" if self.component.energized else "open"
+        if self.component.component_type == "push_button":
+            return "closed" if getattr(self.component, "is_closed", False) else "open"
+        if self.component.component_type == "spdt_switch":
+            return str(getattr(self.component, "position", "A"))
         if isinstance(self.component, Lightbulb):
             if self.component.burned_out:
                 return "burned_out"
@@ -393,6 +427,24 @@ class ComponentItem(QGraphicsObject):
                 f"Freq: {format_engineering_value(fg.frequency, 'Hz')} | Amp: {format_engineering_value(fg.amplitude, 'V')} | Zout: {z_txt}",
             ]
             return "\n".join(lines)
+        if isinstance(self.component, RLCMeter):
+            rlc = self.component
+            lines = [
+                f"{rlc.name} (RLC / LCR Meter)",
+                "Double-click to open RLC Meter",
+                f"Test: {format_engineering_value(rlc.test_frequency_hz, 'Hz')} @ {rlc.test_voltage_vrms:g} Vrms | Mode: {rlc.measurement_mode} ({rlc.equivalent_model})",
+            ]
+            meas = rlc.last_measurement
+            if meas is not None:
+                lbl = getattr(meas, "primary_label", "")
+                val = getattr(meas, "primary_value_text", "")
+                sec = getattr(meas, "secondary_text", "")
+                if lbl and val:
+                    lines.append(f"{lbl}: {val} | {sec}" if sec else f"{lbl}: {val}")
+                ext = getattr(meas, "external_sources_detected", ())
+                if ext:
+                    lines.append(f"Warning: external source connected ({', '.join(ext)})")
+            return "\n".join(lines)
         if isinstance(self.component, Oscilloscope):
             osc = self.component
             lines = [
@@ -403,6 +455,15 @@ class ComponentItem(QGraphicsObject):
                 lines.append(
                     f"CH1: {format_engineering_value(osc.v_ch1, 'V')} | CH2: {format_engineering_value(osc.v_ch2, 'V')}"
                 )
+            return "\n".join(lines)
+        if isinstance(self.component, NetLabel):
+            nl = self.component
+            lines = [
+                f"{nl.name} — Net Label: {nl.net_name}",
+                "Net Label (Virtual Wire) — Connects all labels sharing the same name without drawing wires. Double-click to rename.",
+            ]
+            if is_running:
+                lines.append(f"Node Voltage: {format_engineering_value(nl.voltage, 'V')}")
             return "\n".join(lines)
         if isinstance(self.component, LED):
             led = self.component
@@ -522,7 +583,11 @@ class ComponentItem(QGraphicsObject):
         self.component.voltage = telemetry.voltage
         self.component.current = telemetry.current
         self.component.power = telemetry.power
-        self.live_display_value = telemetry.display_value
+        self.live_display_value = (
+            self.component.display_value
+            if isinstance(self.component, RLCMeter) and self.component.last_measurement is not None
+            else telemetry.display_value
+        )
 
         if isinstance(self.component, Lightbulb):
             self.component.burned_out = telemetry.burned_out
@@ -985,10 +1050,16 @@ class ComponentItem(QGraphicsObject):
             return {"a": "A", "w": "W", "b": "B"}
         if ctype == "transformer":
             return {"p1": "P1", "p2": "P2", "s1": "S1", "s2": "S2"}
+        if ctype == "center_tap_transformer":
+            return {"p1": "P1", "p2": "P2", "s1": "S1", "ct": "CT", "s2": "S2"}
+        if ctype == "spdt_switch":
+            return {"com": "COM", "a": "A", "b": "B"}
         if ctype == "oscilloscope":
             return {"CH1": "CH1", "CH2": "CH2", "EXT_TRIG": "EXT_TRIG", "GND": "GND"}
         if ctype == "function_generator":
             return {"out": "OUT", "gnd": "GND"}
+        if ctype == "rlc_meter":
+            return {"hi": "HI", "lo": "LO"}
         if ctype == "custom_macro" and isinstance(comp, CustomMacroBlock):
             return {p: p for p in comp.macro_def.pins}
         if ctype.startswith("gate_") and ctype != "gate_not":
@@ -999,6 +1070,7 @@ class ComponentItem(QGraphicsObject):
         """Return `[(terminal_name, label_text, tight_upright_rect)]` clear of all 5 px terminal dots."""
         if len(self.metadata.terminals) < 3 and self.component.component_type not in (
             "function_generator",
+            "rlc_meter",
             "custom_macro",
         ):
             return []
@@ -1032,13 +1104,22 @@ class ComponentItem(QGraphicsObject):
             if ctype == "transformer":
                 lx = -24.0 if lx0 < 0 else 24.0
                 ly = -33.0 if ly0 < 0 else 33.0
+            elif ctype == "center_tap_transformer":
+                lx = -26.0 if lx0 < 0 else 26.0
+                if abs(ly0) < 1.0:
+                    ly = -8.0
+                else:
+                    ly = ly0 + (-8.0 if ly0 < 0 else 8.0)
+            elif ctype == "spdt_switch":
+                lx = -26.0 if lx0 < 0 else 26.0
+                ly = -8.0 if abs(ly0) < 1.0 else (ly0 - 8.0 if ly0 < 0 else ly0 + 8.0)
             elif ctype == "seven_seg_display":
                 lx = -27.0
                 ly = ly0 * 0.9
             elif ctype == "oscilloscope":
                 lx = -44.0 if lx0 < 0 else 44.0
                 ly = ly0
-            elif ctype == "function_generator":
+            elif ctype in ("function_generator", "rlc_meter"):
                 lx = 32.0
                 ly = ly0
             elif ctype == "custom_macro":
@@ -1181,16 +1262,24 @@ class ComponentItem(QGraphicsObject):
             return ("7SEG-HEX", {"D0": "D0", "D1": "D1", "D2": "D2", "D3": "D3"})
         if ctype == "switch":
             return ("SPST", {"a": "1", "b": "2"})
+        if ctype == "push_button":
+            return ("PB-TACT", {"a": "1", "b": "2"})
+        if ctype == "spdt_switch":
+            return ("SW-SPDT", {"com": "COM", "a": "A", "b": "B"})
         if ctype == "fuse":
             return ("FUSE-5x20", {"a": "1", "b": "2"})
         if ctype == "transformer":
             return ("XFMR-4P", {"p1": "P1", "p2": "P2", "s1": "S1", "s2": "S2"})
+        if ctype == "center_tap_transformer":
+            return ("XFMR-5P", {"p1": "P1", "p2": "P2", "s1": "S1", "ct": "CT", "s2": "S2"})
         if ctype == "spdt_relay":
             return ("RELAY-5P", {"coil_pos": "+COIL", "coil_neg": "-COIL", "com": "COM", "no": "NO", "nc": "NC"})
         if ctype == "oscilloscope":
             return ("DSO-1062D", {"CH1": "CH1", "CH2": "CH2", "EXT_TRIG": "TRIG", "GND": "GND"})
         if ctype == "function_generator":
             return ("FG-BENCH", {"out": "OUT", "gnd": "GND"})
+        if ctype == "rlc_meter":
+            return ("LCR-BENCH", {"hi": "HI", "lo": "LO"})
         if ctype == "lightbulb":
             return ("LAMP", {"a": "1", "b": "2"})
         if ctype == "ground":
@@ -1291,7 +1380,7 @@ class ComponentItem(QGraphicsObject):
 
             if (
                 len(self.metadata.terminals) >= 3
-                or self.component.component_type in ("function_generator", "custom_macro")
+                or self.component.component_type in ("function_generator", "rlc_meter", "custom_macro")
             ) and not self._pinout_overlay_enabled:
                 for _tname, _tag, pin_rect in self.default_pin_label_rects():
                     rect = rect.united(pin_rect.adjusted(-1.0, -1.0, 1.0, 1.0))
@@ -1646,7 +1735,7 @@ class ComponentItem(QGraphicsObject):
             fm = painter.fontMetrics()
 
             # Background plate for name label so non-wire areas remain legible without cutting wires
-            lbl_text = self.component.label or ""
+            lbl_text = "" if isinstance(self.component, NetLabel) else (self.component.label or "")
             if lbl_text.strip():
                 lbl_box = fm.boundingRect(lbl_rect.toRect(), int(text_align), lbl_text)
                 lbl_plate = QRectF(lbl_box).adjusted(-2.0, -1.0, 2.0, 1.0)
@@ -1657,7 +1746,7 @@ class ComponentItem(QGraphicsObject):
 
             if (
                 self.component.show_value
-                and self.component.component_type != "ground"
+                and self.component.component_type not in ("ground", "net_label")
             ):
                 font.setBold(isinstance(self.component, (Voltmeter, Ammeter)))
                 painter.setFont(font)
@@ -1773,9 +1862,30 @@ class ComponentItem(QGraphicsObject):
                 painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
                 painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, st)
 
+            if isinstance(self.component, NetLabel):
+                nl = self.component
+                peer_selected = self.isSelected()
+                sc = self.scene()
+                if not peer_selected and sc is not None:
+                    peer_selected = any(
+                        isinstance(it, ComponentItem)
+                        and isinstance(it.component, NetLabel)
+                        and it.component.normalized_net_name == nl.normalized_net_name
+                        for it in sc.selectedItems()
+                    )
+                bg_hex = "#0EA5E9" if peer_selected else ("#EF4444" if nl.is_ground_label else "#D97706")
+                flag_w = max(32.0, min(72.0, len(nl.net_name) * 6.5 + 10.0))
+                flag_rect = QRectF(-9.0, -9.0, flag_w, 18.0)
+                painter.setPen(QPen(QColor("#38BDF8" if peer_selected else "#F8FAFC"), 1.6 if peer_selected else 0.8))
+                painter.setBrush(QColor(bg_hex))
+                painter.drawRoundedRect(flag_rect, 3.0, 3.0)
+                painter.setPen(QColor("#FFFFFF"))
+                painter.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
+                painter.drawText(flag_rect, Qt.AlignmentFlag.AlignCenter, nl.net_name[:10])
+
             if (
                 len(self.metadata.terminals) >= 3
-                or self.component.component_type in ("function_generator", "custom_macro")
+                or self.component.component_type in ("function_generator", "rlc_meter", "custom_macro")
             ) and not self._pinout_overlay_enabled:
                 pin_rects = self.default_pin_label_rects()
                 if pin_rects:

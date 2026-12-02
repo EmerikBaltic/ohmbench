@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 import math
+import numpy as np
 from PySide6.QtCore import QByteArray, QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QBrush,
     QColor,
     QFont,
     QIcon,
+    QImage,
     QPainter,
     QPainterPath,
     QPen,
@@ -133,6 +135,8 @@ class SymbolLibrary:
         rotation_deg: int = 0,
         flipped_h: bool = False,
         metadata_override: SymbolMetadata | None = None,
+        prefer_procedural: bool = False,
+        pen_width: float = 2.0,
     ) -> bool:
         """Paint the symbol centered at `(0, 0)` in `painter` coordinates.
 
@@ -146,7 +150,7 @@ class SymbolLibrary:
 
         svg_renderer = (
             None
-            if component_id == "custom_macro"
+            if (component_id == "custom_macro" or prefer_procedural)
             else self.get_svg_renderer(
                 component_id,
                 state=state,
@@ -169,7 +173,7 @@ class SymbolLibrary:
             used_svg = True
         elif component_id == "custom_macro":
             painter.save()
-            pen = QPen(QColor(stroke_color), 2.0)
+            pen = QPen(QColor(stroke_color), float(pen_width))
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
@@ -195,6 +199,7 @@ class SymbolLibrary:
                 wiper_alpha=wiper_alpha,
                 rotation_deg=rotation_deg,
                 flipped_h=flipped_h,
+                pen_width=pen_width,
             )
 
         if show_terminals:
@@ -220,36 +225,223 @@ class SymbolLibrary:
 
         return used_svg
 
+    @staticmethod
+    def _paint_palette_led(
+        painter: QPainter,
+        *,
+        stroke_hex: str,
+        arrow_hex: str,
+        pen_width: float = 1.85,
+    ) -> None:
+        """Minimalist IEC LED geometry in standard `-40..+40` symbol coordinates."""
+        painter.save()
+        pen = QPen(
+            QColor(stroke_hex),
+            float(pen_width),
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawLine(QPointF(-40.0, 0.0), QPointF(-14.0, 0.0))
+        painter.drawLine(QPointF(12.0, 0.0), QPointF(40.0, 0.0))
+        tri = QPolygonF(
+            [QPointF(-14.0, -13.0), QPointF(12.0, 0.0), QPointF(-14.0, 13.0)]
+        )
+        painter.drawPolygon(tri)
+        painter.drawLine(QPointF(12.0, -13.0), QPointF(12.0, 13.0))
+
+        arrow_pen = QPen(
+            QColor(arrow_hex),
+            max(1.4, float(pen_width) * 0.85),
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+        painter.setPen(arrow_pen)
+        for ax, ay in ((-3.0, -14.0), (8.0, -9.0)):
+            tip = QPointF(ax + 9.0, ay - 9.0)
+            painter.drawLine(QPointF(ax, ay), tip)
+            painter.drawLine(tip, QPointF(tip.x() - 5.2, tip.y() + 0.6))
+            painter.drawLine(tip, QPointF(tip.x() - 0.6, tip.y() + 5.2))
+        painter.restore()
+
+    def _get_palette_content_bounds(
+        self, component_id: str, meta: SymbolMetadata
+    ) -> tuple[float, float, float, float]:
+        """Measure and cache visual `(cx, cy, symmetric_w, symmetric_h)` in symbol pixels."""
+        cache: dict[str, tuple[float, float, float, float]] | None = getattr(
+            self, "_palette_bbox_cache", None
+        )
+        if cache is None:
+            cache = {}
+            self._palette_bbox_cache = cache
+        cached = cache.get(component_id)
+        if cached is not None:
+            return cached
+
+        pw, ph = 360, 280
+        ox, oy = pw / 2.0, ph / 2.0
+        probe = QImage(pw, ph, QImage.Format.Format_ARGB32_Premultiplied)
+        probe.fill(Qt.GlobalColor.transparent)
+        pp = QPainter(probe)
+        pp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pp.translate(ox, oy)
+        state = (
+            "open"
+            if component_id in ("switch", "push_button")
+            else ("A" if component_id == "spdt_switch" else None)
+        )
+        if component_id == "led":
+            self._paint_palette_led(
+                pp, stroke_hex="#FFFFFF", arrow_hex="#38BDF8", pen_width=2.0
+            )
+            pp.setPen(Qt.PenStyle.NoPen)
+            pp.setBrush(QColor("#38BDF8"))
+            for term in meta.terminals:
+                tx, ty = term.local_px
+                pp.drawEllipse(QPointF(tx, ty), 3.0, 3.0)
+        else:
+            self.paint_symbol(
+                pp,
+                component_id,
+                state=state,
+                stroke_color="#FFFFFF",
+                show_terminals=True,
+                terminal_color="#38BDF8",
+                prefer_procedural=True,
+                pen_width=2.0,
+            )
+        pp.end()
+
+        buf = probe.constBits()
+        arr = np.frombuffer(buf, dtype=np.uint8, count=ph * pw * 4).reshape(ph, pw, 4)
+        alpha = arr[:, :, 3]
+        ys, xs = np.where(alpha > 6)
+        if len(xs) > 0 and len(ys) > 0:
+            min_x = float(xs.min()) - ox
+            max_x = float(xs.max() + 1) - ox
+            min_y = float(ys.min()) - oy
+            max_y = float(ys.max() + 1) - oy
+            weights = alpha[ys, xs].astype(np.float64)
+            w_sum = float(weights.sum())
+            xm = float(np.dot(xs, weights) / w_sum) - ox if w_sum > 0 else (min_x + max_x) / 2.0
+            ym = float(np.dot(ys, weights) / w_sum) - oy if w_sum > 0 else (min_y + max_y) / 2.0
+            mid_x = (min_x + max_x) / 2.0
+            mid_y = (min_y + max_y) / 2.0
+            # Blend geometric midpoint and ink center of mass so asymmetric shapes stay centered
+            cx = 0.4 * mid_x + 0.6 * xm
+            cy = 0.4 * mid_y + 0.6 * ym
+            sym_w = max(6.0, 2.0 * max(cx - min_x, max_x - cx))
+            sym_h = max(6.0, 2.0 * max(cy - min_y, max_y - cy))
+            res = (cx, cy, sym_w, sym_h)
+        else:
+            w_px, h_px = meta.pixel_size
+            res = (0.0, 0.0, float(max(6, w_px)), float(max(6, h_px)))
+
+        cache[component_id] = res
+        return res
+
     def create_palette_icon(
         self,
         component_id: str,
         *,
         theme: ThemeMode | str = ThemeMode.DARK,
-        size: tuple[int, int] = (64, 36),
+        size: tuple[int, int] = (40, 22),
     ) -> QIcon:
-        """Render a crisp `QIcon` of the symbol for the Component Palette."""
-        palette = get_theme_palette(theme)
-        pixmap = QPixmap(size[0], size[1])
-        pixmap.fill(Qt.GlobalColor.transparent)
+        """Render a crisp 3x HiDPI `QIcon` strictly fitted inside `(size - 6px)` safe bounds."""
+        is_dark = (
+            theme == ThemeMode.DARK
+            if isinstance(theme, ThemeMode)
+            else str(theme).strip().lower() == "dark"
+        )
+        stroke_hex = "#E2E8F0" if is_dark else "#0F172A"
+        term_hex = "#38BDF8" if is_dark else "#0284C7"
 
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.translate(size[0] / 2.0, size[1] / 2.0)
+        dpr = 3.0
+        w_log = max(16, int(size[0]))
+        h_log = max(14, int(size[1]))
+        w_px = max(1, round(w_log * dpr))
+        h_px = max(1, round(h_log * dpr))
+
+        img = QImage(w_px, h_px, QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(Qt.GlobalColor.transparent)
 
         meta = self.get_metadata(component_id)
-        w_px, h_px = meta.pixel_size
-        scale = min((size[0] - 8.0) / w_px, (size[1] - 6.0) / h_px)
-        painter.scale(scale, scale)
+        cx, cy, bw, bh = self._get_palette_content_bounds(component_id, meta)
 
-        self.paint_symbol(
-            painter,
-            component_id,
-            state="open" if component_id == "switch" else None,
-            stroke_color=palette.symbol_stroke,
-            show_terminals=True,
-            terminal_color=palette.terminal_dot,
+        # Leave >= 3.0 logical px margin on every side + 1.2 px allowance per side for dots/strokes
+        avail_w = max(8.0, float(w_log) - 6.0)
+        avail_h = max(6.0, float(h_log) - 6.0)
+        fit_w = max(6.0, avail_w - 2.4)
+        fit_h = max(4.0, avail_h - 2.4)
+        scale = min(fit_w / max(bw, 4.0), fit_h / max(bh, 4.0), 1.8)
+
+        max_sym_pen = (
+            3.0
+            if component_id
+            in (
+                "transformer",
+                "center_tap_transformer",
+                "inductor",
+                "spdt_relay",
+                "oscilloscope",
+                "function_generator",
+                "rlc_meter",
+            )
+            else 4.8
         )
+        sym_pen_w = max(1.6, min(max_sym_pen, 1.4 / max(scale, 0.08)))
+
+        painter = QPainter(img)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.scale(dpr, dpr)
+
+        painter.save()
+        painter.translate(w_log / 2.0, h_log / 2.0)
+        painter.scale(scale, scale)
+        painter.translate(-cx, -cy)
+        state = (
+            "open"
+            if component_id in ("switch", "push_button")
+            else ("A" if component_id == "spdt_switch" else None)
+        )
+        if component_id == "led":
+            self._paint_palette_led(
+                painter,
+                stroke_hex=stroke_hex,
+                arrow_hex=term_hex,
+                pen_width=sym_pen_w,
+            )
+        else:
+            self.paint_symbol(
+                painter,
+                component_id,
+                state=state,
+                stroke_color=stroke_hex,
+                show_terminals=False,
+                prefer_procedural=True,
+                pen_width=sym_pen_w,
+            )
+        painter.restore()
+
+        # Crisp uniform cyan terminal dots centered cleanly over the fitted endpoints
+        if meta.terminals:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(QColor(term_hex)))
+            dot_r = 1.15
+            for term in meta.terminals:
+                lx, ly = term.local_px
+                ix = w_log / 2.0 + (lx - cx) * scale
+                iy = h_log / 2.0 + (ly - cy) * scale
+                painter.drawEllipse(QPointF(ix, iy), dot_r, dot_r)
+
         painter.end()
+
+        pixmap = QPixmap.fromImage(img)
+        pixmap.setDevicePixelRatio(dpr)
         return QIcon(pixmap)
 
     def _paint_procedural_iec(
@@ -264,10 +456,11 @@ class SymbolLibrary:
         wiper_alpha: float | None = None,
         rotation_deg: int = 0,
         flipped_h: bool = False,
+        pen_width: float = 2.0,
     ) -> None:
-        """Built-in procedural IEC 60617 symbol drawing (stroke-width 2, no fill)."""
+        """Built-in procedural IEC 60617 symbol drawing (stroke-width `pen_width`, no fill)."""
         painter.save()
-        pen = QPen(QColor(stroke_color), 2.0)
+        pen = QPen(QColor(stroke_color), float(pen_width))
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
@@ -795,6 +988,64 @@ class SymbolLibrary:
             painter.drawLine(QPointF(-40.0, 0.0), QPointF(-22.0, 0.0))
             painter.drawRoundedRect(QRectF(-22.0, -14.0, 56.0, 28.0), 12.0, 12.0)
 
+        elif component_id == "net_label":
+            # Single-pin port lead (-20 -> -10) + directional port flag polygon
+            painter.drawLine(QPointF(-20.0, 0.0), QPointF(-10.0, 0.0))
+            flag = QPolygonF(
+                [
+                    QPointF(-10.0, -10.0),
+                    QPointF(16.0, -10.0),
+                    QPointF(26.0, 0.0),
+                    QPointF(16.0, 10.0),
+                    QPointF(-10.0, 10.0),
+                ]
+            )
+            painter.drawPolygon(flag)
+
+        elif component_id == "push_button":
+            painter.drawLine(QPointF(-40.0, 0.0), QPointF(-16.0, 0.0))
+            painter.drawLine(QPointF(16.0, 0.0), QPointF(40.0, 0.0))
+            painter.drawEllipse(QPointF(-16.0, 0.0), 2.3, 2.3)
+            painter.drawEllipse(QPointF(16.0, 0.0), 2.3, 2.3)
+            y_bar = -2.2 if state == "closed" else -10.5
+            painter.drawLine(QPointF(-18.0, y_bar), QPointF(18.0, y_bar))
+            painter.drawLine(QPointF(0.0, y_bar), QPointF(0.0, y_bar - 8.5))
+            painter.drawLine(QPointF(-7.5, y_bar - 8.5), QPointF(7.5, y_bar - 8.5))
+
+        elif component_id == "spdt_switch":
+            painter.drawLine(QPointF(-40.0, 0.0), QPointF(-18.0, 0.0))
+            painter.drawLine(QPointF(18.0, -20.0), QPointF(40.0, -20.0))
+            painter.drawLine(QPointF(18.0, 20.0), QPointF(40.0, 20.0))
+            painter.drawEllipse(QPointF(-18.0, 0.0), 2.4, 2.4)
+            painter.drawEllipse(QPointF(18.0, -20.0), 2.4, 2.4)
+            painter.drawEllipse(QPointF(18.0, 20.0), 2.4, 2.4)
+            target_y = 20.0 if state == "B" else -20.0
+            painter.drawLine(QPointF(-16.0, 0.0), QPointF(16.5, target_y))
+
+        elif component_id == "center_tap_transformer":
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            # Primary winding left (p1=-40,-20; p2=-40,20)
+            painter.drawLine(QPointF(-40.0, -20.0), QPointF(-18.0, -20.0))
+            painter.drawLine(QPointF(-40.0, 20.0), QPointF(-18.0, 20.0))
+            for idx in range(4):
+                y0 = -20.0 + idx * 10.0
+                painter.drawArc(QRectF(-23.0, y0, 10.0, 10.0), -90 * 16, 180 * 16)
+            # Dual laminated core bars
+            painter.drawLine(QPointF(-2.5, -42.0), QPointF(-2.5, 42.0))
+            painter.drawLine(QPointF(2.5, -42.0), QPointF(2.5, 42.0))
+            # Secondary windings right (s1=40,-40; ct=40,0; s2=40,40)
+            painter.drawLine(QPointF(18.0, -40.0), QPointF(40.0, -40.0))
+            painter.drawLine(QPointF(18.0, 0.0), QPointF(40.0, 0.0))
+            painter.drawLine(QPointF(18.0, 40.0), QPointF(40.0, 40.0))
+            for idx in range(4):
+                y0_top = -40.0 + idx * 10.0
+                painter.drawArc(QRectF(13.0, y0_top, 10.0, 10.0), 90 * 16, 180 * 16)
+                y0_bot = 0.0 + idx * 10.0
+                painter.drawArc(QRectF(13.0, y0_bot, 10.0, 10.0), 90 * 16, 180 * 16)
+            painter.drawEllipse(QPointF(-26.0, -14.0), 1.8, 1.8)
+            painter.drawEllipse(QPointF(26.0, -34.0), 1.8, 1.8)
+            painter.drawEllipse(QPointF(18.0, 0.0), 2.3, 2.3)
+
         elif component_id == "function_generator":
             # Benchtop chassis + right-side OUT / GND leads clear of pin labels
             painter.drawLine(QPointF(48.0, -20.0), QPointF(60.0, -20.0))
@@ -817,6 +1068,28 @@ class SymbolLibrary:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor("#22C55E"))
             painter.drawEllipse(QPointF(16.0, 0.0), 3.0, 3.0)
+            painter.restore()
+
+        elif component_id == "rlc_meter":
+            # Benchtop RLC/LCR chassis + right-side HI / LO leads clear of pin labels
+            painter.drawLine(QPointF(48.0, -20.0), QPointF(60.0, -20.0))
+            painter.drawLine(QPointF(48.0, 20.0), QPointF(60.0, 20.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(-56.0, -34.0, 104.0, 68.0), 5.0, 5.0)
+            painter.save()
+            painter.setPen(QPen(QColor("#334155"), 1.2))
+            painter.setBrush(QColor("#0F172A"))
+            lcd_rect = QRectF(-48.0, -22.0, 60.0, 44.0)
+            painter.drawRoundedRect(lcd_rect, 3.0, 3.0)
+            painter.setPen(QColor("#4ADE80"))
+            painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+            painter.drawText(QRectF(-46.0, -18.0, 56.0, 20.0), Qt.AlignmentFlag.AlignCenter, "LCR")
+            painter.setPen(QColor("#22D3EE"))
+            painter.setFont(QFont("Consolas", 7, QFont.Weight.Bold))
+            painter.drawText(QRectF(-46.0, 2.0, 56.0, 16.0), Qt.AlignmentFlag.AlignCenter, "R·L·C")
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor("#22C55E"))
+            painter.drawEllipse(QPointF(18.0, 0.0), 2.5, 2.5)
             painter.restore()
 
         elif component_id == "oscilloscope":

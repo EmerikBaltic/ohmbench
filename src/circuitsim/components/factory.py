@@ -9,6 +9,7 @@ from __future__ import annotations
 from circuitsim.components.base import Component
 from circuitsim.components.bjt import NPNBJT, PNPBJT
 from circuitsim.components.capacitor import Capacitor
+from circuitsim.components.center_tap_transformer import CenterTapTransformer
 from circuitsim.components.comparator import Comparator
 from circuitsim.components.custom_macro import CustomMacroBlock, package_subcircuit_macro
 from circuitsim.components.ground import Ground
@@ -23,11 +24,14 @@ from circuitsim.components.mcu import MCUBlock
 from circuitsim.components.meters import Ammeter, Voltmeter
 from circuitsim.components.mosfet import NMOS, PMOS
 from circuitsim.components.ne555 import NE555
+from circuitsim.components.net_label import NetLabel
 from circuitsim.components.opamp import OpAmp
 from circuitsim.components.oscilloscope import Oscilloscope
 from circuitsim.components.potentiometer import Potentiometer
 from circuitsim.components.power import Fuse, SPDTRelay, Transformer
+from circuitsim.components.push_button import PushButton
 from circuitsim.components.resistor import Resistor
+from circuitsim.components.rlc_meter import RLCMeter
 from circuitsim.components.sequential import Counter4Bit, DFlipFlop, JKFlipFlop, SevenSegDisplay
 from circuitsim.components.sources import (
     ACVoltageSource,
@@ -35,6 +39,7 @@ from circuitsim.components.sources import (
     DCVoltageSource,
     WavVoltageSource,
 )
+from circuitsim.components.spdt_switch import SPDTSwitch
 from circuitsim.components.switch import Switch
 
 KNOWN_COMPONENT_TYPES: tuple[str, ...] = (
@@ -48,8 +53,12 @@ KNOWN_COMPONENT_TYPES: tuple[str, ...] = (
     "wav_voltage",
     "dc_current",
     "ground",
+    "net_label",
     "switch",
+    "push_button",
+    "spdt_switch",
     "transformer",
+    "center_tap_transformer",
     "spdt_relay",
     "fuse",
     "lightbulb",
@@ -71,6 +80,7 @@ KNOWN_COMPONENT_TYPES: tuple[str, ...] = (
     "counter_4bit",
     "seven_seg_display",
     "oscilloscope",
+    "rlc_meter",
     "logic_probe",
     *GATE_COMPONENT_TYPES,
 )
@@ -99,10 +109,25 @@ def create_default_component_model(component_id: str, name: str) -> Component:
         return DCCurrentSource(name, n0, n1, current=0.01)
     if component_id == "ground":
         return Ground(name, "0")
+    if component_id == "net_label":
+        return NetLabel(name, f"{name}_pin", net_name="VCC")
     if component_id == "switch":
         return Switch(name, n0, n1, closed=False)
+    if component_id == "push_button":
+        return PushButton(name, n0, n1, contact_type="NO", is_pressed=False)
+    if component_id == "spdt_switch":
+        return SPDTSwitch(name, f"{name}_com", f"{name}_a", f"{name}_b", position="A")
     if component_id == "transformer":
         return Transformer(name, f"{name}_p1", f"{name}_p2", f"{name}_s1", f"{name}_s2")
+    if component_id == "center_tap_transformer":
+        return CenterTapTransformer(
+            name,
+            f"{name}_p1",
+            f"{name}_p2",
+            f"{name}_s1",
+            f"{name}_ct",
+            f"{name}_s2",
+        )
     if component_id == "spdt_relay":
         return SPDTRelay(
             name,
@@ -152,6 +177,8 @@ def create_default_component_model(component_id: str, name: str) -> Component:
         return SevenSegDisplay(name)
     if component_id == "oscilloscope":
         return Oscilloscope(name)
+    if component_id == "rlc_meter":
+        return RLCMeter(name, f"{name}_hi", f"{name}_lo")
     if component_id == "logic_probe":
         return LogicProbe(name, f"{name}_in")
     if component_id == "custom_macro":

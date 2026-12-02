@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from circuitsim.app.app_icon import get_app_icon_paths, load_app_icon
 from circuitsim.app.palette_dock import ComponentPaletteWidget
 from circuitsim.app.problems_panel import ProblemsDock
 from circuitsim.app.settings import AppSettings, DEFAULT_SHORTCUTS
@@ -46,6 +47,8 @@ from circuitsim.canvas.component_item import (
 )
 from circuitsim.canvas.export import (
     ExportOptionsDialog,
+    ExportReportDialog,
+    copy_clean_schematic_to_clipboard,
     export_schematic_to_image,
     export_schematic_to_svg,
 )
@@ -170,6 +173,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} — {APP_SUBTITLE}")
+        self.setWindowIcon(load_app_icon())
         self.resize(1360, 840)
 
         self.settings: AppSettings = (
@@ -209,9 +213,13 @@ class MainWindow(QMainWindow):
         self._prev_error_count: int = 0
         self.instruments_dialog: object | None = None
         self.sweep_dialog: object | None = None
+        self.monte_carlo_dialog: object | None = None
         self.truth_table_dialog: object | None = None
+        self.calculators_dialog: object | None = None
         self._dso_dialogs: dict[str, object] = {}
         self._funcgen_dialogs: dict[str, object] = {}
+        self._rlc_dialogs: dict[str, object] = {}
+        self._refreshing_rlc: bool = False
 
         self._build_menus_and_toolbars()
         self._build_docks()
@@ -291,6 +299,23 @@ class MainWindow(QMainWindow):
         )
         self.act_export_svg.triggered.connect(self._on_export_svg)
         file_menu.addAction(self.act_export_svg)
+
+        self.act_export_report = QAction("Export Clean Schematic for &Report...", self)
+        self.act_export_report.setToolTip(
+            "Export clean black-on-white 1x/2x/3x PNG, vector SVG, or copy for lab reports"
+        )
+        self.act_export_report.triggered.connect(self._on_export_report)
+        file_menu.addAction(self.act_export_report)
+
+        self.act_copy_clean_schematic = QAction(
+            "Copy Clean Schematic to C&lipboard", self
+        )
+        self.act_copy_clean_schematic.setShortcut(QKeySequence("Ctrl+Shift+C"))
+        self.act_copy_clean_schematic.setToolTip(
+            "Copy clean high-DPI white-background schematic image to clipboard (Ctrl+Shift+C)"
+        )
+        self.act_copy_clean_schematic.triggered.connect(self._on_copy_clean_schematic)
+        file_menu.addAction(self.act_copy_clean_schematic)
 
         file_menu.addSeparator()
         self.act_import_spice = QAction("Import &SPICE Model / Subcircuit...", self)
@@ -543,6 +568,19 @@ class MainWindow(QMainWindow):
         self.act_show_minimap.toggled.connect(self.circuit_view.set_minimap_visible)
         self.view_menu.addAction(self.act_show_minimap)
 
+        self.act_live_probe_hud = QAction("&Live Probe HUD (or Hold Shift)", self, checkable=True)
+        self.act_live_probe_hud.setChecked(False)
+        self.act_live_probe_hud.setToolTip(
+            "Show floating live voltage/current/power HUD on hover and click wires to pin badges"
+        )
+        self.act_live_probe_hud.toggled.connect(self.circuit_view.set_live_probe_hud_enabled)
+        self.view_menu.addAction(self.act_live_probe_hud)
+
+        self.act_clear_pinned_probes = QAction("Clear Pinned &Probes", self)
+        self.act_clear_pinned_probes.setToolTip("Remove all pinned voltage/current badges from wires")
+        self.act_clear_pinned_probes.triggered.connect(self.circuit_scene.clear_pinned_probes)
+        self.view_menu.addAction(self.act_clear_pinned_probes)
+
         # Place menu (cross-platform accessible entry alongside canvas hotkeys)
         self.place_menu = menu_bar.addMenu("&Place")
         self.place_actions: dict[str, QAction] = {}
@@ -554,6 +592,7 @@ class MainWindow(QMainWindow):
             ("dc_voltage", "&Voltage Source (V)", "V", "V"),
             ("dc_current", "Current &Source (I)", "I", "I"),
             ("ground", "&Ground (G)", "G", "G"),
+            ("net_label", "&Net Label / Port", "NET", "Palette/Space"),
         ):
             act = QAction(menu_label, self)
             act.setIconText(tb_text)
@@ -563,6 +602,12 @@ class MainWindow(QMainWindow):
             )
             self.place_menu.addAction(act)
             self.place_actions[comp_id] = act
+
+        self.place_menu.addSeparator()
+        self.act_place_note = QAction("Text &Note (T)", self)
+        self.act_place_note.setToolTip("Place a movable colored sticky note on the canvas (Canvas key: T)")
+        self.act_place_note.triggered.connect(self._place_text_note)
+        self.place_menu.addAction(self.act_place_note)
 
         self.view_menu.addSeparator()
         act_zoom_in = QAction("Zoom &In", self)
@@ -624,6 +669,15 @@ class MainWindow(QMainWindow):
         self.act_sweep_analysis.triggered.connect(self.show_sweep_panel)
         sim_menu.addAction(self.act_sweep_analysis)
 
+        self.act_monte_carlo = QAction(
+            "&Monte Carlo Tolerance Analysis...", self
+        )
+        self.act_monte_carlo.setToolTip(
+            "Run N-trial component tolerance sweep with histogram and ±5% yield"
+        )
+        self.act_monte_carlo.triggered.connect(self.show_monte_carlo_dialog)
+        sim_menu.addAction(self.act_monte_carlo)
+
         self.act_curve_tracer = QAction(
             "&I-V Curve Tracer...", self
         )
@@ -639,6 +693,20 @@ class MainWindow(QMainWindow):
         )
         self.act_truth_table.triggered.connect(self.show_truth_table_dialog)
         sim_menu.addAction(self.act_truth_table)
+
+        self.act_auto_bom = QAction("&Bill of Materials (BOM)...", self)
+        self.act_auto_bom.setToolTip(
+            "View grouped circuit parts table and export BOM to CSV or Markdown"
+        )
+        self.act_auto_bom.triggered.connect(self.show_bom_dialog)
+        sim_menu.addAction(self.act_auto_bom)
+
+        self.act_calculators = QAction("EE Pocket &Calculators...", self)
+        self.act_calculators.setToolTip(
+            "Modeless LED resistor, E24 divider, RC/RLC filter, and 555 timer calculators"
+        )
+        self.act_calculators.triggered.connect(self.show_calculators_dialog)
+        sim_menu.addAction(self.act_calculators)
 
         # Help menu
         help_menu = menu_bar.addMenu("&Help")
@@ -822,6 +890,9 @@ class MainWindow(QMainWindow):
         self.circuit_scene.funcgen_open_requested.connect(
             self.open_funcgen_dialog_for_item
         )
+        self.circuit_scene.rlc_open_requested.connect(
+            self.open_rlc_dialog_for_item
+        )
         self.circuit_scene.component_parameters_edited.connect(
             self._on_user_parameters_edited
         )
@@ -988,10 +1059,15 @@ class MainWindow(QMainWindow):
             simulation_speed=str(speed) if speed else SimulationSpeed.REAL_TIME.value,
         )
 
+    def _place_text_note(self) -> None:
+        center = self.circuit_view.view_center()
+        self.circuit_scene.add_note(pos_px=(float(center[0]), float(center[1])))
+
     def _on_new_circuit(self) -> None:
         if not self._confirm_discard_changes("starting a new circuit"):
             return
         self.stop_simulation()
+        self._cleanup_orphan_instrument_uis(clear_all=True)
         self.circuit_scene.clear_schematic()
         self._current_path = None
         self._switch_modified = False
@@ -1025,6 +1101,7 @@ class MainWindow(QMainWindow):
             return False
 
         self.stop_simulation()
+        self._cleanup_orphan_instrument_uis(clear_all=True)
         if doc.view.theme != self.theme.value:
             self.apply_theme(ThemeMode(doc.view.theme))
         idx = self.speed_combo.findData(doc.view.simulation_speed)
@@ -1138,12 +1215,70 @@ class MainWindow(QMainWindow):
                 self, "Export Error", f"Failed to export SVG:\n{exc}"
             )
 
+    def _on_export_report(self) -> None:
+        if (
+            not self.circuit_scene.placed_items
+            and not self.circuit_scene.placed_wires
+            and not getattr(self.circuit_scene, "note_items", ())
+        ):
+            QMessageBox.information(
+                self, "Export Clean Schematic", "Circuit is empty. Nothing to export."
+            )
+            return
+        stem = self._current_path.stem if self._current_path else "schematic_report"
+        dlg = ExportReportDialog(self.circuit_scene, default_stem=stem, parent=self)
+        if dlg.exec() == ExportReportDialog.DialogCode.Accepted:
+            if dlg.copied_to_clipboard:
+                self.statusBar().showMessage(
+                    "Copied clean white-paper schematic to clipboard.", 3000
+                )
+            elif dlg.last_output_path:
+                self.statusBar().showMessage(
+                    f"Exported lab-report schematic: {dlg.last_output_path}", 3000
+                )
+
+    def _on_copy_clean_schematic(self) -> None:
+        img = copy_clean_schematic_to_clipboard(self.circuit_scene, dpi_scale=2)
+        if img is None:
+            self.statusBar().showMessage("Nothing on schematic to copy.", 2500)
+            return
+        self.statusBar().showMessage(
+            f"Copied clean 2x schematic ({img.width()}×{img.height()} px) to clipboard.",
+            3000,
+        )
+
+    def show_bom_dialog(self) -> None:
+        from circuitsim.dialogs.bom_dialog import BOMDialog
+
+        comps = [item.component for item in self.circuit_scene.placed_items]
+        dlg = BOMDialog(comps, parent=self)
+        dlg.exec()
+
+    def show_calculators_dialog(self) -> object:
+        from circuitsim.dialogs.calculators_dialog import CalculatorsDialog
+
+        if self.calculators_dialog is None or not isinstance(
+            self.calculators_dialog, CalculatorsDialog
+        ):
+            self.calculators_dialog = CalculatorsDialog(parent=self)
+        self.calculators_dialog.show()
+        self.calculators_dialog.raise_()
+        self.calculators_dialog.activateWindow()
+        return self.calculators_dialog
+
     def _on_report_issue(self) -> None:
         QDesktopServices.openUrl(QUrl(ISSUES_URL))
 
     def _show_about_dialog(self) -> None:
         version = get_app_version()
+        png_path = get_app_icon_paths().get("png")
+        logo_html = (
+            f"<p><img src='{png_path.as_posix()}' width='48' height='48'></p>"
+            if png_path is not None and png_path.is_file()
+            else ""
+        )
         text = (
+            f"{logo_html}"
             f"<h3>{APP_NAME} v{version}</h3>"
             f"<p>{APP_DESCRIPTION}</p>"
             f"<p><b>License:</b> {LICENSE_NAME}</p>"
@@ -1317,6 +1452,7 @@ class MainWindow(QMainWindow):
             return
 
         self.stop_simulation()
+        self._cleanup_orphan_instrument_uis(clear_all=True)
         if doc.view.theme != self.theme.value:
             self.apply_theme(ThemeMode(doc.view.theme))
         idx = self.speed_combo.findData(doc.view.simulation_speed)
@@ -1488,7 +1624,9 @@ class MainWindow(QMainWindow):
             isinstance(param_map, dict)
             and self._sim_state in (SimulationState.RUNNING, SimulationState.PAUSED)
         ):
-            if len(param_map) > 1:
+            if "net_name" in param_map:
+                self._sync_schematic_to_worker()
+            elif len(param_map) > 1:
                 self.sim_controller.update_component_parameter(
                     comp_name, "__batch__", dict(param_map)
                 )
@@ -1497,7 +1635,9 @@ class MainWindow(QMainWindow):
                     self.sim_controller.update_component_parameter(comp_name, k, v)
 
     def refresh_diagnostics_display(self, frame_diagnostics: Sequence[object] = ()) -> None:
-        """Merge simulation/topology diagnostics with component stress diagnostics into Problems & status bar."""
+        """Merge simulation/topology diagnostics with Circuit Doctor & stress diagnostics into Problems."""
+        from circuitsim.engine.circuit_doctor import run_circuit_doctor
+
         combined = list(frame_diagnostics)
         seen = {(getattr(d, "code", ""), tuple(getattr(d, "component_names", ()))) for d in combined}
         for sd in getattr(self.circuit_scene, "latest_stress_diagnostics", ()):
@@ -1505,6 +1645,28 @@ class MainWindow(QMainWindow):
             if key not in seen:
                 combined.append(sd)
                 seen.add(key)
+
+        try:
+            conn_res = self.circuit_scene.extract_connectivity_result()
+            near_misses = self.circuit_scene.compute_unattached_near_miss_pins()
+            nv = (
+                self.circuit_scene.latest_node_voltages
+                if self.circuit_scene.is_simulation_running
+                else None
+            )
+            doc_findings = run_circuit_doctor(
+                conn_res.circuit,
+                node_voltages=nv,
+                unattached_pin_distances=near_misses,
+            )
+            for finding in doc_findings:
+                p_diag = finding.to_problem_diagnostic()
+                key = (p_diag.code, p_diag.component_names)
+                if key not in seen:
+                    combined.append(p_diag)
+                    seen.add(key)
+        except Exception:
+            pass
 
         errors = [d for d in combined if getattr(d, "severity", "") == "error"]
         if combined:
@@ -1585,27 +1747,130 @@ class MainWindow(QMainWindow):
 
     def _sync_dso_timebase_to_worker(self) -> None:
         """Couple background worker dt to the finest active DSO window timebase."""
+        self.sim_controller.clear_outbox_blocks()
         active_sec_divs: list[float] = []
         for dlg in list(self._dso_dialogs.values()):
             try:
-                if dlg.isVisible():  # type: ignore[attr-defined]
+                if dlg.isVisible() or getattr(dlg, "is_pip_minimized", False):  # type: ignore[attr-defined]
                     active_sec_divs.append(float(dlg.state.horizontal.sec_per_div))  # type: ignore[attr-defined]
             except RuntimeError:
                 pass
+        target_sd: float | None = None
         if active_sec_divs:
-            self.sim_controller.set_timebase(min(active_sec_divs), points_per_div=100)
+            target_sd = min(active_sec_divs)
         elif self._dso_dialogs:
             # Keep last open DSO timebase if any dialog exists
             first_dlg = next(iter(self._dso_dialogs.values()))
             try:
-                self.sim_controller.set_timebase(
-                    float(first_dlg.state.horizontal.sec_per_div),  # type: ignore[attr-defined]
-                    points_per_div=100,
-                )
+                target_sd = float(first_dlg.state.horizontal.sec_per_div)  # type: ignore[attr-defined]
             except RuntimeError:
-                self.sim_controller.set_timebase(None, points_per_div=100)
+                target_sd = None
+        if target_sd is not None and target_sd > 0.0:
+            span_s = 12.0 * target_sd
+            target_dt = min(max(span_s / 1200.0, 1e-7), 2e-3)
+            self.sim_controller.set_timebase(target_dt * 100.0, points_per_div=100)
         else:
             self.sim_controller.set_timebase(None, points_per_div=100)
+
+    def minimize_instrument_to_pip(self, dlg: object) -> None:
+        """Snap an active DSO or Function Generator dialog into the floating PiP tray."""
+        from circuitsim.app.dso_panel import DSOOscilloscopeDialog
+        from circuitsim.app.funcgen_panel import FunctionGeneratorDialog
+
+        tray = self.circuit_view.pip_tray
+        self.circuit_view.set_pip_drop_zone_active(False)
+        if isinstance(dlg, DSOOscilloscopeDialog):
+            card = tray.add_dso_card(
+                dlg,
+                on_expand=self.restore_instrument_from_pip,
+                on_close=self._close_instrument_from_pip,
+            )
+            dlg.attach_pip_card(card)
+            if dlg.isVisible():
+                dlg.hide()
+            self._sync_dso_timebase_to_worker()
+        elif isinstance(dlg, FunctionGeneratorDialog):
+            card = tray.add_funcgen_card(
+                dlg,
+                on_expand=self.restore_instrument_from_pip,
+                on_close=self._close_instrument_from_pip,
+            )
+            dlg.attach_pip_card(card)
+            if dlg.isVisible():
+                dlg.hide()
+
+    def restore_instrument_from_pip(self, dlg: object) -> None:
+        """Restore a PiP-minimized instrument dialog back to its full panel."""
+        from circuitsim.app.dso_panel import DSOOscilloscopeDialog
+        from circuitsim.app.funcgen_panel import FunctionGeneratorDialog
+
+        self.circuit_view.pip_tray.remove_card_for_dialog(dlg)
+        if isinstance(dlg, DSOOscilloscopeDialog):
+            dlg.detach_pip_card()
+            dlg.refresh_net_labels()
+            if self._sim_state != SimulationState.RUNNING:
+                dlg.capture_from_scene()
+            dlg.show()
+            dlg.raise_()
+            dlg.activateWindow()
+            self._sync_dso_timebase_to_worker()
+        elif isinstance(dlg, FunctionGeneratorDialog):
+            dlg.detach_pip_card()
+            dlg.sync_from_component()
+            dlg.show()
+            dlg.raise_()
+            dlg.activateWindow()
+
+    def _close_instrument_from_pip(self, dlg: object) -> None:
+        """Remove a PiP card and close/unregister its bound instrument dialog."""
+        self.circuit_view.pip_tray.remove_card_for_dialog(dlg)
+        if hasattr(dlg, "detach_pip_card"):
+            dlg.detach_pip_card()  # type: ignore[attr-defined]
+        if hasattr(dlg, "close"):
+            try:
+                dlg.close()  # type: ignore[attr-defined]
+            except RuntimeError:
+                pass
+        self._sync_dso_timebase_to_worker()
+
+    def _on_instrument_drag_move(self, _dlg: object, global_pos: object) -> None:
+        from PySide6.QtCore import QPoint
+
+        if isinstance(global_pos, QPoint) and self.circuit_view.isVisible():
+            inside = self.circuit_view.is_global_pos_in_pip_drop_zone(global_pos)
+            self.circuit_view.set_pip_drop_zone_active(True, highlighted=inside)
+
+    def _on_instrument_drag_release(self, dlg: object, global_pos: object) -> None:
+        from PySide6.QtCore import QPoint
+
+        self.circuit_view.set_pip_drop_zone_active(False)
+        if isinstance(global_pos, QPoint) and self.circuit_view.is_global_pos_in_pip_drop_zone(global_pos):
+            self.minimize_instrument_to_pip(dlg)
+
+    def _cleanup_orphan_instrument_uis(self, *, clear_all: bool = False) -> None:
+        """Close & remove PiP cards/dialogs whose placed component no longer exists."""
+        if clear_all:
+            active_components: set[int] = set()
+        else:
+            active_components = {id(it.component) for it in self.circuit_scene.placed_items}
+
+        for mapping in (self._dso_dialogs, self._funcgen_dialogs, self._rlc_dialogs):
+            for cname, dlg in list(mapping.items()):
+                comp_obj = (
+                    getattr(dlg, "osc_component", None)
+                    or getattr(dlg, "fg", None)
+                    or getattr(dlg, "meter", None)
+                )
+                if clear_all or comp_obj is None or id(comp_obj) not in active_components:
+                    self.circuit_view.pip_tray.remove_card_for_dialog(dlg)
+                    mapping.pop(cname, None)
+                    try:
+                        dlg.close()  # type: ignore[attr-defined]
+                    except RuntimeError:
+                        pass
+        if clear_all:
+            self.circuit_view.pip_tray.clear_all()
+        self._sync_dso_timebase_to_worker()
 
     def open_dso_dialog_for_item(self, item: ComponentItem):
         """Open (or focus) the multi-instance DSO-1062D window bound to `item`."""
@@ -1614,6 +1879,9 @@ class MainWindow(QMainWindow):
         cname = item.component.name
         existing = self._dso_dialogs.get(cname)
         if isinstance(existing, DSOOscilloscopeDialog) and existing.osc_component is item.component:
+            if existing.is_pip_minimized:
+                self.restore_instrument_from_pip(existing)
+                return existing
             existing.refresh_net_labels()
             if self._sim_state != SimulationState.RUNNING:
                 existing.capture_from_scene()
@@ -1631,9 +1899,15 @@ class MainWindow(QMainWindow):
             ),
             timebase_changed_callback=self._sync_dso_timebase_to_worker,
             is_simulation_running_provider=lambda: self._sim_state == SimulationState.RUNNING,
-            closed_callback=lambda _d, name=cname: self._dso_dialogs.pop(name, None),
+            closed_callback=lambda d, name=cname: (
+                self.circuit_view.pip_tray.remove_card_for_dialog(d),
+                self._dso_dialogs.pop(name, None),
+            ),
             parent=self,
         )
+        dlg.pip_minimize_requested.connect(self.minimize_instrument_to_pip)
+        dlg.pip_drag_moved.connect(self._on_instrument_drag_move)
+        dlg.pip_drag_released.connect(self._on_instrument_drag_release)
         self._dso_dialogs[cname] = dlg
         dlg.refresh_net_labels()
         if self._sim_state != SimulationState.RUNNING:
@@ -1651,6 +1925,9 @@ class MainWindow(QMainWindow):
         cname = item.component.name
         existing = self._funcgen_dialogs.get(cname)
         if isinstance(existing, FunctionGeneratorDialog) and existing.fg is item.component:
+            if existing.is_pip_minimized:
+                self.restore_instrument_from_pip(existing)
+                return existing
             existing.sync_from_component()
             existing.show()
             existing.raise_()
@@ -1665,10 +1942,47 @@ class MainWindow(QMainWindow):
         dlg = FunctionGeneratorDialog(
             item,
             parameter_changed_callback=_on_fg_changed,
-            closed_callback=lambda _d, name=cname: self._funcgen_dialogs.pop(name, None),
+            closed_callback=lambda d, name=cname: (
+                self.circuit_view.pip_tray.remove_card_for_dialog(d),
+                self._funcgen_dialogs.pop(name, None),
+            ),
             parent=self,
         )
+        dlg.pip_minimize_requested.connect(self.minimize_instrument_to_pip)
+        dlg.pip_drag_moved.connect(self._on_instrument_drag_move)
+        dlg.pip_drag_released.connect(self._on_instrument_drag_release)
         self._funcgen_dialogs[cname] = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        return dlg
+
+    def open_rlc_dialog_for_item(self, item: ComponentItem):
+        """Open (or focus) the modeless Benchtop RLC / LCR Meter dialog bound to `item`."""
+        from circuitsim.app.rlc_panel import RLCMeterDialog
+
+        cname = item.component.name
+        existing = self._rlc_dialogs.get(cname)
+        if isinstance(existing, RLCMeterDialog) and existing.meter is item.component:
+            existing.sync_from_component()
+            existing.measure_now()
+            existing.show()
+            existing.raise_()
+            existing.activateWindow()
+            return existing
+
+        def _on_rlc_changed(comp_name: str, changes: dict[str, object]) -> None:
+            self._on_user_parameters_edited(comp_name, changes)
+            self._update_info_panel(item)
+
+        dlg = RLCMeterDialog(
+            item,
+            circuit_provider=lambda: self.circuit_scene.extract_connectivity_result().circuit,
+            parameter_changed_callback=_on_rlc_changed,
+            closed_callback=lambda _d, name=cname: self._rlc_dialogs.pop(name, None),
+            parent=self,
+        )
+        self._rlc_dialogs[cname] = dlg
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()
@@ -1701,6 +2015,22 @@ class MainWindow(QMainWindow):
             )
         dlg: TruthTableDialog = self.truth_table_dialog  # type: ignore[assignment]
         dlg.refresh_candidates()
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        return dlg
+
+    def show_monte_carlo_dialog(self):
+        """Open (or focus) the Simulation > Monte Carlo Tolerance Analysis dialog."""
+        from circuitsim.dialogs.monte_carlo_dialog import MonteCarloDialog
+
+        if self.monte_carlo_dialog is None:
+            self.monte_carlo_dialog = MonteCarloDialog(
+                circuit_provider=lambda: self.circuit_scene.extract_connectivity_result().circuit,
+                parent=self,
+            )
+        dlg: MonteCarloDialog = self.monte_carlo_dialog  # type: ignore[assignment]
+        dlg.refresh_nodes()
         dlg.show()
         dlg.raise_()
         dlg.activateWindow()
@@ -1987,6 +2317,7 @@ class MainWindow(QMainWindow):
         self._refresh_warnings_display()
 
     def _on_circuit_modified(self) -> None:
+        self._cleanup_orphan_instrument_uis(clear_all=False)
         self._update_status_counts()
         selected = [
             it
@@ -1996,6 +2327,18 @@ class MainWindow(QMainWindow):
         self._update_info_panel(selected[0] if selected else None)
         if self._sim_state == SimulationState.RUNNING:
             self._sync_schematic_to_worker()
+        else:
+            self.refresh_diagnostics_display()
+        if self._rlc_dialogs and not self._refreshing_rlc and not self._is_closing:
+            self._refreshing_rlc = True
+            try:
+                for dlg in list(self._rlc_dialogs.values()):
+                    try:
+                        dlg.measure_now()  # type: ignore[attr-defined]
+                    except RuntimeError:
+                        pass
+            finally:
+                self._refreshing_rlc = False
 
     def _update_status_counts(self) -> None:
         n_comp = len(self.circuit_scene.placed_items)
@@ -2044,10 +2387,29 @@ class MainWindow(QMainWindow):
             extra_live = f"\n  • Brightness: {comp.brightness_percent:.1f}%"
             if comp.is_over_bright:
                 extra_live += " (OVER-BRIGHT!)"
-        elif comp.component_type == "transformer":
+        elif comp.component_type in ("transformer", "center_tap_transformer"):
             extra_live = "\n  • Info: Transformers block steady DC; use an AC Voltage Source to transform voltage."
+        elif comp.component_type == "push_button":
+            extra_live = "\n  • Info: Hold mouse button on canvas (or Space/double-click) to press momentary contact."
+        elif comp.component_type == "spdt_switch":
+            extra_live = "\n  • Info: Click on canvas to flip common pole COM between throw A and throw B."
         elif comp.component_type == "seven_seg_display":
             extra_live = "\n  • Pinout: 4-bit Hex/BCD inputs: D0(1), D1(2), D2(4), D3(8) — no GND pin needed"
+        elif comp.component_type == "net_label":
+            net_nm = getattr(comp, "net_name", "VCC")
+            extra_live = (
+                f"\n  • Virtual Wire: Connects all Net Labels named '{net_nm}' "
+                "(case-insensitive) with 0 Ω — no physical wire needed. Double-click to rename."
+            )
+        elif comp.component_type == "rlc_meter":
+            meas = getattr(comp, "last_measurement", None)
+            if meas is not None:
+                extra_live = (
+                    f"\n  • LCR Reading: {getattr(meas, 'primary_label', '')}: "
+                    f"{getattr(meas, 'primary_value_text', '')} ({getattr(meas, 'secondary_text', '')})"
+                )
+            else:
+                extra_live = "\n  • Info: Double-click LCR meter to measure impedance R / L / C / |Z|."
         if item.diagnostic_message:
             extra_live += f"\n  • Diagnostic: {item.diagnostic_message}"
 
@@ -2119,6 +2481,7 @@ class MainWindow(QMainWindow):
             (self.circuit_scene.fuse_reset_by_user, self._on_user_fuse_reset),
             (self.circuit_scene.oscilloscope_open_requested, self.open_dso_dialog_for_item),
             (self.circuit_scene.funcgen_open_requested, self.open_funcgen_dialog_for_item),
+            (self.circuit_scene.rlc_open_requested, self.open_rlc_dialog_for_item),
             (self.circuit_scene.component_parameters_edited, self._on_user_parameters_edited),
             (self.circuit_scene.status_notice, self._on_scene_status_notice),
             (self.sim_controller.frame_ready, self._on_simulation_frame),
@@ -2146,8 +2509,15 @@ class MainWindow(QMainWindow):
             except RuntimeError:
                 pass
         self._funcgen_dialogs.clear()
+        for dlg in list(self._rlc_dialogs.values()):
+            try:
+                dlg.close()  # type: ignore[attr-defined]
+            except RuntimeError:
+                pass
+        self._rlc_dialogs.clear()
         if hasattr(self, "circuit_view") and self.circuit_view is not None:
             try:
+                self.circuit_view.pip_tray.clear_all()
                 self.circuit_view.set_minimap_visible(False)
             except RuntimeError:
                 pass
@@ -2159,6 +2529,11 @@ class MainWindow(QMainWindow):
         if getattr(self, "truth_table_dialog", None) is not None:
             try:
                 self.truth_table_dialog.close()  # type: ignore[attr-defined]
+            except RuntimeError:
+                pass
+        if getattr(self, "monte_carlo_dialog", None) is not None:
+            try:
+                self.monte_carlo_dialog.close()  # type: ignore[attr-defined]
             except RuntimeError:
                 pass
         if getattr(self, "_manage_custom_parts_dialog", None) is not None:

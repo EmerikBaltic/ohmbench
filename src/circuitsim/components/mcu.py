@@ -98,7 +98,7 @@ class MCUBlock(Component):
         self.r_adc_in: float = parse_engineering_value(r_adc_in)
         self.r_dig_out: float = parse_engineering_value(r_dig_out)
         self.r_dig_in: float = parse_engineering_value(r_dig_in)
-        self.adc_bits: int = max(4, min(24, int(adc_bits)))
+        self._adc_bits: int = max(4, min(24, int(round(float(adc_bits)))))
         self.update_period: float = max(0.0, parse_engineering_value(update_period))
         self.v_ih_frac: float = float(v_ih_frac)
         self.v_il_frac: float = float(v_il_frac)
@@ -167,6 +167,14 @@ class MCUBlock(Component):
         return result
 
     @property
+    def adc_bits(self) -> int:
+        return self._adc_bits
+
+    @adc_bits.setter
+    def adc_bits(self, value: object) -> None:
+        self._adc_bits = max(1, min(24, int(round(float(value)))))  # type: ignore[arg-type]
+
+    @property
     def component_type(self) -> str:
         return "mcu"
 
@@ -220,7 +228,7 @@ class MCUBlock(Component):
         """Sample analog voltage on `pin` (`A0` or `A1`) and return quantized ADC code."""
         v = self.read_voltage(pin)
         ref = float(v_ref) if v_ref is not None else self.v_cc
-        n_bits = int(bits) if bits is not None else self.adc_bits
+        n_bits = max(1, int(round(float(bits if bits is not None else self._adc_bits))))
         if ref <= 0.0:
             return 0
         max_code = (1 << n_bits) - 1

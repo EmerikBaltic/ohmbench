@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Callable
 import math
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -23,21 +23,32 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from circuitsim.components.base import Component, ComponentParameter
+from circuitsim.components.base import (
+    Component,
+    ComponentParameter,
+    coerce_component_parameter_value,
+)
+from circuitsim.components.capacitor import Capacitor
+from circuitsim.components.center_tap_transformer import CenterTapTransformer
 from circuitsim.components.inductor import Inductor
 from circuitsim.components.led import LED, LED_COLOUR_PRESETS
 from circuitsim.components.lightbulb import Lightbulb
 from circuitsim.components.logic_gate import LOGIC_FAMILY_PRESETS, LogicGate
 from circuitsim.components.meters import Ammeter, Voltmeter
+from circuitsim.components.net_label import NET_LABEL_PRESETS, NetLabel, normalize_net_label_name
+from circuitsim.components.part_presets import find_part_preset, get_presets_for_type
 from circuitsim.components.power import Transformer
+from circuitsim.components.push_button import PushButton
 from circuitsim.components.resistor import Resistor
 from circuitsim.components.sources import ACVoltageSource, DCVoltageSource
+from circuitsim.components.spdt_switch import SPDTSwitch
 from circuitsim.components.switch import Switch
 from circuitsim.dialogs.value_parser import (
     analyze_engineering_input,
     format_engineering_value,
     parse_engineering_value,
 )
+from circuitsim.engine.tolerance import snap_to_e_series
 
 
 def compute_inductor_reactance(l_h: float, f_hz: float) -> float:
@@ -79,29 +90,40 @@ class QuickValueDialog(QDialog):
         component: Component,
         *,
         on_apply: Callable[[dict[str, float], bool], None] | None = None,
+        scene: object | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.component: Component = component
         self._on_apply = on_apply
+        self._scene = scene
         self._param_specs: tuple[ComponentParameter, ...] = (
             component.get_editable_parameters()
         )
         self.inputs: dict[str, QLineEdit] = {}
         self.preview_labels: dict[str, QLabel] = {}
+        self.snap_buttons: dict[str, QPushButton] = {}
         self.applied_values: dict[str, float] = {}
 
-        self.setWindowTitle(f"Edit {component.name} ({component.component_type})")
+        if isinstance(component, NetLabel):
+            self.setWindowTitle(f"Net Label Properties — {component.name}")
+        else:
+            self.setWindowTitle(f"Edit {component.name} ({component.component_type})")
         self.setMinimumWidth(380)
 
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(14, 14, 14, 14)
         root_layout.setSpacing(10)
 
-        header = QLabel(
-            f"<b>{component.name}</b> — Enter values using engineering prefixes "
-            "(`p`, `n`, `u`, `m`, `k`/`K`, `M`/`meg`, `G`):"
+        header_text = (
+            f"<b>{component.name}</b> — Enter a virtual net name (case-insensitive) or choose a preset:"
+            if isinstance(component, NetLabel)
+            else (
+                f"<b>{component.name}</b> — Enter values using engineering prefixes "
+                "(`p`, `n`, `u`, `m`, `k`/`K`, `M`/`meg`, `G`):"
+            )
         )
+        header = QLabel(header_text)
         header.setWordWrap(True)
         root_layout.addWidget(header)
 
@@ -128,6 +150,17 @@ class QuickValueDialog(QDialog):
         self.meter_loading_notice_label: QLabel | None = None
         self.meter_ideal_hint_lbl: QLabel | None = None
         self.transformer_ideal_cb: QCheckBox | None = None
+        self.ct_transformer_ideal_cb: QCheckBox | None = None
+        self.push_button_contact_combo: QComboBox | None = None
+        self.push_button_pressed_cb: QCheckBox | None = None
+        self.spdt_position_combo: QComboBox | None = None
+        self.net_label_name_edit: QLineEdit | None = None
+        self.net_label_preset_buttons: dict[str, QPushButton] = {}
+        self.net_label_peer_count_label: QLabel | None = None
+        self.net_label_explanation_label: QLabel | None = None
+        self.part_preset_combo: QComboBox | None = None
+        self._selected_part_preset_number: str | None = None
+        self._updating_part_preset: bool = False
         self.gate_family_combo: QComboBox | None = None
         self.gate_initial_combo: QComboBox | None = None
         self.gate_family_hint_lbl: QLabel | None = None
@@ -166,6 +199,28 @@ class QuickValueDialog(QDialog):
 
         form = QFormLayout()
         form.setSpacing(8)
+
+        part_presets = get_presets_for_type(component.component_type)
+        if part_presets:
+            self.part_preset_combo = QComboBox(self)
+            self.part_preset_combo.setObjectName("part_preset_combo")
+            self.part_preset_combo.addItem("Custom / Manual", None)
+            existing_model = str(getattr(component, "model_name", "") or "").strip()
+            selected_idx = 0
+            for idx, preset in enumerate(part_presets, start=1):
+                self.part_preset_combo.addItem(
+                    f"{preset.part_number} — {preset.description}",
+                    preset.part_number,
+                )
+                alias = str(preset.extra_attrs.get("model_name", "") or "").strip()
+                if existing_model and existing_model in (preset.part_number, alias):
+                    selected_idx = idx
+                    self._selected_part_preset_number = alias or preset.part_number
+            self.part_preset_combo.setCurrentIndex(selected_idx)
+            self.part_preset_combo.currentIndexChanged.connect(
+                self._on_part_preset_changed
+            )
+            form.addRow("Part Library:", self.part_preset_combo)
 
         if isinstance(component, (Voltmeter, Ammeter)):
             self.meter_preset_combo = QComboBox(self)
@@ -261,6 +316,93 @@ class QuickValueDialog(QDialog):
             )
             form.addRow("Mode:", self.transformer_ideal_cb)
 
+        if isinstance(component, CenterTapTransformer):
+            self.ct_transformer_ideal_cb = QCheckBox(
+                "Ideal Center-Tap Transformer (k=1)", self
+            )
+            self.ct_transformer_ideal_cb.setObjectName("ct_transformer_ideal_cb")
+            self.ct_transformer_ideal_cb.setChecked(bool(component.is_ideal))
+            form.addRow("Mode:", self.ct_transformer_ideal_cb)
+
+        if isinstance(component, PushButton):
+            self.push_button_contact_combo = QComboBox(self)
+            self.push_button_contact_combo.setObjectName("push_button_contact_combo")
+            self.push_button_contact_combo.addItem("Normally Open (NO)", "NO")
+            self.push_button_contact_combo.addItem("Normally Closed (NC)", "NC")
+            cidx = self.push_button_contact_combo.findData(component.contact_type)
+            self.push_button_contact_combo.setCurrentIndex(cidx if cidx >= 0 else 0)
+            form.addRow("Contact Type:", self.push_button_contact_combo)
+
+            self.push_button_pressed_cb = QCheckBox("Latched / Held Pressed", self)
+            self.push_button_pressed_cb.setObjectName("push_button_pressed_cb")
+            self.push_button_pressed_cb.setChecked(bool(component.is_pressed))
+            form.addRow("Button State:", self.push_button_pressed_cb)
+
+        if isinstance(component, SPDTSwitch):
+            self.spdt_position_combo = QComboBox(self)
+            self.spdt_position_combo.setObjectName("spdt_position_combo")
+            self.spdt_position_combo.addItem("Position A (COM ↔ A)", "A")
+            self.spdt_position_combo.addItem("Position B (COM ↔ B)", "B")
+            pidx = self.spdt_position_combo.findData(component.position)
+            self.spdt_position_combo.setCurrentIndex(pidx if pidx >= 0 else 0)
+            form.addRow("Throw Position:", self.spdt_position_combo)
+
+        if isinstance(component, NetLabel):
+            nl_container = QWidget(self)
+            nl_vbox = QVBoxLayout(nl_container)
+            nl_vbox.setContentsMargins(0, 0, 0, 0)
+            nl_vbox.setSpacing(6)
+            self.net_label_name_edit = QLineEdit(component.net_name, nl_container)
+            self.net_label_name_edit.setObjectName("net_label_name_edit")
+            self.net_label_name_edit.setPlaceholderText("e.g. VCC, VOUT, CLK, GND...")
+            nl_vbox.addWidget(self.net_label_name_edit)
+
+            preset_row = QHBoxLayout()
+            preset_row.setContentsMargins(0, 0, 0, 0)
+            preset_row.setSpacing(4)
+            for preset in NET_LABEL_PRESETS:
+                pbtn = QPushButton(preset, nl_container)
+                pbtn.setObjectName(f"net_preset_{preset}")
+                pbtn.setStyleSheet("padding: 2px 6px; font-size: 10px; font-weight: bold;")
+                pbtn.clicked.connect(
+                    lambda _chk=False, lbl=preset: self.net_label_name_edit.setText(lbl)  # type: ignore[union-attr]
+                )
+                self.net_label_preset_buttons[preset] = pbtn
+                preset_row.addWidget(pbtn)
+            nl_vbox.addLayout(preset_row)
+
+            self.net_label_peer_count_label = QLabel("", nl_container)
+            self.net_label_peer_count_label.setObjectName("net_label_peer_count_label")
+            self.net_label_peer_count_label.setStyleSheet(
+                "color: #38BDF8; font-size: 11px; font-weight: 600;"
+            )
+            self.net_label_peer_count_label.setWordWrap(True)
+            nl_vbox.addWidget(self.net_label_peer_count_label)
+
+            self.net_label_explanation_label = QLabel(
+                "<b>What is a Net Label?</b> A Net Label acts like an invisible wire. "
+                "Any Net Labels with the same name (case-insensitive) are electrically "
+                "connected together with zero resistance — no physical wire needed.<br>"
+                "<i>Tip: Naming a label <b>GND</b> or <b>0</b> connects it directly to Ground.</i>",
+                nl_container,
+            )
+            self.net_label_explanation_label.setObjectName("net_label_explanation_label")
+            self.net_label_explanation_label.setWordWrap(True)
+            self.net_label_explanation_label.setStyleSheet(
+                "background: rgba(56, 189, 248, 0.10); "
+                "border: 1px solid rgba(56, 189, 248, 0.35); "
+                "border-radius: 5px; padding: 8px; font-size: 11px;"
+            )
+            nl_vbox.addWidget(self.net_label_explanation_label)
+            form.addRow("Net Name:", nl_container)
+
+            self.net_label_name_edit.textChanged.connect(self._update_net_label_peer_counter)
+            self.net_label_name_edit.returnPressed.connect(self._on_ok_clicked)
+            self._update_net_label_peer_counter(component.net_name)
+            self.net_label_name_edit.selectAll()
+            self.net_label_name_edit.setFocus()
+            QTimer.singleShot(0, self._focus_net_label_input)
+
         for spec in self._param_specs:
             field_container = QWidget(self)
             field_vbox = QVBoxLayout(field_container)
@@ -280,6 +422,19 @@ class QuickValueDialog(QDialog):
             unit_lbl = QLabel(spec.unit)
             unit_lbl.setMinimumWidth(24)
             row_layout.addWidget(unit_lbl)
+            if (isinstance(component, Resistor) and spec.key == "resistance") or (
+                isinstance(component, Capacitor) and spec.key == "capacitance"
+            ):
+                for series_name in ("E12", "E24"):
+                    s_btn = QPushButton(f"Snap {series_name}", row_widget)
+                    s_btn.setObjectName(f"snap_{series_name.lower()}_{spec.key}")
+                    s_btn.setToolTip(f"Round value to nearest standard {series_name} value")
+                    s_btn.setStyleSheet("padding: 2px 6px; font-size: 10px;")
+                    s_btn.clicked.connect(
+                        lambda _chk=False, k=spec.key, s=series_name: self.snap_parameter_to_e_series(k, s)
+                    )
+                    self.snap_buttons[f"{series_name}_{spec.key}"] = s_btn
+                    row_layout.addWidget(s_btn)
             field_vbox.addWidget(row_widget)
 
             preview_lbl = QLabel("")
@@ -1081,7 +1236,15 @@ class QuickValueDialog(QDialog):
                     None,
                     f"{spec.label} cannot be negative (got {raw_text!r}).",
                 )
-            parsed_map[spec.key] = val
+            parsed_map[spec.key] = coerce_component_parameter_value(
+                self.component, spec.key, val
+            )
+
+        if isinstance(self.component, NetLabel) and self.net_label_name_edit is not None:
+            raw_nl = self.net_label_name_edit.text().strip()
+            if not raw_nl:
+                return None, "Net Name cannot be empty."
+            parsed_map["net_name"] = normalize_net_label_name(raw_nl)
 
         if isinstance(self.component, (Voltmeter, Ammeter)):
             mode_combo = getattr(self, "meter_mode_combo", None)
@@ -1160,6 +1323,22 @@ class QuickValueDialog(QDialog):
             if not (0.0 < k_val <= 1.0):
                 return None, f"Coupling Factor (k) must be in (0, 1] (got {k_val:g})."
 
+        if isinstance(self.component, CenterTapTransformer):
+            if self.ct_transformer_ideal_cb is not None:
+                parsed_map["is_ideal"] = bool(self.ct_transformer_ideal_cb.isChecked())
+            k_val = float(parsed_map.get("coupling_k", self.component.coupling_k))
+            if not (0.0 < k_val <= 1.0):
+                return None, f"Coupling Factor (k) must be in (0, 1] (got {k_val:g})."
+
+        if isinstance(self.component, PushButton):
+            if self.push_button_contact_combo is not None:
+                parsed_map["contact_type"] = str(self.push_button_contact_combo.currentData())
+            if self.push_button_pressed_cb is not None:
+                parsed_map["is_pressed"] = bool(self.push_button_pressed_cb.isChecked())
+
+        if isinstance(self.component, SPDTSwitch) and self.spdt_position_combo is not None:
+            parsed_map["position"] = str(self.spdt_position_combo.currentData())
+
         if self.max_power_edit is not None and self.max_voltage_edit is not None and self.max_current_edit is not None:
             for key, label, edit in (
                 ("max_power", "Max Power", self.max_power_edit),
@@ -1176,7 +1355,114 @@ class QuickValueDialog(QDialog):
                 if key == "max_power" and isinstance(self.component, Resistor):
                     parsed_map["power_rating"] = val
 
+        if self.part_preset_combo is not None:
+            part_num = self.part_preset_combo.currentData()
+            if part_num:
+                preset = find_part_preset(self.component.component_type, str(part_num))
+                if preset is not None:
+                    if isinstance(self.component, LED) and "color" in preset.extra_attrs:
+                        parsed_map["color_name"] = str(
+                            preset.extra_attrs.get("color_name", "Custom")
+                        )
+                        parsed_map["color"] = str(preset.extra_attrs["color"])
+                    parsed_map["model_name"] = str(
+                        preset.extra_attrs.get("model_name", preset.part_number)
+                    )
+
         return parsed_map, None
+
+    def snap_parameter_to_e_series(self, key: str, series: str = "E24") -> float | None:
+        """Snap parameter `key` input field to the nearest E12/E24 standard value."""
+        edit = self.inputs.get(key)
+        if edit is None:
+            return None
+        try:
+            raw_val = parse_engineering_value(edit.text().strip())
+            snapped = snap_to_e_series(raw_val, series=series)
+        except ValueError as exc:
+            self._show_error(str(exc))
+            return None
+        formatted = format_engineering_value(snapped, "", sig_figs=4).strip()
+        edit.setText(formatted)
+        self._clear_error()
+        return snapped
+
+    def _on_part_preset_changed(self, _index: int = 0) -> None:
+        if self._updating_part_preset or self.part_preset_combo is None:
+            return
+        part_num = self.part_preset_combo.currentData()
+        if not part_num:
+            self._selected_part_preset_number = None
+            return
+        preset = find_part_preset(self.component.component_type, str(part_num))
+        if preset is None:
+            return
+        self._updating_part_preset = True
+        try:
+            self._selected_part_preset_number = str(
+                preset.extra_attrs.get("model_name", preset.part_number)
+            )
+            if self.led_color_combo is not None and "color_name" in preset.extra_attrs:
+                self.led_color_combo.setCurrentText(str(preset.extra_attrs["color_name"]))
+            for k, val in preset.parameters.items():
+                formatted = (
+                    f"{val:.4g}"
+                    if (val != 0.0 and (abs(val) < 1e-12 or abs(val) >= 1e12))
+                    else format_engineering_value(val, "", sig_figs=4).strip()
+                )
+                if k in self.inputs:
+                    self.inputs[k].setText(formatted)
+                if k in ("max_power", "max_power_w") and self.max_power_edit is not None:
+                    self.max_power_edit.setText(formatted)
+                if k == "max_current" and self.max_current_edit is not None:
+                    self.max_current_edit.setText(formatted)
+            self._clear_error()
+        finally:
+            self._updating_part_preset = False
+
+    def _focus_net_label_input(self) -> None:
+        if self.net_label_name_edit is not None:
+            self.net_label_name_edit.setFocus()
+            self.net_label_name_edit.selectAll()
+
+    def _update_net_label_peer_counter(self, text: str) -> None:
+        if self.net_label_peer_count_label is None:
+            return
+        raw = str(text or "").strip()
+        norm = raw.upper()
+        if not raw:
+            self.net_label_peer_count_label.setText("Enter a non-empty net name.")
+            return
+        peers = 0
+        if self._scene is not None and hasattr(self._scene, "placed_items"):
+            for it in getattr(self._scene, "placed_items", ()):
+                c = getattr(it, "component", None)
+                if (
+                    isinstance(c, NetLabel)
+                    and c is not self.component
+                    and c.normalized_net_name == norm
+                ):
+                    peers += 1
+        if norm in ("GND", "0") and peers == 0:
+            self.net_label_peer_count_label.setText(
+                f"Connects '{raw}' directly to Ground (0 V)."
+            )
+        elif peers == 1:
+            self.net_label_peer_count_label.setText(
+                f"Connects to 1 other '{raw}' label in this circuit."
+            )
+        elif peers > 1:
+            self.net_label_peer_count_label.setText(
+                f"Connects to {peers} other '{raw}' labels in this circuit."
+            )
+        else:
+            self.net_label_peer_count_label.setText(
+                f"Place another '{raw}' label anywhere to connect wirelessly."
+            )
+
+    def _show_error(self, message: str) -> None:
+        self.error_label.setText(message)
+        self.error_label.setVisible(True)
 
     def _apply_current_inputs(self) -> bool:
         parsed_map, err_msg = self.validate_inputs()
@@ -1200,7 +1486,11 @@ class QuickValueDialog(QDialog):
                 if k in param_keys:
                     self.component.set_parameter_value(k, v)
                 elif hasattr(self.component, k):
-                    setattr(self.component, k, v)
+                    setattr(
+                        self.component,
+                        k,
+                        coerce_component_parameter_value(self.component, k, v),
+                    )
             self.component.show_value = show_val
 
         if (

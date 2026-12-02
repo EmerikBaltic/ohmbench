@@ -1,0 +1,16 @@
+{
+  "id": "spdt_switch",
+  "display_name": "SPDT Switch",
+  "category": "Switches",
+  "style": "iec",
+  "grid_size": [4, 4],
+  "terminals": [
+    {"name": "com", "grid_pos": [-2, 0]},
+    {"name": "a", "grid_pos": [2, -1]},
+    {"name": "b", "grid_pos": [2, 1]}
+  ],
+  "label_offset": [0, -1.8],
+  "value_offset": [0, 1.8],
+  "default_svg": "spdt_switch.svg",
+  "states": {}
+}

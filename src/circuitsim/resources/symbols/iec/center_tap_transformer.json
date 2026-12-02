@@ -1,0 +1,18 @@
+{
+  "id": "center_tap_transformer",
+  "display_name": "Center-Tap Transformer",
+  "category": "Passive",
+  "style": "iec",
+  "grid_size": [4, 6],
+  "terminals": [
+    {"name": "p1", "grid_pos": [-2, -1]},
+    {"name": "p2", "grid_pos": [-2, 1]},
+    {"name": "s1", "grid_pos": [2, -2]},
+    {"name": "ct", "grid_pos": [2, 0]},
+    {"name": "s2", "grid_pos": [2, 2]}
+  ],
+  "label_offset": [0, -2.8],
+  "value_offset": [0, 2.8],
+  "default_svg": "center_tap_transformer.svg",
+  "states": {}
+}

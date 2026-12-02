@@ -10,6 +10,31 @@ from circuitsim.dialogs.value_parser import (
     parse_engineering_value,
 )
 
+INT_PARAMETER_KEYS: frozenset[str] = frozenset(
+    ("initial_count", "count", "modulus", "bits", "adc_bits")
+)
+
+
+def is_integer_parameter(comp: object | None, key: str) -> bool:
+    """Return True if attribute `key` on `comp` is an integer (excluding bool)."""
+    if key in INT_PARAMETER_KEYS:
+        return True
+    if comp is None:
+        return False
+    cur = getattr(comp, key, None)
+    return isinstance(cur, int) and not isinstance(cur, bool)
+
+
+def coerce_component_parameter_value(
+    comp: object | None, key: str, value: object
+) -> object:
+    """Preserve `int` when `key` represents an integer parameter on `comp`."""
+    if isinstance(value, bool):
+        return int(value) if is_integer_parameter(comp, key) else value
+    if isinstance(value, (int, float)) and is_integer_parameter(comp, key):
+        return int(round(float(value)))
+    return value
+
 
 @dataclass(frozen=True)
 class ComponentParameter:
@@ -219,6 +244,11 @@ _DEFAULT_PARAMETERS_BY_TYPE: dict[str, tuple[ComponentParameter, ...]] = {
     "oscilloscope": (
         ComponentParameter("r_in", "Input Impedance", "Ω"),
     ),
+    "rlc_meter": (
+        ComponentParameter("test_frequency_hz", "Test Frequency", "Hz", min_value=1.0, max_value=1e7),
+        ComponentParameter("test_voltage_vrms", "Test Level (Vrms)", "V", min_value=0.01, max_value=10.0),
+        ComponentParameter("r_in", "Input Impedance", "Ω", min_value=1e3),
+    ),
     "ground": (),
 }
 
@@ -256,6 +286,23 @@ _DEFAULT_PARAMETERS_BY_TYPE["logic_probe"] = (
     ComponentParameter("v_il", "Input Low Max (V_IL)", "V", allow_zero=True),
     ComponentParameter("v_ih", "Input High Min (V_IH)", "V", allow_zero=True),
     ComponentParameter("r_in", "Input Resistance", "Ω"),
+)
+
+_DEFAULT_PARAMETERS_BY_TYPE["push_button"] = (
+    ComponentParameter("r_on", "Contact Resistance", "Ω"),
+    ComponentParameter("r_off", "Open Resistance", "Ω"),
+)
+
+_DEFAULT_PARAMETERS_BY_TYPE["spdt_switch"] = (
+    ComponentParameter("r_on", "Contact Resistance", "Ω"),
+    ComponentParameter("r_off", "Open Resistance", "Ω"),
+)
+
+_DEFAULT_PARAMETERS_BY_TYPE["center_tap_transformer"] = (
+    ComponentParameter("l_primary", "Primary Inductance (Lp)", "H"),
+    ComponentParameter("l_secondary_total", "Total Secondary Inductance (Ls_tot)", "H"),
+    ComponentParameter("coupling_k", "Coupling Factor (k)", ""),
+    ComponentParameter("r_winding", "Winding Resistance", "Ω"),
 )
 
 
@@ -350,7 +397,7 @@ class Component(ABC):
             return "0"
         return format_engineering_value(float(val), unit="")
 
-    def set_parameter_value(self, key: str, raw_value: float | str) -> float:
+    def set_parameter_value(self, key: str, raw_value: float | str) -> int | float:
         """Validate and set parameter `key` using the case-sensitive engineering parser."""
         params = {p.key: p for p in self.get_editable_parameters()}
         if key not in params:
@@ -372,8 +419,9 @@ class Component(ABC):
                 f"{spec.label} cannot be negative (got {raw_value!r})."
             )
 
-        setattr(self, key, parsed)
-        return parsed
+        value = coerce_component_parameter_value(self, key, parsed)
+        setattr(self, key, value)
+        return value  # type: ignore[return-value]
 
     def reset_state(self) -> None:
         """Reset transient or thermal state back to initial conditions."""

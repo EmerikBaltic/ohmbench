@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QKeyCombination, QPoint, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QKeyCombination, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -23,14 +23,19 @@ from PySide6.QtWidgets import QApplication, QGraphicsView, QMenu, QToolTip, QWid
 
 from circuitsim.app.settings import DEFAULT_SHORTCUTS, AppSettings
 from circuitsim.canvas.component_item import ComponentItem
+from circuitsim.canvas.probe_hud import ProbeHUDWidget
 from circuitsim.canvas.scene import CircuitScene
 from circuitsim.canvas.symbol_geometry import GRID_PITCH_PX, snap_to_grid
 from circuitsim.canvas.wire_item import JunctionItem, WireItem
 from circuitsim.components.mcu import MCUBlock
 from circuitsim.components.function_generator import FunctionGenerator
+from circuitsim.components.net_label import NetLabel
 from circuitsim.components.oscilloscope import Oscilloscope
 from circuitsim.components.potentiometer import Potentiometer
 from circuitsim.components.power import Fuse
+from circuitsim.components.push_button import PushButton
+from circuitsim.components.rlc_meter import RLCMeter
+from circuitsim.components.spdt_switch import SPDTSwitch
 from circuitsim.components.switch import Switch
 from circuitsim.dialogs.mcu_firmware_dialog import MCUFirmwareDialog
 from circuitsim.dialogs.quick_edit_dialog import QuickValueDialog
@@ -179,6 +184,20 @@ class CircuitView(QGraphicsView):
         self._minimap_enabled: bool = False
         self._minimap.hide()
 
+        from circuitsim.app.pip_tray import FloatingInstrumentTray, _DropZoneBanner
+
+        self.pip_tray: FloatingInstrumentTray = FloatingInstrumentTray(self.viewport())
+        self._pip_drop_banner: _DropZoneBanner = _DropZoneBanner(self.viewport())
+        self._pip_drop_banner.hide()
+        self.live_probe_hud_enabled: bool = False
+        self.probe_hud: ProbeHUDWidget = ProbeHUDWidget(self.viewport())
+
+    def set_live_probe_hud_enabled(self, enabled: bool) -> None:
+        """Enable or disable sticky Live Hover-Probe HUD overlay mode."""
+        self.live_probe_hud_enabled = bool(enabled)
+        if not self.live_probe_hud_enabled:
+            self.probe_hud.hide()
+
     def set_minimap_visible(self, visible: bool) -> None:
         """Toggle the 160x110 px corner schematic overview minimap."""
         self._minimap_enabled = bool(visible)
@@ -196,6 +215,33 @@ class CircuitView(QGraphicsView):
             max(8, vp.width() - self._minimap.width() - 10),
             max(8, vp.height() - self._minimap.height() - 10),
         )
+        if hasattr(self, "pip_tray"):
+            self.pip_tray.reposition()
+        if hasattr(self, "_pip_drop_banner"):
+            bx = max(8, (vp.width() - self._pip_drop_banner.width()) // 2)
+            by = max(8, vp.height() - self._pip_drop_banner.height() - 14)
+            self._pip_drop_banner.move(bx, by)
+
+    def pip_bottom_drop_zone_viewport_rect(self) -> QRect:
+        """Bottom viewport strip (~76 px tall) where dragged instruments snap into PiP."""
+        vp = self.viewport().rect()
+        zone_h = min(76, max(1, vp.height()))
+        return QRect(0, max(0, vp.height() - zone_h), vp.width(), zone_h)
+
+    def is_global_pos_in_pip_drop_zone(self, global_pos: QPoint) -> bool:
+        """Return True when `global_pos` lies within the bottom viewport PiP drop zone."""
+        if not self.viewport().isVisible():
+            return False
+        local = self.viewport().mapFromGlobal(global_pos)
+        return self.pip_bottom_drop_zone_viewport_rect().contains(local)
+
+    def set_pip_drop_zone_active(self, visible: bool, highlighted: bool = False) -> None:
+        """Show/highlight or hide the floating PiP drop-zone banner."""
+        self._reposition_minimap()
+        self._pip_drop_banner.set_highlighted(highlighted)
+        self._pip_drop_banner.setVisible(bool(visible))
+        if visible:
+            self._pip_drop_banner.raise_()
 
     def resizeEvent(self, event) -> None:  # type: ignore[override]
         super().resizeEvent(event)
@@ -482,8 +528,34 @@ class CircuitView(QGraphicsView):
             holder.append(dlg)
         return True
 
+    def open_rlc_meter_dialog(self, item: ComponentItem) -> bool:
+        """Open the modeless Benchtop RLC / LCR Meter dialog for an `RLCMeter` item."""
+        if not isinstance(item.component, RLCMeter):
+            return False
+        self.circuit_scene.rlc_open_requested.emit(item)
+        win = self.window()
+        if win is None or not hasattr(win, "open_rlc_dialog_for_item"):
+            from circuitsim.app.rlc_panel import RLCMeterDialog
+
+            dlg = RLCMeterDialog(
+                item,
+                circuit_provider=lambda: self.circuit_scene.extract_connectivity_result().circuit,
+                parameter_changed_callback=lambda cname, pmap: (
+                    self.circuit_scene.circuit_modified.emit(),
+                    self.circuit_scene.component_parameters_edited.emit(cname, pmap),
+                ),
+                parent=win,
+            )
+            dlg.show()
+            holder = getattr(self, "_standalone_rlc_dialogs", None)
+            if holder is None:
+                holder = []
+                setattr(self, "_standalone_rlc_dialogs", holder)
+            holder.append(dlg)
+        return True
+
     def open_quick_edit_for_item(self, item: ComponentItem) -> bool:
-        """Open the double-click `QuickValueDialog` (or `MCUFirmwareDialog` / DSO / FG panel) and apply changes live."""
+        """Open the double-click `QuickValueDialog` (or `MCUFirmwareDialog` / DSO / FG / RLC panel) and apply changes live."""
         comp = item.component
         if isinstance(comp, MCUBlock):
             return self.open_mcu_firmware_dialog(item)
@@ -491,7 +563,9 @@ class CircuitView(QGraphicsView):
             return self.open_oscilloscope_dialog(item)
         if isinstance(comp, FunctionGenerator):
             return self.open_function_generator_dialog(item)
-        if not comp.get_editable_parameters() and not isinstance(comp, Switch):
+        if isinstance(comp, RLCMeter):
+            return self.open_rlc_meter_dialog(item)
+        if not comp.get_editable_parameters() and not isinstance(comp, (Switch, NetLabel)):
             return False
 
         def _on_apply(parsed_map: dict[str, float], show_val: bool) -> None:
@@ -499,13 +573,24 @@ class CircuitView(QGraphicsView):
                 item, parsed_map, show_value=show_val
             )
 
-        dlg = QuickValueDialog(comp, on_apply=_on_apply, parent=self.window())
+        dlg = QuickValueDialog(
+            comp,
+            on_apply=_on_apply,
+            scene=self.circuit_scene,
+            parent=self.window(),
+        )
         dlg.exec()
         if isinstance(comp, Switch):
             item.animate_switch_state(comp.closed)
             self.circuit_scene.switch_toggled_by_user.emit(
                 comp.name, comp.closed
             )
+        elif isinstance(comp, PushButton):
+            item.update()
+            self.circuit_scene.switch_toggled_by_user.emit(comp.name, comp.is_closed)
+        elif isinstance(comp, SPDTSwitch):
+            item.update()
+            self.circuit_scene.switch_toggled_by_user.emit(comp.name, comp.position == "A")
         return True
 
     def adjust_selected_potentiometer_wiper(self, delta: float) -> bool:
@@ -727,6 +812,12 @@ class CircuitView(QGraphicsView):
                 seg_hit = self.circuit_scene.find_wire_segment_near(scene_pt)
                 if seg_hit is not None:
                     wire_item, seg_idx, orient = seg_hit
+                    if self.live_probe_hud_enabled or bool(
+                        event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+                    ):
+                        self.circuit_scene.toggle_voltage_probe_badge(wire_item.wire_id)
+                        event.accept()
+                        return
                     if not (event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
                         self.circuit_scene.clearSelection()
                     wire_item.setSelected(True)
@@ -747,6 +838,17 @@ class CircuitView(QGraphicsView):
                 self._pressed_switch_pos = hit_item.pos()
                 if hit_item.component.momentary:
                     self.circuit_scene.set_switch_item_state(hit_item, True)
+            elif isinstance(hit_item, ComponentItem) and isinstance(
+                hit_item.component, PushButton
+            ):
+                self._pressed_switch_item = hit_item
+                self._pressed_switch_pos = hit_item.pos()
+                self.circuit_scene.set_push_button_pressed(hit_item, True)
+            elif isinstance(hit_item, ComponentItem) and isinstance(
+                hit_item.component, SPDTSwitch
+            ):
+                self._pressed_switch_item = hit_item
+                self._pressed_switch_pos = hit_item.pos()
             elif (
                 isinstance(hit_item, ComponentItem)
                 and isinstance(hit_item.component, Fuse)
@@ -840,6 +942,22 @@ class CircuitView(QGraphicsView):
                     self.viewport().mapToGlobal(event_pos), probe, self.viewport()
                 )
 
+        if (
+            (
+                self.live_probe_hud_enabled
+                or bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            )
+            and not (event.buttons() & Qt.MouseButton.LeftButton)
+            and self._placing_component_type is None
+        ):
+            hud_data = self.circuit_scene.query_live_probe_at(scene_pt)
+            if hud_data is not None:
+                self.probe_hud.show_probe(hud_data[0], hud_data[1], event_pos)
+            else:
+                self.probe_hud.hide()
+        else:
+            self.probe_hud.hide()
+
         self._update_cursor_for_scene_pos(scene_pt)
         super().mouseMoveEvent(event)
 
@@ -902,6 +1020,19 @@ class CircuitView(QGraphicsView):
                     and self._pressed_switch_item.pos() == self._pressed_switch_pos
                 ):
                     self.circuit_scene.toggle_switch_item(self._pressed_switch_item)
+            elif self._pressed_switch_item is not None and isinstance(
+                self._pressed_switch_item.component, PushButton
+            ):
+                self.circuit_scene.set_push_button_pressed(
+                    self._pressed_switch_item, False
+                )
+            elif (
+                self._pressed_switch_item is not None
+                and isinstance(self._pressed_switch_item.component, SPDTSwitch)
+                and not moved
+                and self._pressed_switch_item.pos() == self._pressed_switch_pos
+            ):
+                self.circuit_scene.toggle_spdt_switch_item(self._pressed_switch_item)
             self._pressed_switch_item = None
             if (
                 self._pressed_fuse_item is not None
@@ -960,7 +1091,12 @@ class CircuitView(QGraphicsView):
 
         if len(selected_comps) == 1:
             target_comp = selected_comps[0]
-            act_edit = QAction("Properties...\tDouble-Click", menu)
+            edit_caption = (
+                "Rename / Properties...\tDouble-Click"
+                if isinstance(target_comp.component, NetLabel)
+                else "Properties...\tDouble-Click"
+            )
+            act_edit = QAction(edit_caption, menu)
             act_edit.triggered.connect(
                 lambda: self.open_quick_edit_for_item(target_comp)
             )
@@ -983,12 +1119,24 @@ class CircuitView(QGraphicsView):
                     lambda: self.open_function_generator_dialog(target_comp)
                 )
                 menu.addAction(act_fg)
+            if isinstance(target_comp.component, RLCMeter):
+                act_rlc = QAction("Open RLC / LCR Meter...\tDouble-Click", menu)
+                act_rlc.triggered.connect(
+                    lambda: self.open_rlc_meter_dialog(target_comp)
+                )
+                menu.addAction(act_rlc)
             if isinstance(target_comp.component, Switch):
                 act_toggle_sw = QAction("Toggle Switch (ON/OFF)\tClick", menu)
                 act_toggle_sw.triggered.connect(
                     lambda: self.circuit_scene.toggle_switch_item(target_comp)
                 )
                 menu.addAction(act_toggle_sw)
+            if isinstance(target_comp.component, SPDTSwitch):
+                act_toggle_spdt = QAction("Flip Throw (A ↔ B)\tClick", menu)
+                act_toggle_spdt.triggered.connect(
+                    lambda: self.circuit_scene.toggle_spdt_switch_item(target_comp)
+                )
+                menu.addAction(act_toggle_spdt)
             if isinstance(target_comp.component, Fuse):
                 act_reset_fuse = QAction("Reset Fuse", menu)
                 act_reset_fuse.setEnabled(bool(target_comp.component.is_blown))
@@ -1240,6 +1388,15 @@ class CircuitView(QGraphicsView):
             and "backspace" not in {v.strip().lower() for v in shortcuts.values()}
         ):
             self.circuit_scene.delete_selected(detach_unselected_wires=True)
+            event.accept()
+            return
+        if (
+            event.key() == Qt.Key.Key_T
+            and not event.modifiers()
+            and "t" not in {v.strip().lower() for v in shortcuts.values()}
+        ):
+            pt = self._last_scene_pos
+            self.circuit_scene.add_note(pos_px=(float(pt.x()), float(pt.y())))
             event.accept()
             return
         super().keyPressEvent(event)

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Callable
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtGui import QCursor, QFont, QMoveEvent
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QDoubleSpinBox,
     QFrame,
@@ -30,6 +31,10 @@ class FunctionGeneratorDialog(QDialog):
     """Interactive benchtop panel for configuring a `FunctionGenerator` live."""
 
     parameters_changed = Signal(str, dict)
+    pip_minimize_requested = Signal(object)
+    pip_restore_requested = Signal(object)
+    pip_drag_moved = Signal(object, object)
+    pip_drag_released = Signal(object, object)
 
     def __init__(
         self,
@@ -56,6 +61,13 @@ class FunctionGeneratorDialog(QDialog):
         self._closed_callback = closed_callback
         self._syncing: bool = False
         self._freq_unit_scale: float = 1.0  # 1.0=Hz, 1e3=kHz, 1e6=MHz
+        self._pip_minimized: bool = False
+        self._pip_card: object | None = None
+        self._is_closed: bool = False
+        self._is_dragging_window: bool = False
+        self._drag_release_timer = QTimer(self)
+        self._drag_release_timer.setInterval(80)
+        self._drag_release_timer.timeout.connect(self._poll_drag_release)
 
         self.setWindowTitle(f"Function Generator — {self.fg.name}")
         self.setMinimumWidth(460)
@@ -107,9 +119,19 @@ class FunctionGeneratorDialog(QDialog):
         self.lcd_status_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lcd_status_badge.setFixedWidth(104)
 
+        self.btn_pip_minimize = QPushButton("⤓ Mini (PiP)", self)
+        self.btn_pip_minimize.setObjectName("fg_btn_pip_minimize")
+        self.btn_pip_minimize.setToolTip("Minimize to Floating Picture-in-Picture (PiP) card on canvas")
+        self.btn_pip_minimize.setStyleSheet(
+            "QPushButton { background-color: #1E293B; color: #38BDF8; border: 1px solid #38BDF8; border-radius: 4px; padding: 3px 8px; font-weight: bold; }"
+            "QPushButton:hover { background-color: #0284C7; color: #FFFFFF; }"
+        )
+        self.btn_pip_minimize.clicked.connect(self.minimize_to_pip)
+
         top_lcd_row.addWidget(self.lcd_wave_label)
         top_lcd_row.addStretch(1)
         top_lcd_row.addWidget(self.lcd_status_badge)
+        top_lcd_row.addWidget(self.btn_pip_minimize)
         lcd_layout.addLayout(top_lcd_row)
 
         self.lcd_freq_label = QLabel("100 Hz")
@@ -352,8 +374,58 @@ class FunctionGeneratorDialog(QDialog):
                 )
         finally:
             self._syncing = False
+        if self._pip_card is not None and hasattr(self._pip_card, "sync_from_dialog"):
+            self._pip_card.sync_from_dialog()  # type: ignore[attr-defined]
+
+    @property
+    def is_pip_minimized(self) -> bool:
+        return bool(self._pip_minimized)
+
+    def attach_pip_card(self, card: object | None) -> None:
+        self._pip_card = card
+        self._pip_minimized = card is not None
+
+    def detach_pip_card(self) -> None:
+        self._pip_card = None
+        self._pip_minimized = False
+
+    def minimize_to_pip(self) -> None:
+        """Collapse this Function Generator dialog into the floating PiP card."""
+        if self._is_closed:
+            return
+        self._pip_minimized = True
+        self.hide()
+        self.pip_minimize_requested.emit(self)
+
+    def restore_from_pip(self) -> None:
+        """Restore this Function Generator dialog from its PiP card."""
+        self._pip_minimized = False
+        self._pip_card = None
+        self.pip_restore_requested.emit(self)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def moveEvent(self, event: QMoveEvent) -> None:  # type: ignore[override]
+        super().moveEvent(event)
+        if not self._is_closed and self.isVisible() and (QApplication.mouseButtons() & Qt.MouseButton.LeftButton):
+            self._is_dragging_window = True
+            self.pip_drag_moved.emit(self, QCursor.pos())
+            if not self._drag_release_timer.isActive():
+                self._drag_release_timer.start()
+
+    def _poll_drag_release(self) -> None:
+        if not (QApplication.mouseButtons() & Qt.MouseButton.LeftButton):
+            self._drag_release_timer.stop()
+            if self._is_dragging_window:
+                self._is_dragging_window = False
+                self.pip_drag_released.emit(self, QCursor.pos())
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
+        self._is_closed = True
+        self._pip_minimized = False
+        self._pip_card = None
+        self._drag_release_timer.stop()
         if self._closed_callback is not None:
             try:
                 self._closed_callback(self)

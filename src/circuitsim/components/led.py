@@ -80,6 +80,7 @@ class LED(Component):
         burnout_enabled: bool = False,
         burnout_current: float | str | None = None,
         max_reverse_v: float | str = 5.0,
+        model_name: str = "",
         label: str | None = None,
         show_value: bool = True,
     ) -> None:
@@ -117,6 +118,7 @@ class LED(Component):
         self.max_current: float = i_max
         self.max_reverse_v: float = float(parse_engineering_value(max_reverse_v))
         self.color_name: str = color_name
+        self.model_name: str = str(model_name or "")
         self.burnout_enabled: bool = bool(burnout_enabled)
         self.burnout_current: float = i_burn
         self.burned_out: bool = False

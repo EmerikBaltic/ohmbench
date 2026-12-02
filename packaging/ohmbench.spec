@@ -43,6 +43,7 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="Ohmbench",
+    icon=str(PKG_DIR / "resources" / "icons" / "ohmbench.ico"),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

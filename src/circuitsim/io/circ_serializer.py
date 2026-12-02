@@ -44,6 +44,7 @@ from circuitsim.components.factory import (
     create_default_component_model,
 )
 from circuitsim.components.logic_gate import LogicGate
+from circuitsim.components.sequential import DigitalSequentialBlock
 
 FORMAT_NAME: str = "circuitsim"
 ACCEPTED_FORMAT_NAMES: tuple[str, ...] = ("circuitsim", "ohmbench")
@@ -52,7 +53,7 @@ VALID_ROTATIONS: tuple[int, ...] = (0, 90, 180, 270)
 VALID_THEMES: tuple[str, ...] = ("dark", "light")
 
 # Settings that are not in `get_editable_parameters()` but must survive a save.
-# kind: "float", "float_or_none", "bool", "str"
+# kind: "int", "float", "float_or_none", "bool", "str"
 _EXTRA_SETTINGS: dict[str, dict[str, str]] = {
     "switch": {
         "closed": "bool",
@@ -145,6 +146,9 @@ _EXTRA_SETTINGS: dict[str, dict[str, str]] = {
     "ammeter": {"mode": "str", "measurement_mode": "str", "is_ideal": "bool"},
     "mcu": {"v_low": "float", "r_dig_in": "float", "update_period": "float", "code": "str"},
     "transformer": {"is_ideal": "bool"},
+    "center_tap_transformer": {"is_ideal": "bool"},
+    "push_button": {"contact_type": "str", "is_pressed": "bool", "c_parasitic": "float"},
+    "spdt_switch": {"position": "str"},
     "spdt_relay": {"r_on": "float", "r_off": "float", "energized": "bool"},
     "fuse": {"r_blown_ohm": "float", "is_blown": "bool"},
     "d_flipflop": {"initial_q": "bool"},
@@ -152,7 +156,9 @@ _EXTRA_SETTINGS: dict[str, dict[str, str]] = {
     "counter_4bit": {"initial_count": "int"},
     "seven_seg_display": {"v_high": "float", "v_low": "float"},
     "oscilloscope": {"dso_state_json": "str"},
+    "rlc_meter": {"measurement_mode": "str", "equivalent_model": "str"},
     "logic_probe": {"family": "str"},
+    "net_label": {"net_name": "str"},
 }
 
 # Editable parameters that may legitimately be "none" (feature switched off).
@@ -174,6 +180,16 @@ class ViewState:
 
 
 @dataclass
+class NoteSpec:
+    """Sticky annotation note attached to a schematic document."""
+
+    text: str = "Note"
+    pos_px: tuple[float, float] = (0.0, 0.0)
+    color: str = "amber"
+    font_size: int = 11
+
+
+@dataclass
 class CircuitDocument:
     """Everything stored in a `.circ` file, as plain Python objects."""
 
@@ -181,6 +197,7 @@ class CircuitDocument:
     wires: list[WireSpec] = field(default_factory=list)
     junctions: list[PointPx] = field(default_factory=list)
     view: ViewState = field(default_factory=ViewState)
+    notes: list[NoteSpec] = field(default_factory=list)
 
 
 # ----------------------------------------------------------------------
@@ -230,7 +247,12 @@ def _component_to_dict(spec: PlacedComponentSpec) -> dict[str, Any]:
     parameters: dict[str, Any] = {}
     for p in comp.get_editable_parameters():
         raw = getattr(comp, p.key)
-        parameters[p.key] = None if raw is None else float(raw)
+        if raw is None:
+            parameters[p.key] = None
+        elif isinstance(raw, int) and not isinstance(raw, bool):
+            parameters[p.key] = int(raw)
+        else:
+            parameters[p.key] = float(raw)
 
     settings: dict[str, Any] = {}
     for key, kind in _EXTRA_SETTINGS.get(ctype, {}).items():
@@ -239,6 +261,8 @@ def _component_to_dict(spec: PlacedComponentSpec) -> dict[str, Any]:
             settings[key] = bool(raw)
         elif kind == "str":
             settings[key] = str(getattr(raw, "value", raw))
+        elif kind == "int":
+            settings[key] = 0 if raw is None else int(round(float(raw)))
         else:
             settings[key] = None if raw is None else float(raw)
     if ctype == "custom_macro" and hasattr(comp, "macro_def"):
@@ -261,9 +285,33 @@ def _component_to_dict(spec: PlacedComponentSpec) -> dict[str, Any]:
     }
 
 
+def _note_to_dict(note: NoteSpec) -> dict[str, Any]:
+    return {
+        "text": str(note.text),
+        "pos_px": [float(note.pos_px[0]), float(note.pos_px[1])],
+        "color": str(note.color or "amber").lower(),
+        "font_size": int(max(8, min(32, int(note.font_size)))),
+    }
+
+
+def _note_from_dict(entry: object, index: int) -> NoteSpec:
+    d = _require_dict(entry, f"Note #{index + 1}")
+    text = d.get("text", "")
+    if not isinstance(text, str):
+        raise CircuitFileError(f"Note #{index + 1} text must be a string.")
+    pos = _require_point(d.get("pos_px", [0.0, 0.0]), f"Note #{index + 1} position")
+    color = str(d.get("color", "amber") or "amber").strip().lower()
+    if color not in ("amber", "blue", "green", "slate"):
+        color = "amber"
+    raw_fs = d.get("font_size", 11)
+    if isinstance(raw_fs, bool) or not _is_number(raw_fs):
+        raise CircuitFileError(f"Note #{index + 1} 'font_size' must be a number.")
+    return NoteSpec(text=text, pos_px=pos, color=color, font_size=int(max(8, min(32, int(raw_fs)))))
+
+
 def document_to_dict(doc: CircuitDocument) -> dict[str, Any]:
     """Convert a `CircuitDocument` into a JSON-ready dictionary."""
-    return {
+    out: dict[str, Any] = {
         "format": FORMAT_NAME,
         "schema_version": SCHEMA_VERSION,
         "components": [_component_to_dict(s) for s in doc.placed],
@@ -279,6 +327,9 @@ def document_to_dict(doc: CircuitDocument) -> dict[str, Any]:
             "simulation_speed": doc.view.simulation_speed,
         },
     }
+    if doc.notes:
+        out["notes"] = [_note_to_dict(n) for n in doc.notes]
+    return out
 
 
 def dumps_document(doc: CircuitDocument) -> str:
@@ -333,6 +384,11 @@ def _apply_setting(comp: Component, ctype: str, key: str, kind: str, value: Any,
             raise CircuitFileError(
                 f"{who}: '{value}' is not a valid value for '{key}'."
             ) from exc
+    elif kind == "int":
+        if _is_number(value):
+            setattr(comp, key, int(round(float(value))))
+        else:
+            raise CircuitFileError(f"{who}: setting '{key}' must be an integer.")
     else:
         if value is None and kind == "float_or_none":
             setattr(comp, key, None)
@@ -417,7 +473,7 @@ def _component_from_dict(entry: object, index: int) -> PlacedComponentSpec:
             raise CircuitFileError(f"{who} has an unknown setting '{key}'.")
         _apply_setting(comp, ctype, key, allowed_extra[key], value, who)
 
-    if isinstance(comp, LogicGate):
+    if isinstance(comp, (LogicGate, DigitalSequentialBlock)):
         comp.reset_state()
 
     center = _require_point(d.get("center_px"), f"{who}: 'center_px'")
@@ -497,11 +553,15 @@ def dict_to_document(data: object) -> CircuitDocument:
         x, y = _require_point(j, "A junction")
         junctions.append((int(round(x)), int(round(y))))
 
+    notes_raw = _require_list(d.get("notes", []), "The notes list")
+    notes = [_note_from_dict(e, i) for i, e in enumerate(notes_raw)]
+
     return CircuitDocument(
         placed=placed,
         wires=wires,
         junctions=junctions,
         view=_view_from_dict(d.get("view")),
+        notes=notes,
     )
 
 

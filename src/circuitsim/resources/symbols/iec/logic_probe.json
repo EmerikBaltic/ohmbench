@@ -1,7 +1,7 @@
 {
   "id": "logic_probe",
   "display_name": "Logic Probe",
-  "category": "Digital",
+  "category": "Instruments",
   "style": "iec",
   "grid_size": [4, 2],
   "terminals": [

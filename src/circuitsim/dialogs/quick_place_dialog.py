@@ -20,6 +20,7 @@ from circuitsim.canvas.symbol_renderer import SymbolLibrary
 
 _SEARCH_ALIASES: dict[str, str] = {
     "function_generator": "fg funcgen wave sine square triangle sawtooth generator",
+    "rlc_meter": "rlc lcr impedance meter esr capacitance inductance resistance q d",
     "oscilloscope": "scope dso 1062 waveform",
     "potentiometer": "pot trim wiper divider",
     "ne555": "555 timer astable monostable",
@@ -33,7 +34,11 @@ _SEARCH_ALIASES: dict[str, str] = {
     "gate_xnor": "xnor logic gate",
     "dc_voltage": "battery vdc supply source",
     "ac_voltage": "vac sine source",
+    "net_label": "net label port vcc vdd vout vin clk data flag tag",
+    "push_button": "button momentary pb no nc tactile switch",
+    "spdt_switch": "spdt toggle switch 3-pin single pole double throw",
     "spdt_relay": "relay coil switch",
+    "center_tap_transformer": "center tap transformer ct full wave split secondary",
 }
 
 

@@ -35,13 +35,17 @@ def _slugify_part_id(name: str, fallback: str = "part") -> str:
 
 def _extract_component_params_and_settings(
     comp: Component,
-) -> tuple[dict[str, float], dict[str, Any]]:
+) -> tuple[dict[str, int | float], dict[str, Any]]:
     ctype = comp.component_type
-    params: dict[str, float] = {}
+    params: dict[str, int | float] = {}
     for p in comp.get_editable_parameters():
         raw = getattr(comp, p.key, None)
         if raw is not None:
-            params[p.key] = float(raw)
+            params[p.key] = (
+                int(raw)
+                if (isinstance(raw, int) and not isinstance(raw, bool))
+                else float(raw)
+            )
 
     settings: dict[str, Any] = {}
     for key, kind in _EXTRA_SETTINGS.get(ctype, {}).items():
@@ -52,6 +56,8 @@ def _extract_component_params_and_settings(
             settings[key] = bool(raw)
         elif kind == "str":
             settings[key] = str(getattr(raw, "value", raw))
+        elif kind == "int":
+            settings[key] = 0 if raw is None else int(round(float(raw)))
         elif kind == "float_or_none":
             settings[key] = None if raw is None else float(raw)
         else:

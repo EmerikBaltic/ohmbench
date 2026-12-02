@@ -30,22 +30,25 @@ if TYPE_CHECKING:
         PointPx,
         WireSpec,
     )
-from circuitsim.components.base import Component
+from circuitsim.components.base import Component, coerce_component_parameter_value
 from circuitsim.components.capacitor import Capacitor
 from circuitsim.components.function_generator import FunctionGenerator
 from circuitsim.components.led import LED
 from circuitsim.components.lightbulb import Lightbulb
 from circuitsim.components.logic_gate import LogicGate
 from circuitsim.components.logic_probe import LogicProbe
+from circuitsim.components.net_label import NetLabel
 from circuitsim.components.meters import Ammeter, Voltmeter
 from circuitsim.components.potentiometer import Potentiometer
 from circuitsim.components.power import Fuse
+from circuitsim.components.push_button import PushButton
 from circuitsim.components.resistor import Resistor
 from circuitsim.components.sources import (
     ACVoltageSource,
     DCCurrentSource,
     DCVoltageSource,
 )
+from circuitsim.components.spdt_switch import SPDTSwitch
 from circuitsim.components.switch import Switch
 from circuitsim.dialogs.value_parser import format_engineering_value
 from circuitsim.engine.errors import (
@@ -295,6 +298,10 @@ def format_component_canvas_text(comp: Component) -> str:
         if comp.arcing and not comp.closed:
             return "ARC!"
         return "ON" if comp.closed else "OFF"
+    if isinstance(comp, PushButton):
+        return comp.display_value
+    if isinstance(comp, SPDTSwitch):
+        return comp.display_value
     if isinstance(comp, Lightbulb):
         if comp.burned_out:
             return "BURNED OUT"
@@ -303,6 +310,8 @@ def format_component_canvas_text(comp: Component) -> str:
         return "H" if comp.output_level else "L"
     if isinstance(comp, LogicProbe):
         return comp.display_value
+    if isinstance(comp, NetLabel):
+        return comp.net_name
     if isinstance(comp, (Voltmeter, Ammeter)):
         return comp.format_reading()
     # Capacitor / Inductor fallback via attribute check to avoid circular import
@@ -453,7 +462,7 @@ class SimulationSession:
         if sink is None:
             self._scope_sinks.clear()
         else:
-            self._scope_sinks = [s for s in self._scope_sinks if s is not sink]
+            self._scope_sinks = [s for s in self._scope_sinks if s is not sink and s != sink]
         self._has_scope_sink = bool(self._scope_sinks)
 
     def _emit_scope_block(
@@ -981,10 +990,10 @@ class SimulationSession:
         )
 
     def toggle_switch(self, switch_name: str) -> SimulationFrame:
-        """Toggle a `Switch` by name and immediately update the simulation if active."""
+        """Toggle a `Switch`, `PushButton`, or `SPDTSwitch` by name and immediately update."""
         comp = self.circuit.get_component(switch_name)
-        if not isinstance(comp, Switch):
-            raise TypeError(f"Component {switch_name!r} is not a Switch.")
+        if not isinstance(comp, (Switch, PushButton, SPDTSwitch)):
+            raise TypeError(f"Component {switch_name!r} is not a Switch, PushButton, or SPDTSwitch.")
         comp.toggle()
         self.circuit.mark_modified()
         self._generation += 1
@@ -1040,7 +1049,7 @@ class SimulationSession:
                         try:
                             comp.set_parameter_value(k, v)  # type: ignore[arg-type]
                         except (KeyError, TypeError):
-                            setattr(comp, k, v)
+                            setattr(comp, k, coerce_component_parameter_value(comp, k, v))
         elif param_key == "is_ideal":
             comp.is_ideal = bool(raw_value)
         elif param_key == "family" and isinstance(comp, LogicGate):
@@ -1049,7 +1058,11 @@ class SimulationSession:
             try:
                 comp.set_parameter_value(param_key, raw_value)  # type: ignore[arg-type]
             except (KeyError, TypeError):
-                setattr(comp, param_key, raw_value)
+                setattr(
+                    comp,
+                    param_key,
+                    coerce_component_parameter_value(comp, param_key, raw_value),
+                )
         if isinstance(comp, Fuse):
             comp.max_current = comp.rating_amps
             if comp.rating_amps > prev_rating:
@@ -1102,7 +1115,7 @@ class SimulationSession:
                 comp.is_over_current if isinstance(comp, LED) else False
             )
             led_col = comp.color if isinstance(comp, LED) else ""
-            sw_closed = comp.closed if isinstance(comp, Switch) else False
+            sw_closed = comp.closed if isinstance(comp, (Switch, PushButton)) else False
             sw_arcing = comp.arcing if isinstance(comp, Switch) else False
             loading_err = (
                 comp.loading_error_message if isinstance(comp, Voltmeter) else None

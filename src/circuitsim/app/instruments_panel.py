@@ -27,7 +27,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from circuitsim.engine.ac_analysis import ACAnalysisResult, run_ac_sweep
+from circuitsim.engine.ac_analysis import (
+    ACAnalysisResult,
+    BodeMetrics,
+    compute_bode_metrics,
+    run_ac_sweep,
+)
 from circuitsim.engine.dmm import DMMReading, measure_dmm
 from circuitsim.engine.fft_analysis import FFTSpectrumResult, compute_fft_spectrum
 from circuitsim.engine.netlist import Circuit
@@ -233,6 +238,7 @@ class _BodeCanvas(QWidget):
         self._db: np.ndarray | None = None
         self._deg: np.ndarray | None = None
         self._cursor_f: float | None = None
+        self._metrics: BodeMetrics | None = None
 
     def set_bode(
         self,
@@ -240,11 +246,19 @@ class _BodeCanvas(QWidget):
         db: np.ndarray | None,
         deg: np.ndarray | None,
         cursor_f: float | None = None,
+        *,
+        metrics: BodeMetrics | None = None,
     ) -> None:
         self._freqs = freqs
         self._db = db
         self._deg = deg
         self._cursor_f = cursor_f
+        if metrics is None and freqs is not None and db is not None and deg is not None and len(freqs) >= 2:
+            try:
+                metrics = compute_bode_metrics(freqs, db, deg)
+            except Exception:
+                metrics = None
+        self._metrics = metrics
         self.update()
 
     def paintEvent(self, event) -> None:  # type: ignore[override]
@@ -308,6 +322,25 @@ class _BodeCanvas(QWidget):
                     ph_path.lineTo(px, py)
             painter.setPen(QPen(QColor("#FF9F1C"), 1.6, Qt.PenStyle.DashLine))
             painter.drawPath(ph_path)
+
+        if self._metrics is not None:
+            target_db = self._metrics.peak_gain_db - 3.010299956639812
+            py_3db = plot.bottom() - ((target_db - db_min) / db_span) * plot.height()
+            if plot.top() <= py_3db <= plot.bottom():
+                painter.setPen(QPen(QColor(56, 189, 248, 130), 1.0, Qt.PenStyle.DashLine))
+                painter.drawLine(int(plot.left()), int(py_3db), int(plot.right()), int(py_3db))
+            painter.setFont(QFont("Consolas", 8))
+            for lbl_pfx, f_cut in (
+                ("fL", self._metrics.f_low_3db_hz),
+                ("fH", self._metrics.f_high_3db_hz),
+            ):
+                if f_cut is None or f_cut <= 0.0:
+                    continue
+                mx = x_of(f_cut)
+                if plot.left() <= mx <= plot.right():
+                    painter.setPen(QPen(QColor("#34D399"), 1.3, Qt.PenStyle.DashLine))
+                    painter.drawLine(int(mx), int(plot.top()), int(mx), int(plot.bottom()))
+                    painter.drawText(int(mx + 3), int(plot.top() + 12), f"{lbl_pfx}={f_cut:.3g}Hz")
 
         if self._cursor_f is not None and self._cursor_f > 0.0:
             cx = x_of(self._cursor_f)
@@ -971,13 +1004,25 @@ class BenchtopInstrumentsDialog(QDialog):
         deg_val = float(deg_arr[idx])
         z_val = complex(ac_res.z_in[idx])
         g_val = complex(ac_res.gamma[idx])
+        metrics = compute_bode_metrics(freqs, db_arr, deg_arr)
+        self.latest_bode_metrics = metrics
+        metric_parts: list[str] = [f"Peak {metrics.peak_gain_db:.2f} dB @ {metrics.peak_freq_hz:.3g} Hz"]
+        if metrics.f_low_3db_hz is not None:
+            metric_parts.append(f"fL(-3dB)={metrics.f_low_3db_hz:.4g} Hz")
+        if metrics.f_high_3db_hz is not None:
+            metric_parts.append(f"fH(-3dB)={metrics.f_high_3db_hz:.4g} Hz")
+        if metrics.bandwidth_hz is not None and metrics.classification == "bandpass":
+            metric_parts.append(f"BW={metrics.bandwidth_hz:.4g} Hz")
+        if metrics.phase_margin_deg is not None:
+            metric_parts.append(f"PM={metrics.phase_margin_deg:.1f}°")
         self.bode_readout_label.setText(
             f"Node {node!r} @ {f_val:.4g} Hz: "
             f"|V| = {db_val:.2f} dB, Phase = {deg_val:.2f} deg | "
             f"Z_in = {z_val.real:.3g}{z_val.imag:+.3g}j Ω (|Z|={abs(z_val):.3g} Ω) | "
-            f"|Gamma| = {abs(g_val):.4f}"
+            f"|Gamma| = {abs(g_val):.4f}\n"
+            + " | ".join(metric_parts)
         )
-        self.bode_canvas.set_bode(freqs, db_arr, deg_arr, cursor_f=f_val)
+        self.bode_canvas.set_bode(freqs, db_arr, deg_arr, cursor_f=f_val, metrics=metrics)
 
     def on_simulation_frame(self, frame: SimulationFrame) -> None:
         """Ingest live simulation frames when running interactively."""

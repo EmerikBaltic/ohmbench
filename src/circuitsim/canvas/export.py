@@ -37,6 +37,9 @@ def compute_schematic_bounds(
     for junc in scene.junction_items:
         rect = rect.united(junc.sceneBoundingRect())
         has_content = True
+    for note in getattr(scene, "note_items", ()):
+        rect = rect.united(note.sceneBoundingRect())
+        has_content = True
 
     if not has_content or rect.isEmpty():
         return None
@@ -280,3 +283,171 @@ class ExportOptionsDialog(QDialog):
         if self.radio_white.isChecked():
             return ThemeMode.LIGHT
         return self.current_theme
+
+
+def copy_clean_schematic_to_clipboard(
+    scene: CircuitScene,
+    *,
+    dpi_scale: int = 2,
+    margin_px: float = 24.0,
+) -> QImage | None:
+    """Render a clean light-paper `#FFFFFF` PNG image and copy it to the system clipboard."""
+    from PySide6.QtWidgets import QApplication
+
+    img = export_schematic_to_image(
+        scene,
+        margin_px=margin_px,
+        theme_mode=ThemeMode.LIGHT,
+        publication=True,
+        scale=float(max(1, int(dpi_scale))),
+    )
+    if img is not None:
+        cb = QApplication.clipboard()
+        if cb is not None:
+            cb.setImage(img)
+    return img
+
+
+class ExportReportDialog(QDialog):
+    """Lab-report clean schematic exporter supporting 1x/2x/3x PNG, SVG, and Clipboard."""
+
+    def __init__(
+        self,
+        scene: CircuitScene,
+        *,
+        default_stem: str = "schematic_report",
+        parent: QWidget | None = None,
+    ) -> None:
+        from PySide6.QtWidgets import (
+            QCheckBox,
+            QComboBox,
+            QFileDialog,
+            QHBoxLayout,
+            QMessageBox,
+            QPushButton,
+        )
+
+        self._qfiledialog = QFileDialog
+        self._qmessagebox = QMessageBox
+        super().__init__(parent)
+        self.setWindowTitle("Export Clean Schematic for Lab Report")
+        self.resize(400, 190)
+        self.scene = scene
+        self.default_stem = default_stem
+        self.last_output_path: str = ""
+        self.copied_to_clipboard: bool = False
+
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        info = QLabel(
+            "Exports publication-ready black-on-white vector or high-DPI artwork "
+            "(grid, selection halos, and simulation overlays automatically hidden).",
+            self,
+        )
+        info.setWordWrap(True)
+        layout.addWidget(info)
+
+        row_scale = QHBoxLayout()
+        row_scale.addWidget(QLabel("Resolution / DPI Scale:", self))
+        self.dpi_combo = QComboBox(self)
+        self.dpi_combo.setObjectName("export_report_dpi_combo")
+        self.dpi_combo.addItem("1x (Standard 96 DPI)", 1)
+        self.dpi_combo.addItem("2x (High-Res 192 DPI)", 2)
+        self.dpi_combo.addItem("3x (Print 288 DPI)", 3)
+        self.dpi_combo.setCurrentIndex(1)
+        row_scale.addWidget(self.dpi_combo)
+        layout.addLayout(row_scale)
+
+        self.light_paper_cb = QCheckBox(
+            "Force Pure White Lab-Paper Background (#FFFFFF)", self
+        )
+        self.light_paper_cb.setObjectName("export_report_light_paper_cb")
+        self.light_paper_cb.setChecked(True)
+        layout.addWidget(self.light_paper_cb)
+
+        btns = QHBoxLayout()
+        self.btn_export_png = QPushButton("Save PNG...", self)
+        self.btn_export_png.setObjectName("export_report_png_btn")
+        self.btn_export_png.clicked.connect(self._on_save_png)
+        btns.addWidget(self.btn_export_png)
+
+        self.btn_export_svg = QPushButton("Save SVG...", self)
+        self.btn_export_svg.setObjectName("export_report_svg_btn")
+        self.btn_export_svg.clicked.connect(self._on_save_svg)
+        btns.addWidget(self.btn_export_svg)
+
+        self.btn_copy_clip = QPushButton("Copy to Clipboard", self)
+        self.btn_copy_clip.setObjectName("export_report_clipboard_btn")
+        self.btn_copy_clip.clicked.connect(self._on_copy_clipboard)
+        btns.addWidget(self.btn_copy_clip)
+
+        btns.addStretch(1)
+        self.btn_close = QPushButton("Close", self)
+        self.btn_close.clicked.connect(self.reject)
+        btns.addWidget(self.btn_close)
+        layout.addLayout(btns)
+
+    def selected_dpi_scale(self) -> int:
+        return int(self.dpi_combo.currentData() or 2)
+
+    def _on_save_png(self) -> None:
+        path, _ = self._qfiledialog.getSaveFileName(
+            self,
+            "Save Clean Lab-Report PNG",
+            f"{self.default_stem}.png",
+            "PNG Images (*.png)",
+        )
+        if not path:
+            return
+        scale = float(self.selected_dpi_scale())
+        if self.light_paper_cb.isChecked():
+            ok = export_publication_png(self.scene, path, scale=scale)
+        else:
+            img = export_schematic_to_image(
+                self.scene,
+                theme_mode=self.scene.theme,
+                publication=False,
+                scale=scale,
+            )
+            ok = img is not None and img.save(path)
+        if ok:
+            self.last_output_path = path
+            self.accept()
+        else:
+            self._qmessagebox.warning(
+                self, "Export Failed", "Schematic is empty or file could not be written."
+            )
+
+    def _on_save_svg(self) -> None:
+        path, _ = self._qfiledialog.getSaveFileName(
+            self,
+            "Save Clean Lab-Report SVG",
+            f"{self.default_stem}.svg",
+            "SVG Vector Graphics (*.svg)",
+        )
+        if not path:
+            return
+        if self.light_paper_cb.isChecked():
+            ok = export_publication_svg(self.scene, path)
+        else:
+            ok = export_schematic_to_svg(self.scene, path, theme_mode=self.scene.theme)
+        if ok:
+            self.last_output_path = path
+            self.accept()
+        else:
+            self._qmessagebox.warning(
+                self, "Export Failed", "Schematic is empty or SVG could not be written."
+            )
+
+    def _on_copy_clipboard(self) -> None:
+        img = copy_clean_schematic_to_clipboard(
+            self.scene, dpi_scale=self.selected_dpi_scale()
+        )
+        if img is not None:
+            self.copied_to_clipboard = True
+            self.accept()
+        else:
+            self._qmessagebox.warning(
+                self, "Copy Failed", "Schematic is empty; nothing copied."
+            )
