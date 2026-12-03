@@ -150,6 +150,8 @@ class CircuitScene(QGraphicsScene):
         self.theme: ThemeMode = theme
         self.settings: AppSettings | None = settings
         self.user_library: object | None = None
+        self.part_database: object | None = None
+        self.chip_library: object | None = None
         self.show_grid: bool = True
         self.undo_stack: QUndoStack = QUndoStack(self)
 
@@ -288,7 +290,25 @@ class CircuitScene(QGraphicsScene):
         self.show_grid = bool(visible)
         self.update()
 
+    @staticmethod
+    def _parse_partdb_id(component_id: str) -> tuple[str, str] | None:
+        if not component_id.startswith("partdb:"):
+            return None
+        rest = component_id.removeprefix("partdb:")
+        if ":" not in rest:
+            return None
+        ctype, part_number = rest.split(":", 1)
+        ctype = ctype.strip()
+        part_number = part_number.strip()
+        if not ctype or not part_number:
+            return None
+        return (ctype, part_number)
+
     def _resolve_component_metadata(self, component_id: str) -> SymbolMetadata:
+        partdb_parsed = self._parse_partdb_id(component_id)
+        if partdb_parsed is not None:
+            ctype, _ = partdb_parsed
+            return self.symbol_library.get_metadata(ctype)
         if component_id.startswith("custom:") and self.user_library is not None:
             part_id = component_id.removeprefix("custom:")
             entry = self.user_library.get_part(part_id)  # type: ignore[attr-defined]
@@ -303,6 +323,27 @@ class CircuitScene(QGraphicsScene):
         return self.symbol_library.get_metadata(component_id)
 
     def _create_model_for_id(self, component_id: str, name: str) -> Component:
+        partdb_parsed = self._parse_partdb_id(component_id)
+        if partdb_parsed is not None:
+            ctype, part_number = partdb_parsed
+            comp = create_default_component_model(ctype, name)
+            from circuitsim.components.part_database import (
+                PartDatabase,
+                get_default_part_database,
+            )
+
+            db = (
+                self.part_database
+                if isinstance(self.part_database, PartDatabase)
+                else get_default_part_database()
+            )
+            rec = db.get_part(part_number, ctype)
+            if rec is None:
+                raise ValueError(
+                    f"Unknown part database entry {part_number!r} ({ctype})."
+                )
+            db.apply_part_to_component(comp, rec)
+            return comp
         if component_id.startswith("custom:") and self.user_library is not None:
             part_id = component_id.removeprefix("custom:")
             entry = self.user_library.get_part(part_id)  # type: ignore[attr-defined]
@@ -318,7 +359,10 @@ class CircuitScene(QGraphicsScene):
     ) -> str:
         """Generate the lowest unused sequential designator for the prefix (e.g. 'R1', 'VM1')."""
         canonical_id = component_id
-        if component_id.startswith("custom:") and self.user_library is not None:
+        partdb_parsed = self._parse_partdb_id(component_id)
+        if partdb_parsed is not None:
+            canonical_id = partdb_parsed[0]
+        elif component_id.startswith("custom:") and self.user_library is not None:
             entry = self.user_library.get_part(component_id.removeprefix("custom:"))  # type: ignore[attr-defined]
             if entry is not None:
                 canonical_id = (
@@ -3724,7 +3768,13 @@ class CircuitScene(QGraphicsScene):
         else:
             was_blown = getattr(comp, "is_blown", False) if isinstance(comp, Fuse) else False
             old_max_i = comp.max_current if isinstance(comp, Fuse) else 0.0
-            for k, raw_val in new_params.items():
+            pre_model_name = getattr(comp, "model_name", None) if hasattr(comp, "model_name") else None
+            ordered_items = [
+                pair for pair in new_params.items() if pair[0] != "model_name"
+            ]
+            if "model_name" in new_params:
+                ordered_items.append(("model_name", new_params["model_name"]))
+            for k, raw_val in ordered_items:
                 if k in param_keys:
                     old_params[k] = comp.get_parameter_value(k)
                     parsed_new[k] = comp.set_parameter_value(k, raw_val)  # type: ignore[arg-type]
@@ -3732,6 +3782,8 @@ class CircuitScene(QGraphicsScene):
                 elif hasattr(comp, k):
                     old_params[k] = getattr(comp, k)
                     parsed_new[k] = coerce_component_parameter_value(comp, k, raw_val)
+            if pre_model_name is not None and "model_name" not in new_params:
+                comp.model_name = pre_model_name  # type: ignore[attr-defined]
             if isinstance(comp, Fuse):
                 comp.is_blown = bool(was_blown)
                 comp.max_current = old_max_i

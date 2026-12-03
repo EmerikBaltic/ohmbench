@@ -716,11 +716,16 @@ class CircuitView(QGraphicsView):
                 item, parsed_map, show_value=show_val
             )
 
+        win = self.window()
+        part_db = getattr(win, "part_database", None) or getattr(
+            self.circuit_scene, "part_database", None
+        )
         dlg = QuickValueDialog(
             comp,
             on_apply=_on_apply,
             scene=self.circuit_scene,
-            parent=self.window(),
+            part_database=part_db,
+            parent=win,
         )
         dlg.exec()
         if isinstance(comp, Switch):
@@ -757,6 +762,43 @@ class CircuitView(QGraphicsView):
             self.circuit_scene.status_notice.emit(" | ".join(notices))
         return True
 
+    def open_part_picker_for_item(self, item: ComponentItem) -> bool:
+        """Open `PickPartDialog` locked to `item.component.component_type` and apply undoably."""
+        from circuitsim.components.part_database import (
+            PartDatabase,
+            get_default_part_database,
+        )
+        from circuitsim.dialogs.part_picker_dialog import PickPartDialog
+
+        win = self.window()
+        raw_db = getattr(win, "part_database", None) or getattr(
+            self.circuit_scene, "part_database", None
+        )
+        db = raw_db if isinstance(raw_db, PartDatabase) else get_default_part_database()
+        ctype = item.component.component_type
+        if ctype not in db.supported_component_types():
+            return False
+
+        dlg = PickPartDialog(
+            part_database=db,
+            initial_component_type=ctype,
+            lock_component_type=True,
+            parent=win,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return False
+        rec = dlg.selected_part()
+        if rec is None:
+            return False
+        updates: dict[str, object] = dict(rec.parameters)
+        if rec.extra_attrs:
+            for k, v in rec.extra_attrs.items():
+                if hasattr(item.component, k):
+                    updates[k] = v
+        updates["ratings"] = dict(rec.ratings)
+        updates["model_name"] = str(rec.extra_attrs.get("model_name", rec.part_number))
+        return self.circuit_scene.edit_component_parameters(item, updates)
+
     def open_quick_place_dialog(
         self,
         *,
@@ -770,9 +812,17 @@ class CircuitView(QGraphicsView):
         user_lib = getattr(win, "user_library", None) or getattr(
             self.circuit_scene, "user_library", None
         )
+        part_db = getattr(win, "part_database", None) or getattr(
+            self.circuit_scene, "part_database", None
+        )
+        chip_lib = getattr(win, "chip_library", None) or getattr(
+            self.circuit_scene, "chip_library", None
+        )
         dlg = QuickPlaceDialog(
             self.circuit_scene.symbol_library,
             user_library=user_lib,
+            part_database=part_db,
+            chip_library=chip_lib,
             parent=win,
         )
         self.quick_place_dialog = dlg
@@ -1244,6 +1294,22 @@ class CircuitView(QGraphicsView):
                 lambda: self.open_quick_edit_for_item(target_comp)
             )
             menu.addAction(act_edit)
+            if target_comp.component.component_type in (
+                "diode",
+                "zener_diode",
+                "led",
+                "npn_bjt",
+                "pnp_bjt",
+                "nmos",
+                "pmos",
+                "opamp",
+                "comparator",
+            ):
+                act_pick_part = QAction("Pick Part from Database...", menu)
+                act_pick_part.triggered.connect(
+                    lambda: self.open_part_picker_for_item(target_comp)
+                )
+                menu.addAction(act_pick_part)
             if isinstance(target_comp.component, MCUBlock):
                 act_mcu_fw = QAction("Edit MCU Firmware / Serial Monitor...", menu)
                 act_mcu_fw.triggered.connect(

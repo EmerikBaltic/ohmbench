@@ -497,7 +497,12 @@ class EditComponentParametersCommand(QUndoCommand):
                 comp.reset_state()
         else:
             param_keys = {p.key for p in comp.get_editable_parameters()}
-            for k, raw_val in params.items():
+            ordered_items = [
+                item for item in params.items() if item[0] != "model_name"
+            ]
+            if "model_name" in params:
+                ordered_items.append(("model_name", params["model_name"]))
+            for k, raw_val in ordered_items:
                 if k in param_keys:
                     comp.set_parameter_value(k, raw_val)  # type: ignore[arg-type]
                 elif hasattr(comp, k):

@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from circuitsim.canvas.symbol_renderer import SymbolLibrary
+from circuitsim.components.part_database import PartDatabase, get_default_part_database
 
 _SEARCH_ALIASES: dict[str, str] = {
     "function_generator": "fg funcgen wave sine square triangle sawtooth generator",
@@ -50,12 +51,20 @@ class QuickPlaceDialog(QDialog):
         symbol_library: SymbolLibrary,
         *,
         user_library: Any = None,
+        part_database: Any = None,
+        chip_library: Any = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.symbol_library = symbol_library
         self.user_library = user_library
-        self._entries: list[tuple[str, str, str, str]] = []  # (id, display, category, search_blob)
+        self.part_database: PartDatabase = (
+            part_database
+            if isinstance(part_database, PartDatabase)
+            else get_default_part_database()
+        )
+        self.chip_library = chip_library
+        self._entries: list[tuple[str, str, str, str, str]] = []  # (id, display, category, search_blob, match_key)
         self._selected_id: str | None = None
 
         self.setWindowTitle("Quick Place Component")
@@ -70,7 +79,7 @@ class QuickPlaceDialog(QDialog):
 
         self.search_input = QLineEdit(self)
         self.search_input.setObjectName("quick_place_search")
-        self.search_input.setPlaceholderText("e.g. nand, resistor, fg, 555, probe, zener...")
+        self.search_input.setPlaceholderText("e.g. nand, resistor, BC547B, IRLZ44N, 555...")
         self.search_input.installEventFilter(self)
         root.addWidget(self.search_input)
 
@@ -109,28 +118,76 @@ class QuickPlaceDialog(QDialog):
                         "my custom parts",
                     )
                 ).lower()
-                self._entries.append((part_id, entry.name, "My Custom Parts", blob))
+                self._entries.append(
+                    (part_id, entry.name, "My Custom Parts", blob, entry.name.lower())
+                )
 
         for comp_id, meta in sorted(
             self.symbol_library.metadata_catalog.items(),
             key=lambda kv: (kv[1].display_name.lower(), kv[0]),
         ):
+            if comp_id == "chip_pin":
+                continue
             aliases = _SEARCH_ALIASES.get(comp_id, "")
             blob = f"{meta.display_name} {comp_id} {meta.category} {aliases}".lower()
-            self._entries.append((comp_id, meta.display_name, meta.category, blob))
+            self._entries.append(
+                (comp_id, meta.display_name, meta.category, blob, meta.display_name.lower())
+            )
+
+        for rec in self.part_database.list_parts():
+            tok = f"partdb:{rec.component_type}:{rec.part_number}"
+            disp = f"{rec.part_number} — {rec.key_spec_text()}"
+            cat = f"Part DB · {rec.type_display_name}"
+            blob = " ".join(
+                (
+                    rec.part_number,
+                    rec.component_type,
+                    rec.type_display_name,
+                    rec.manufacturer,
+                    rec.package,
+                    rec.polarity_or_subtype,
+                    rec.summary,
+                    " ".join(rec.tags),
+                    "part db datasheet",
+                )
+            ).lower()
+            self._entries.append((tok, disp, cat, blob, rec.part_number.lower()))
 
     def _populate_list(self, query: str) -> None:
         needle = query.strip().lower()
         tokens = [tok for tok in needle.split() if tok]
         self.results_list.clear()
 
-        for comp_id, disp_name, category, blob in self._entries:
+        matched: list[tuple[int, tuple[str, str, str, str, str]]] = []
+        for entry in self._entries:
+            comp_id, disp_name, category, blob, match_key = entry
             if tokens and not all(tok in blob for tok in tokens):
                 continue
+            if not needle:
+                # Default unfiltered view: keep built-ins and user custom parts first
+                rank = 1 if comp_id.startswith("partdb:") else 0
+            elif match_key == needle:
+                rank = 0
+            elif match_key.startswith(needle):
+                rank = 1
+            elif comp_id.startswith("partdb:"):
+                rank = 3
+            else:
+                rank = 2
+            matched.append((rank, entry))
+
+        matched.sort(key=lambda pair: (pair[0], pair[1][1].lower()))
+        # Cap huge unfiltered list if necessary while keeping all matches when filtering
+        visible = matched[:160] if not needle else matched[:200]
+        for _rank, (comp_id, disp_name, category, _blob, _mk) in visible:
             item = QListWidgetItem(f"{disp_name}  [{category}]  ({comp_id})")
             item.setData(Qt.ItemDataRole.UserRole, comp_id)
             icon_id = comp_id
-            if comp_id.startswith("custom:") and self.user_library is not None:
+            if comp_id.startswith("partdb:"):
+                parts = comp_id.split(":", 2)
+                if len(parts) == 3:
+                    icon_id = parts[1]
+            elif comp_id.startswith("custom:") and self.user_library is not None:
                 entry = self.user_library.get_part(comp_id.removeprefix("custom:"))
                 if entry is not None and entry.base_component_type:
                     icon_id = entry.base_component_type

@@ -215,6 +215,7 @@ class MainWindow(QMainWindow):
             self.theme = load_saved_theme(fallback_theme, qsettings=qsettings)
         else:
             self.theme = ThemeMode.DARK
+        from circuitsim.components.part_database import PartDatabase
         from circuitsim.io.user_library import UserLibraryStore
 
         if isinstance(user_library, UserLibraryStore):
@@ -228,11 +229,17 @@ class MainWindow(QMainWindow):
         else:
             self.user_library = UserLibraryStore()
 
+        if settings is not None and not os.environ.get("OHMBENCH_USER_DATA_DIR", "").strip():
+            self.part_database: PartDatabase = PartDatabase(user_dir=self.settings.data_dir / "parts")
+        else:
+            self.part_database = PartDatabase()
+
         self.symbol_library = SymbolLibrary()
         self.circuit_scene = CircuitScene(
             self.symbol_library, theme=self.theme, settings=self.settings, parent=self
         )
         self.circuit_scene.user_library = self.user_library
+        self.circuit_scene.part_database = self.part_database
         self.circuit_view = CircuitView(self.circuit_scene, settings=self.settings)
         self.setCentralWidget(self.circuit_view)
 
@@ -661,6 +668,14 @@ class MainWindow(QMainWindow):
             )
             self.place_menu.addAction(act)
             self.place_actions[comp_id] = act
+
+        self.place_menu.addSeparator()
+        self.act_pick_part_db = QAction("Pick Component from &Database...", self)
+        self.act_pick_part_db.setToolTip(
+            "Browse 150+ real-world BJTs, MOSFETs, Diodes, Zeners, LEDs, Op-Amps & Comparators"
+        )
+        self.act_pick_part_db.triggered.connect(self._on_pick_component_from_db)
+        self.place_menu.addAction(self.act_pick_part_db)
 
         self.place_menu.addSeparator()
         self.act_place_note = QAction("Text &Note (T)", self)
@@ -2788,6 +2803,17 @@ class MainWindow(QMainWindow):
                 source_kind=source_kind,
                 icon=comp_icon,
             )
+
+    def _on_pick_component_from_db(self) -> None:
+        from PySide6.QtWidgets import QDialog
+        from circuitsim.dialogs.part_picker_dialog import PickPartDialog
+
+        dlg = PickPartDialog(part_database=self.part_database, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            rec = dlg.selected_part()
+            if rec is not None:
+                token = f"partdb:{rec.component_type}:{rec.part_number}"
+                self.circuit_view.start_component_placement(token)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Orderly window shutdown sequence:
