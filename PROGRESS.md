@@ -775,6 +775,19 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `P5` | Two-tier engineering canvas grid (`ltspice_dots` + zoom-faded minor dots/major lines) & muted origin reticle + clean export restoration | `[x]` | Done (`27 passed in 20.64s` across `test_p_ui_themes_and_fluidity`, `test_f9_share_kicad_export`, `test_paint_safety_and_theme_palette`, `test_o_community_suite`) |
 | `GATE P` | Phase P regression verification batches, Qt-free core audit, `PROGRESS.md` update & `checkpoint/P-done` tag | `[x]` | Done (`23+46+55+36=160` passed across Gate P batches; zero Qt imports across `components/`, `engine/`, `scope/`, `io/`, `wiring/`; tagged `checkpoint/P-done`) |
 
+## PHASE Q QUEUE (EXTENSIBLE JSON PART DATABASE & SOA LIMITS, SPICE .MODEL IMPORTER & SEARCHABLE PART PICKER, HIERARCHICAL SUBCIRCUIT / CUSTOM CHIP ENGINE & FLATTENING, CUSTOM CHIP VISUALS & SELF-CONTAINED .CIRC EMBEDDING, CHIP DESIGNER EDIT MODE & LIBRARY IMPORT/EXPORT, PACKAGE SELECTION AS CHIP & UNIFIED QUICK-PLACE)
+
+| Item | Description | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| `Q0` | Create `phase-q-parts-db-and-custom-chips` branch, add Phase Q queue to `PROGRESS.md` & create `tests/test_q_parts_db_and_custom_chips.py` | `[x]` | Done |
+| `Q1` | Extensible JSON Part Database (`150+` US & EU parts across BJTs/MOSFETs/Diodes/Zeners/LEDs/Op-Amps) & real datasheet SOA stress integration | `[ ]` | Pending |
+| `Q2` | SPICE `.model` importer, searchable parametric `PickPartDialog` & direct `Space` Quick-Place DB placement | `[ ]` | Pending |
+| `Q3` | Qt-free hierarchical `CustomChip` / `ChipPin` engine, built-in showcase chips, recursive netlist flattener (`SubcircuitCycleError`), & SPICE `.SUBCKT` export | `[ ]` | Pending |
+| `Q4` | `CustomChip` grid-snapped procedural IC rendering across all 6 themes, dynamic `"Custom Chips"` palette, live pin telemetry inspector & self-contained `.circ` embedding | `[ ]` | Pending |
+| `Q5` | Interactive Custom Chip Designer (`NewCustomChipDialog`), in-place Chip Edit Mode with breadcrumb banner & `.ohmchip.json` import/export | `[ ]` | Pending |
+| `Q6` | Undoable `"Package Selection as Custom Chip..."` workflow (`extract_subcircuit_from_selection`) & unified `Space` Quick-Place across Built-ins, Part DB & Custom Chips | `[ ]` | Pending |
+| `GATE Q` | PyInstaller packaging audit (`ohmbench.spec`), Phase Q foreground batches, Qt-free core audit, N1/O2b palette audit & `checkpoint/Q-done` tag | `[ ]` | Pending |
+
 
 
 
