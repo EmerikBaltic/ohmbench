@@ -577,6 +577,17 @@ class MainWindow(QMainWindow):
         self.act_create_macro.triggered.connect(self.create_custom_macro_from_scene)
         edit_menu.addAction(self.act_create_macro)
 
+        self.act_package_selection_chip = QAction(
+            "Package Selection as Custom &Chip...", self
+        )
+        self.act_package_selection_chip.setToolTip(
+            "Replace 2+ selected components with a reusable N-pin Custom Chip"
+        )
+        self.act_package_selection_chip.triggered.connect(
+            self.package_selection_as_custom_chip
+        )
+        edit_menu.addAction(self.act_package_selection_chip)
+
         self.act_manage_custom_parts = QAction("Manage &Custom Parts...", self)
         self.act_manage_custom_parts.setToolTip(
             "View, rename, delete, export, or import parts in My Custom Parts"
@@ -3289,6 +3300,54 @@ class MainWindow(QMainWindow):
     def _on_delete_custom_chip(self, chip_id: str) -> None:
         if self.chip_library.delete_user_chip(chip_id):
             self.palette_widget.refresh_custom_chips()
+
+    def package_selection_as_custom_chip(self) -> bool:
+        """Package 2+ selected components into a new reusable `CustomChip` (with Undo)."""
+        from PySide6.QtWidgets import QDialog
+        from circuitsim.dialogs.custom_chip_dialog import PackageSelectionAsChipDialog
+        from circuitsim.engine.subcircuit_extractor import (
+            extract_subcircuit_from_selection,
+        )
+
+        sel_names = [
+            it.component.name
+            for it in self.circuit_scene.selectedItems()
+            if isinstance(it, ComponentItem)
+        ]
+        if len(sel_names) < 2:
+            QMessageBox.information(
+                self,
+                "Package Selection as Custom Chip",
+                "Please select at least 2 connected components to package into a custom chip.",
+            )
+            return False
+
+        doc = self.circuit_scene.to_document_v2(self._current_view_state())
+        try:
+            preview_plan = extract_subcircuit_from_selection(
+                doc, sel_names, "CustomSubcircuit"
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot Package Selection", str(exc))
+            return False
+
+        dlg = PackageSelectionAsChipDialog(preview_plan, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return False
+
+        final_plan = extract_subcircuit_from_selection(
+            doc,
+            sel_names,
+            dlg.chip_name(),
+            package_style=dlg.package_style(),
+            pin_name_overrides=dlg.pin_name_overrides(),
+            description=dlg.description_text(),
+        )
+        self.circuit_scene.package_selection_as_custom_chip(
+            final_plan, chip_library=self.chip_library
+        )
+        self.palette_widget.refresh_custom_chips()
+        return True
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Orderly window shutdown sequence:

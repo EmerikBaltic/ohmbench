@@ -749,3 +749,134 @@ def test_q5_chip_designer_edit_mode_create_save_and_restore_parent_scene(
         win.circuit_scene.undo_stack.setClean()
         win._switch_modified = False
         win.close()
+
+
+def test_q6_package_selection_as_custom_chip_with_undo_and_unified_quick_place(
+    qapp: QApplication, tmp_path: Path, isolated_user_data_dir: Path
+) -> None:
+    """Q6: Package selected divider subcircuit into a CustomChip, verify identical DC + Undo/Redo + unified QuickPlaceDialog."""
+    from PySide6.QtCore import QPointF
+    from circuitsim.canvas.scene import CircuitScene
+    from circuitsim.canvas.symbol_renderer import SymbolLibrary
+    from circuitsim.components.custom_chip import CustomChip
+    from circuitsim.components.part_database import PartDatabase
+    from circuitsim.dialogs.custom_chip_dialog import PackageSelectionAsChipDialog
+    from circuitsim.dialogs.quick_place_dialog import QuickPlaceDialog
+    from circuitsim.engine import MNASolver
+    from circuitsim.engine.subcircuit_extractor import extract_subcircuit_from_selection
+    from circuitsim.io.chip_library import CustomChipLibrary
+    from circuitsim.wiring.model import TerminalRef
+
+    lib = SymbolLibrary()
+    chip_lib = CustomChipLibrary(user_dir=tmp_path / "q6_chips")
+    db = PartDatabase(user_dir=tmp_path / "q6_parts")
+    sc = CircuitScene(lib)
+    sc.chip_library = chip_lib
+
+    # Build 10V divider (V1 -> R1(1k) -> out -> R2(1k) -> GND) feeding R_load(10k) -> GND
+    it_v = sc.place_new_component("dc_voltage", QPointF(-240.0, 0.0))
+    it_g = sc.place_new_component("ground", QPointF(-240.0, 140.0))
+    it_r1 = sc.place_new_component("resistor", QPointF(-80.0, -40.0))
+    it_r2 = sc.place_new_component("resistor", QPointF(0.0, 60.0), rotation_deg=90)
+    it_rl = sc.place_new_component("resistor", QPointF(160.0, 60.0), rotation_deg=90)
+    assert it_v and it_g and it_r1 and it_r2 and it_rl
+    it_v.component.set_parameter_value("dc_voltage", 10.0)
+    it_r1.component.set_parameter_value("resistance", 1000.0)
+    it_r2.component.set_parameter_value("resistance", 1000.0)
+    it_rl.component.set_parameter_value("resistance", 10000.0)
+
+    r1_terms = it_r1.terminal_scene_positions_px()
+    r2_terms = it_r2.terminal_scene_positions_px()
+    rl_terms = it_rl.terminal_scene_positions_px()
+    g_terms = it_g.terminal_scene_positions_px()
+
+    # Wire topology via WireGraph with explicit junctions at out node & GND node
+    sc.add_wire(TerminalRef(it_v.component.name, "pos"), TerminalRef(it_r1.component.name, "a"))
+    sc.add_wire(TerminalRef(it_r1.component.name, "b"), TerminalRef(it_r2.component.name, "a"))
+    # Split wire W2 at node out to feed R_load.a, creating shared junction J1
+    w_mid = next(w for w in sc.wire_graph.wires if w.end_a == TerminalRef(it_r1.component.name, "b"))
+    res_split = sc.wire_graph.split_wire_at(w_mid.id, r2_terms["a"])
+    sc.set_wire_graph(res_split.graph)
+    from circuitsim.wiring.model import JunctionRef
+
+    j_out = JunctionRef(res_split.junction_id)
+    sc.set_wire_graph(sc.wire_graph.add_wire(j_out, TerminalRef(it_rl.component.name, "a")))
+
+    sc.add_wire(TerminalRef(it_v.component.name, "neg"), TerminalRef(it_g.component.name, "gnd"))
+    sc.add_wire(TerminalRef(it_g.component.name, "gnd"), TerminalRef(it_r2.component.name, "b"))
+    w_g = next(w for w in sc.wire_graph.wires if w.end_b == TerminalRef(it_r2.component.name, "b"))
+    res_split_g = sc.wire_graph.split_wire_at(w_g.id, g_terms["gnd"])
+    sc.set_wire_graph(res_split_g.graph)
+    j_gnd = JunctionRef(res_split_g.junction_id)
+    sc.set_wire_graph(sc.wire_graph.add_wire(j_gnd, TerminalRef(it_rl.component.name, "b")))
+
+    # Expected loaded divider voltage on R_load: 10 * (1000||10000) / (1000 + 1000||10000) = 10/2.1 = 4.761905 V
+    def _solve_vload() -> float:
+        nl = sc.extract_connectivity_result()
+        dc = MNASolver(nl.circuit).solve_dc()
+        node_load = nl.component_nodes[it_rl.component.name]["a"]
+        return dc.node_voltages[node_load]
+
+    v_before = _solve_vload()
+    assert v_before == pytest.approx(10.0 / 2.1, abs=1e-4)
+
+    doc = sc.to_document_v2()
+    preview_plan = extract_subcircuit_from_selection(
+        doc, [it_r1.component.name, it_r2.component.name], "DivPack"
+    )
+    assert len(preview_plan.boundary_pins) >= 3
+    pkg_dlg = PackageSelectionAsChipDialog(preview_plan)
+    pkg_dlg.name_edit.setText("LoadedDivider")
+    pkg_dlg.accept()
+    assert pkg_dlg.chip_name() == "LoadedDivider"
+    pkg_dlg.close()
+
+    final_plan = extract_subcircuit_from_selection(
+        doc,
+        [it_r1.component.name, it_r2.component.name],
+        pkg_dlg.chip_name(),
+        package_style=pkg_dlg.package_style(),
+        pin_name_overrides=pkg_dlg.pin_name_overrides(),
+    )
+    chip_item = sc.package_selection_as_custom_chip(final_plan, chip_library=chip_lib)
+    assert isinstance(chip_item.component, CustomChip)
+    names_now = {it.component.name for it in sc.placed_items}
+    assert it_r1.component.name not in names_now and it_r2.component.name not in names_now
+    assert chip_item.component.name in names_now
+
+    v_after = _solve_vload()
+    assert v_after == pytest.approx(v_before, abs=1e-5)
+
+    # Undo restores original R1 + R2 and exact DC voltage; Redo re-applies CustomChip cleanly
+    sc.undo_stack.undo()
+    names_undo = {it.component.name for it in sc.placed_items}
+    assert it_r1.component.name in names_undo and it_r2.component.name in names_undo
+    assert _solve_vload() == pytest.approx(v_before, abs=1e-5)
+
+    sc.undo_stack.redo()
+    assert _solve_vload() == pytest.approx(v_before, abs=1e-5)
+
+    # Unified Space QuickPlaceDialog searches Built-ins + Part DB + Custom Chips (including DB107 & LoadedDivider)
+    qp = QuickPlaceDialog(lib, part_database=db, chip_library=chip_lib)
+    qp.search_input.setText("resistor")
+    assert any(
+        qp.results_list.item(i).data(256) == "resistor"
+        for i in range(qp.results_list.count())
+    )
+    qp.search_input.setText("BC547B")
+    assert any(
+        str(qp.results_list.item(i).data(256)).startswith("partdb:")
+        for i in range(qp.results_list.count())
+    )
+    qp.search_input.setText("LoadedDivider")
+    assert any(
+        qp.results_list.item(i).data(256) == "chip:loadeddivider"
+        for i in range(qp.results_list.count())
+    )
+    qp.search_input.setText("DB107")
+    assert any(
+        qp.results_list.item(i).data(256) == "chip:db107_bridge_4pin"
+        for i in range(qp.results_list.count())
+    )
+    qp.close()
+    sc.shutdown_scene()

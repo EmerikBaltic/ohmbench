@@ -29,6 +29,7 @@ from circuitsim.canvas.commands import (
     MoveComponentsCommand,
     MoveJunctionCommand,
     PasteItemsCommand,
+    PackageSelectionAsChipCommand,
     RotateComponentsCommand,
     SetWireGraphCommand,
     ToggleJunctionCommand,
@@ -4328,6 +4329,63 @@ class CircuitScene(QGraphicsScene):
     def get_component_tooltip(self, item: ComponentItem) -> str:
         """Return the live tooltip for a component item based on current simulation state."""
         return item.get_live_tooltip(is_running=self.is_simulation_running)
+
+    def package_selection_as_custom_chip(
+        self,
+        plan: object,
+        *,
+        chip_library: object | None = None,
+    ) -> ComponentItem:
+        """Execute an `ExtractedChipPlan` atomically on the scene via `QUndoStack`."""
+        from circuitsim.components.custom_chip import CustomChip
+        from circuitsim.engine.subcircuit_extractor import (
+            ExtractedChipPlan,
+            build_replacement_wire_graph,
+        )
+
+        if not isinstance(plan, ExtractedChipPlan):
+            raise TypeError("Expected ExtractedChipPlan.")
+
+        target_lib = chip_library if chip_library is not None else self.chip_library
+        if target_lib is not None and hasattr(target_lib, "save_user_chip"):
+            target_lib.save_user_chip(plan.definition)  # type: ignore[attr-defined]
+
+        by_name = {it.component.name: it for it in self._placed_items}
+        removed_items = [
+            by_name[name] for name in plan.removed_designators if name in by_name
+        ]
+        chip_name = self.next_component_name(
+            "custom_chip", extra_taken={it.component.name for it in self._placed_items}
+        )
+        chip_model = CustomChip(chip_name, plan.definition)
+        chip_item = ComponentItem(
+            chip_model, self.symbol_library, theme=self.theme
+        )
+        chip_item.set_snapped_pos(float(plan.center_px[0]), float(plan.center_px[1]))
+
+        removed_junc_pts = [
+            j.pos
+            for j in self._wire_graph.junctions
+            if j.id in plan.internal_junction_ids
+        ]
+        new_graph = build_replacement_wire_graph(
+            self._wire_graph, plan, chip_model.name
+        )
+        cmd = PackageSelectionAsChipCommand(
+            self,
+            removed_items,
+            chip_item,
+            old_graph=self._wire_graph,
+            new_graph=new_graph,
+            removed_junctions=removed_junc_pts,
+            description=f"Package {plan.definition.name}",
+        )
+        self.undo_stack.push(cmd)
+        self.circuit_modified.emit()
+        self.status_notice.emit(
+            f"Packaged selection into custom chip '{plan.definition.name}' ({chip_model.name})."
+        )
+        return chip_item
 
     def update_custom_chip_instances(self, defn: object) -> int:
         """Refresh all placed `CustomChip` items matching `defn.chip_id`."""

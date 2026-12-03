@@ -764,6 +764,44 @@ class CircuitView(QGraphicsView):
             self.circuit_scene.status_notice.emit(" | ".join(notices))
         return True
 
+    def open_package_selection_dialog(self) -> bool:
+        """Delegate to `MainWindow.package_selection_as_custom_chip()` or run directly."""
+        win = self.window()
+        if win is not None and hasattr(win, "package_selection_as_custom_chip"):
+            return bool(win.package_selection_as_custom_chip())
+        from PySide6.QtWidgets import QDialog, QMessageBox
+        from circuitsim.dialogs.custom_chip_dialog import PackageSelectionAsChipDialog
+        from circuitsim.engine.subcircuit_extractor import (
+            extract_subcircuit_from_selection,
+        )
+
+        sel_names = [
+            it.component.name
+            for it in self.circuit_scene.selectedItems()
+            if isinstance(it, ComponentItem)
+        ]
+        doc = self.circuit_scene.to_document_v2()
+        try:
+            preview_plan = extract_subcircuit_from_selection(
+                doc, sel_names, "CustomSubcircuit"
+            )
+        except ValueError as exc:
+            QMessageBox.warning(win or self, "Cannot Package Selection", str(exc))
+            return False
+        dlg = PackageSelectionAsChipDialog(preview_plan, parent=win or self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return False
+        final_plan = extract_subcircuit_from_selection(
+            doc,
+            sel_names,
+            dlg.chip_name(),
+            package_style=dlg.package_style(),
+            pin_name_overrides=dlg.pin_name_overrides(),
+            description=dlg.description_text(),
+        )
+        self.circuit_scene.package_selection_as_custom_chip(final_plan)
+        return True
+
     def _open_chip_editor_for_item(self, item: ComponentItem) -> bool:
         """Open In-Place Chip Edit Mode (if hosted in `MainWindow`) for a `CustomChip`."""
         from circuitsim.components.custom_chip import CustomChip
@@ -854,11 +892,13 @@ class CircuitView(QGraphicsView):
         chip_lib = getattr(win, "chip_library", None) or getattr(
             self.circuit_scene, "chip_library", None
         )
+        in_chip_edit = bool(getattr(win, "_chip_edit_stack", None))
         dlg = QuickPlaceDialog(
             self.circuit_scene.symbol_library,
             user_library=user_lib,
             part_database=part_db,
             chip_library=chip_lib,
+            include_chip_pin=in_chip_edit,
             parent=win,
         )
         self.quick_place_dialog = dlg
@@ -1317,6 +1357,12 @@ class CircuitView(QGraphicsView):
         has_sel = bool(self.circuit_scene.selectedItems())
 
         menu = QMenu(self)
+
+        if len(selected_comps) >= 2:
+            act_pkg_chip = QAction("Package Selection as Custom Chip...", menu)
+            act_pkg_chip.triggered.connect(self.open_package_selection_dialog)
+            menu.addAction(act_pkg_chip)
+            menu.addSeparator()
 
         if len(selected_comps) == 1:
             target_comp = selected_comps[0]

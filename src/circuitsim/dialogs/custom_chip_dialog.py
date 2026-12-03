@@ -442,3 +442,103 @@ class NewCustomChipDialog(QDialog):
         if self._built_def is not None:
             return copy.deepcopy(self._built_def)
         return self._build_validated_definition()
+
+
+class PackageSelectionAsChipDialog(QDialog):
+    """Compact confirmation dialog for `"Package Selection as Custom Chip..."`."""
+
+    def __init__(
+        self,
+        initial_plan: object,
+        *,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Package Selection as Custom Chip")
+        self.setMinimumWidth(440)
+        self._plan = initial_plan
+        defn = getattr(initial_plan, "definition", None)
+
+        root = QVBoxLayout(self)
+        root.setSpacing(8)
+        form = QFormLayout()
+        root.addLayout(form)
+
+        self.name_edit = QLineEdit(
+            getattr(defn, "name", "SubcircuitIC") if defn else "SubcircuitIC",
+            self,
+        )
+        form.addRow("Chip Name:", self.name_edit)
+
+        self.desc_edit = QLineEdit(
+            getattr(defn, "description", "") if defn else "",
+            self,
+        )
+        self.desc_edit.setPlaceholderText("Optional description")
+        form.addRow("Description:", self.desc_edit)
+
+        self.style_combo = QComboBox(self)
+        self.style_combo.addItem("Standard DIP", "dip")
+        self.style_combo.addItem("Custom 4-Sided", "custom")
+        form.addRow("Package Style:", self.style_combo)
+
+        pins = list(defn.sorted_pins()) if defn is not None else []
+        root.addWidget(QLabel(f"Detected Boundary Pins ({len(pins)}):", self))
+        self.pin_table = QTableWidget(len(pins), 3, self)
+        self.pin_table.setHorizontalHeaderLabels(["Pin #", "Pin Name", "Side"])
+        self.pin_table.verticalHeader().setVisible(False)
+        hdr = self.pin_table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        for r_idx, spec in enumerate(pins):
+            num_item = QTableWidgetItem(str(spec.pin_number))
+            num_item.setFlags(num_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            side_item = QTableWidgetItem(spec.side)
+            side_item.setFlags(side_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.pin_table.setItem(r_idx, 0, num_item)
+            self.pin_table.setItem(r_idx, 1, QTableWidgetItem(spec.name))
+            self.pin_table.setItem(r_idx, 2, side_item)
+        self.pin_table.setMaximumHeight(180)
+        root.addWidget(self.pin_table)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+            self,
+        )
+        ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if ok_btn is not None:
+            ok_btn.setText("Package Selection")
+        buttons.accepted.connect(self._on_accept)
+        buttons.rejected.connect(self.reject)
+        root.addWidget(buttons)
+
+    def _on_accept(self) -> None:
+        if not self.name_edit.text().strip():
+            QMessageBox.warning(self, "Invalid Name", "Chip Name cannot be empty.")
+            return
+        self.accept()
+
+    def chip_name(self) -> str:
+        return self.name_edit.text().strip() or "SubcircuitIC"
+
+    def description_text(self) -> str:
+        return self.desc_edit.text().strip()
+
+    def package_style(self) -> str:
+        return str(self.style_combo.currentData() or "dip")
+
+    def pin_name_overrides(self) -> dict[int, str]:
+        overrides: dict[int, str] = {}
+        for r in range(self.pin_table.rowCount()):
+            n_item = self.pin_table.item(r, 0)
+            lbl_item = self.pin_table.item(r, 1)
+            if n_item and lbl_item:
+                try:
+                    pnum = int(n_item.text().strip())
+                except ValueError:
+                    continue
+                pname = lbl_item.text().strip()
+                if pname:
+                    overrides[pnum] = pname
+        return overrides

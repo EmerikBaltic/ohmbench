@@ -550,3 +550,46 @@ class EditComponentParametersCommand(QUndoCommand):
     def undo(self) -> None:
         self._apply(self.old_params, self.old_show_value)
 
+
+class PackageSelectionAsChipCommand(QUndoCommand):
+    """Undoable command replacing selected components & internal wires with a `CustomChip`."""
+
+    def __init__(
+        self,
+        scene: CircuitScene,
+        removed_components: Sequence[ComponentItem],
+        chip_item: ComponentItem,
+        *,
+        old_graph: WireGraph,
+        new_graph: WireGraph,
+        removed_junctions: Sequence[PointPx] = (),
+        description: str = "Package Selection as Custom Chip",
+    ) -> None:
+        super().__init__(description)
+        self.scene: CircuitScene = scene
+        self.removed_components: tuple[ComponentItem, ...] = tuple(removed_components)
+        self.chip_item: ComponentItem = chip_item
+        self.old_graph: WireGraph = old_graph
+        self.new_graph: WireGraph = new_graph
+        self.removed_junctions: tuple[PointPx, ...] = tuple(removed_junctions)
+
+    def redo(self) -> None:
+        with _atomic_scene_graph_edit(self.scene):
+            self.scene.clearSelection()
+            for comp_item in self.removed_components:
+                self.scene._remove_component_item(comp_item, refresh=False)
+            for jp in self.removed_junctions:
+                self.scene._explicit_junctions.discard(normalize_point_px(jp, snap=True))
+            self.scene._insert_component_item(self.chip_item, select=True, refresh=False)
+            self.scene.set_wire_graph(self.new_graph, refresh=False)
+
+    def undo(self) -> None:
+        with _atomic_scene_graph_edit(self.scene):
+            self.scene.clearSelection()
+            self.scene._remove_component_item(self.chip_item, refresh=False)
+            for jp in self.removed_junctions:
+                self.scene._explicit_junctions.add(normalize_point_px(jp, snap=True))
+            for comp_item in self.removed_components:
+                self.scene._insert_component_item(comp_item, select=True, refresh=False)
+            self.scene.set_wire_graph(self.old_graph, refresh=False)
+
