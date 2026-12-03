@@ -247,40 +247,63 @@ class MainWindow(QMainWindow):
         self.circuit_view = CircuitView(self.circuit_scene, settings=self.settings)
 
         self.central_host = QWidget(self)
+        self.central_host.setMinimumWidth(0)
         central_lay = QVBoxLayout(self.central_host)
         central_lay.setContentsMargins(0, 0, 0, 0)
         central_lay.setSpacing(0)
 
         self.chip_edit_banner = QFrame(self.central_host)
         self.chip_edit_banner.setObjectName("ChipEditBanner")
+        self.chip_edit_banner.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+        )
+        self.chip_edit_banner.setMinimumWidth(0)
         banner_lay = QHBoxLayout(self.chip_edit_banner)
-        banner_lay.setContentsMargins(10, 6, 10, 6)
-        banner_lay.setSpacing(8)
+        banner_lay.setContentsMargins(8, 5, 8, 5)
+        banner_lay.setSpacing(6)
+
+        self.btn_chip_cancel = QPushButton("← Back (Cancel)", self.chip_edit_banner)
+        self.btn_chip_cancel.setMinimumWidth(0)
+        self.btn_chip_cancel.setToolTip("Discard changes and return to main schematic")
         self.chip_edit_breadcrumb = QLabel(
-            "Main Circuit › Editing Custom Chip", self.chip_edit_banner
+            "Editing: Custom Chip", self.chip_edit_banner
         )
+        self.chip_edit_breadcrumb.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.chip_edit_breadcrumb.setMinimumWidth(0)
         self.chip_edit_breadcrumb.setStyleSheet("font-weight: 700;")
-        self.chip_edit_tip = QLabel(
-            "Wire circuitry to Chip Pins below, then Save to Library & Return.",
-            self.chip_edit_banner,
+        self.chip_edit_breadcrumb.setToolTip(
+            "Wire internal circuitry to Chip Pins below, then click Save & Return."
         )
-        self.btn_chip_add_pin = QPushButton("+ Add Chip Pin", self.chip_edit_banner)
-        self.btn_chip_edit_pinout = QPushButton("Edit Pinout...", self.chip_edit_banner)
+        self.btn_chip_add_pin = QPushButton("+ Pin", self.chip_edit_banner)
+        self.btn_chip_add_pin.setMinimumWidth(0)
+        self.btn_chip_add_pin.setToolTip("Place a new Chip Pin port inside the editor")
+        self.btn_chip_edit_pinout = QPushButton("Pinout...", self.chip_edit_banner)
+        self.btn_chip_edit_pinout.setMinimumWidth(0)
+        self.btn_chip_edit_pinout.setToolTip("Configure package style and pin assignments")
         self.btn_chip_save_return = QPushButton(
-            "Save to Library & Return", self.chip_edit_banner
+            "Save & Return", self.chip_edit_banner
         )
         self.btn_chip_save_return.setObjectName("BtnChipSaveReturn")
-        self.btn_chip_cancel = QPushButton("Cancel", self.chip_edit_banner)
+        self.btn_chip_save_return.setMinimumWidth(0)
+        self.btn_chip_save_return.setToolTip("Save custom chip to library and return (Ctrl+S)")
+        for b in (
+            self.btn_chip_cancel,
+            self.btn_chip_add_pin,
+            self.btn_chip_edit_pinout,
+            self.btn_chip_save_return,
+        ):
+            b.setStyleSheet("padding: 3px 8px;")
         self.btn_chip_add_pin.clicked.connect(self._add_chip_pin_in_editor)
         self.btn_chip_edit_pinout.clicked.connect(self._edit_chip_pinout_in_editor)
         self.btn_chip_save_return.clicked.connect(self.save_and_exit_chip_edit_mode)
         self.btn_chip_cancel.clicked.connect(self.cancel_chip_edit_mode)
-        banner_lay.addWidget(self.chip_edit_breadcrumb)
-        banner_lay.addWidget(self.chip_edit_tip, 1)
+        banner_lay.addWidget(self.btn_chip_cancel)
+        banner_lay.addWidget(self.chip_edit_breadcrumb, 1)
         banner_lay.addWidget(self.btn_chip_add_pin)
         banner_lay.addWidget(self.btn_chip_edit_pinout)
         banner_lay.addWidget(self.btn_chip_save_return)
-        banner_lay.addWidget(self.btn_chip_cancel)
         self.chip_edit_banner.hide()
 
         central_lay.addWidget(self.chip_edit_banner)
@@ -438,6 +461,11 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.act_bom_report)
 
         file_menu.addSeparator()
+        self.act_exit_chip_editor = QAction("Exit Chip Editor", self)
+        self.act_exit_chip_editor.setToolTip("Cancel custom chip edits and return to parent schematic")
+        self.act_exit_chip_editor.setEnabled(False)
+        self.act_exit_chip_editor.triggered.connect(self.cancel_chip_edit_mode)
+        file_menu.addAction(self.act_exit_chip_editor)
         act_exit = QAction("E&xit", self)
         act_exit.setShortcut(QKeySequence.StandardKey.Quit)
         act_exit.triggered.connect(self.close)
@@ -1026,6 +1054,15 @@ class MainWindow(QMainWindow):
         self.inspector_widget.flip_requested.connect(self._flip_selected)
         self.inspector_widget.edit_chip_internals_requested.connect(
             self._on_edit_selected_chip_internals
+        )
+        self.inspector_widget.grid_visible_toggled.connect(
+            self.act_toggle_grid.setChecked
+        )
+        self.inspector_widget.parameter_edited.connect(
+            self._on_inspector_parameter_edited
+        )
+        self.inspector_widget.pick_part_requested.connect(
+            self._on_inspector_pick_part
         )
 
         # Compatibility mirror label kept strictly in sync (hidden visually)
@@ -2757,6 +2794,8 @@ class MainWindow(QMainWindow):
             SimulationState.STOPPED: ("Stopped", "stopped"),
         }
         sim_label, sim_role = state_map.get(self._sim_state, ("Stopped", "stopped"))
+        c_name = self._current_path.name if self._current_path is not None else "Untitled"
+        t_meta = THEME_REGISTRY.get(self.theme)
         self.inspector_widget.update_overview(
             component_count=len(self.circuit_scene.placed_items),
             wire_count=len(self.circuit_scene.placed_wires),
@@ -2765,7 +2804,87 @@ class MainWindow(QMainWindow):
             sim_state_role=sim_role,
             error_count=self._last_error_count,
             warning_count=self._last_warning_count,
+            circuit_name=c_name,
+            theme_name=t_meta.display_name if t_meta else self.theme.value,
+            grid_visible=bool(self.act_toggle_grid.isChecked()),
         )
+
+    def _on_inspector_parameter_edited(self, key: str, value: float) -> None:
+        from circuitsim.canvas.commands import EditComponentParametersCommand
+
+        sel = [
+            it
+            for it in self.circuit_scene.selectedItems()
+            if isinstance(it, ComponentItem)
+        ]
+        if len(sel) != 1:
+            return
+        item = sel[0]
+        comp = item.component
+        param_keys = {p.key for p in comp.get_editable_parameters()}
+        if key not in param_keys:
+            return
+        old_val = comp.get_parameter_value(key)
+        if abs(float(old_val) - float(value)) < 1e-18:
+            return
+        cmd = EditComponentParametersCommand(
+            self.circuit_scene,
+            item,
+            {key: float(old_val)},
+            {key: float(value)},
+        )
+        self.circuit_scene.undo_stack.push(cmd)
+        self._update_info_panel(item)
+
+    def _on_inspector_pick_part(self) -> None:
+        from PySide6.QtWidgets import QDialog
+        from circuitsim.canvas.commands import EditComponentParametersCommand
+        from circuitsim.components.part_database import PartDatabase
+        from circuitsim.dialogs.part_picker_dialog import PickPartDialog
+
+        sel = [
+            it
+            for it in self.circuit_scene.selectedItems()
+            if isinstance(it, ComponentItem)
+        ]
+        if len(sel) != 1:
+            return
+        item = sel[0]
+        comp = item.component
+        dlg = PickPartDialog(
+            part_database=self.part_database,
+            initial_component_type=comp.component_type,
+            lock_component_type=True,
+            parent=self,
+        )
+        if hasattr(comp, "model_name") and getattr(comp, "model_name", ""):
+            dlg.select_part(str(getattr(comp, "model_name")), comp.component_type)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        rec = dlg.selected_part()
+        if rec is None:
+            return
+        param_keys = {p.key for p in comp.get_editable_parameters()}
+        old_params: dict[str, object] = {
+            k: comp.get_parameter_value(k) for k in param_keys
+        }
+        if hasattr(comp, "model_name"):
+            old_params["model_name"] = str(getattr(comp, "model_name", ""))
+        PartDatabase.apply_part_to_component(comp, rec)
+        new_params: dict[str, object] = {
+            k: comp.get_parameter_value(k) for k in param_keys
+        }
+        if hasattr(comp, "model_name"):
+            new_params["model_name"] = str(getattr(comp, "model_name", ""))
+        cmd = EditComponentParametersCommand(
+            self.circuit_scene,
+            item,
+            old_params,  # type: ignore[arg-type]
+            new_params,  # type: ignore[arg-type]
+        )
+        self.circuit_scene.undo_stack.push(cmd)
+        PartDatabase.apply_part_to_component(comp, rec)
+        self._update_info_panel(item)
 
     def _update_status_counts(self) -> None:
         n_comp = len(self.circuit_scene.placed_items)
@@ -2925,13 +3044,19 @@ class MainWindow(QMainWindow):
     def _update_chip_edit_banner(self, defn: object) -> None:
         name = str(getattr(defn, "name", "Custom IC"))
         pins = getattr(defn, "pins", ())
-        self.chip_edit_breadcrumb.setText(
-            f"Main Circuit › Editing Custom Chip: {name} ({len(pins)} pins)"
+        self.chip_edit_breadcrumb.setText(f"Editing: {name} ({len(pins)}p)")
+        self.chip_edit_breadcrumb.setToolTip(
+            f"Editing Custom Chip: {name} ({len(pins)} pins). "
+            "Wire internal circuitry to Chip Pins below, then click Save & Return."
         )
         tp = get_theme_palette(self.theme)
         self.chip_edit_banner.setStyleSheet(
             f"QFrame#ChipEditBanner {{ background-color: {tp.panel_bg}; "
             f"border-bottom: 2px solid {tp.accent}; }}"
+        )
+        self.btn_chip_save_return.setStyleSheet(
+            f"background-color: {tp.accent}; color: #FFFFFF; font-weight: 700; "
+            f"border: 1px solid {tp.accent}; border-radius: 4px; padding: 3px 8px;"
         )
 
     def open_new_custom_chip_dialog(self) -> None:
@@ -2947,7 +3072,10 @@ class MainWindow(QMainWindow):
         """Snapshot the active schematic and open `definition` internals in-place."""
         import copy
         from circuitsim.components.chip_pin import ChipPin
-        from circuitsim.components.custom_chip import CustomChipDefinition
+        from circuitsim.components.custom_chip import (
+            CustomChipDefinition,
+            compute_chip_edit_pin_positions,
+        )
         from circuitsim.wiring.serializer import dict_to_document_v2
 
         if not isinstance(definition, CustomChipDefinition):
@@ -2964,6 +3092,8 @@ class MainWindow(QMainWindow):
         }
         self._chip_edit_stack.append(snapshot)
         self.palette_widget.set_chip_edit_mode(True)
+        if hasattr(self, "act_exit_chip_editor"):
+            self.act_exit_chip_editor.setEnabled(True)
 
         internal_data = definition.internal_circuit_data
         has_comps = isinstance(internal_data, dict) and bool(internal_data.get("components"))
@@ -2973,50 +3103,22 @@ class MainWindow(QMainWindow):
         else:
             self.circuit_scene.clear_schematic()
             pins = definition.sorted_pins()
-            left_pins = [p for p in pins if p.side == "left"]
-            right_pins = [p for p in pins if p.side == "right"]
-            top_pins = [p for p in pins if p.side == "top"]
-            bot_pins = [p for p in pins if p.side == "bottom"]
-            for idx, p in enumerate(left_pins):
-                y = (idx - (len(left_pins) - 1) / 2.0) * 60.0
+            n_left = sum(1 for p in pins if p.side == "left")
+            n_right = sum(1 for p in pins if p.side == "right")
+            n_rows = max(n_left, n_right, 1)
+            y_top = round(-((n_rows - 1) * 40.0) / 2.0 / 20.0) * 20.0
+            positions = compute_chip_edit_pin_positions(
+                pins,
+                definition.package_style,
+                x_left=-220.0,
+                x_right=220.0,
+                y_top=y_top,
+                y_step=40.0,
+            )
+            for p in pins:
+                gx, gy, rot = positions.get(p.pin_number, (-220.0, 0.0, 180))
                 it = self.circuit_scene.place_new_component(
-                    "chip_pin", QPointF(-220.0, round(y / 20.0) * 20.0), rotation_deg=180
-                )
-                if it is not None and isinstance(it.component, ChipPin):
-                    it.component.pin_number = p.pin_number
-                    it.component.pin_name = p.name
-                    it.component.side = p.side
-                    it.component.pin_order = p.order
-                    it.component.label = p.name
-                    it.update()
-            for idx, p in enumerate(right_pins):
-                y = (idx - (len(right_pins) - 1) / 2.0) * 60.0
-                it = self.circuit_scene.place_new_component(
-                    "chip_pin", QPointF(220.0, round(y / 20.0) * 20.0), rotation_deg=0
-                )
-                if it is not None and isinstance(it.component, ChipPin):
-                    it.component.pin_number = p.pin_number
-                    it.component.pin_name = p.name
-                    it.component.side = p.side
-                    it.component.pin_order = p.order
-                    it.component.label = p.name
-                    it.update()
-            for idx, p in enumerate(top_pins):
-                x = (idx - (len(top_pins) - 1) / 2.0) * 80.0
-                it = self.circuit_scene.place_new_component(
-                    "chip_pin", QPointF(round(x / 20.0) * 20.0, -180.0), rotation_deg=270
-                )
-                if it is not None and isinstance(it.component, ChipPin):
-                    it.component.pin_number = p.pin_number
-                    it.component.pin_name = p.name
-                    it.component.side = p.side
-                    it.component.pin_order = p.order
-                    it.component.label = p.name
-                    it.update()
-            for idx, p in enumerate(bot_pins):
-                x = (idx - (len(bot_pins) - 1) / 2.0) * 80.0
-                it = self.circuit_scene.place_new_component(
-                    "chip_pin", QPointF(round(x / 20.0) * 20.0, 180.0), rotation_deg=90
+                    "chip_pin", QPointF(gx, gy), rotation_deg=rot
                 )
                 if it is not None and isinstance(it.component, ChipPin):
                     it.component.pin_number = p.pin_number
@@ -3051,6 +3153,163 @@ class MainWindow(QMainWindow):
             it.component.label = it.component.pin_name
             it.update()
 
+    def apply_chip_pinout_update(
+        self,
+        new_def: object,
+        *,
+        reposition_wired: bool = False,
+    ) -> None:
+        """Synchronize active Chip Edit canvas pins cleanly with `new_def`."""
+        import copy
+        from circuitsim.components.chip_pin import ChipPin
+        from circuitsim.components.custom_chip import (
+            CustomChipDefinition,
+            compute_chip_edit_pin_positions,
+        )
+        from circuitsim.wiring.model import TerminalRef
+
+        if not self._chip_edit_stack or not isinstance(new_def, CustomChipDefinition):
+            return
+
+        self._chip_edit_stack[-1]["chip_def"] = copy.deepcopy(new_def)
+        keep_nums = {int(p.pin_number) for p in new_def.pins}
+
+        # 1. Remove deleted ChipPins (and detach any connected wires cleanly)
+        removed_items = [
+            it
+            for it in list(self.circuit_scene.placed_items)
+            if isinstance(it.component, ChipPin)
+            and int(it.component.pin_number) not in keep_nums
+        ]
+        if removed_items:
+            self.circuit_scene.clearSelection()
+            for it in removed_items:
+                it.setSelected(True)
+            self.circuit_scene.delete_selected(detach_unselected_wires=True)
+            self.circuit_scene.clearSelection()
+
+        # 2. Identify remaining pins & wired pins
+        wired_comp_names: set[str] = set()
+        for w in self.circuit_scene.wire_graph.wires:
+            if isinstance(w.end_a, TerminalRef):
+                wired_comp_names.add(w.end_a.component)
+            if isinstance(w.end_b, TerminalRef):
+                wired_comp_names.add(w.end_b.component)
+
+        internal_items = [
+            it for it in self.circuit_scene.placed_items
+            if not isinstance(it.component, ChipPin)
+        ]
+        remaining_pins = [
+            it for it in self.circuit_scene.placed_items
+            if isinstance(it.component, ChipPin)
+        ]
+
+        x_left = -220.0
+        x_right = 220.0
+        y_top = 0.0
+        if internal_items:
+            min_ix = min(it.pos().x() for it in internal_items)
+            max_ix = max(it.pos().x() for it in internal_items)
+            min_iy = min(it.pos().y() for it in internal_items)
+            x_left = min(-220.0, round((min_ix - 120.0) / 20.0) * 20.0)
+            x_right = max(220.0, round((max_ix + 120.0) / 20.0) * 20.0)
+            y_top = round(min_iy / 20.0) * 20.0
+        if not reposition_wired and remaining_pins:
+            kept_wired = [it for it in remaining_pins if it.component.name in wired_comp_names]
+            kept_left = [
+                it.pos().x() for it in kept_wired if getattr(it.component, "side", "left") == "left"
+            ]
+            kept_right = [
+                it.pos().x() for it in kept_wired if getattr(it.component, "side", "left") == "right"
+            ]
+            if kept_left:
+                x_left = min(x_left, round(min(kept_left) / 20.0) * 20.0)
+            if kept_right:
+                x_right = max(x_right, round(max(kept_right) / 20.0) * 20.0)
+            if kept_wired and not internal_items:
+                y_top = round(min(it.pos().y() for it in kept_wired) / 20.0) * 20.0
+        elif not internal_items:
+            n_left = sum(1 for p in new_def.pins if p.side == "left")
+            n_right = sum(1 for p in new_def.pins if p.side == "right")
+            n_rows = max(n_left, n_right, 1)
+            y_top = round(-((n_rows - 1) * 40.0) / 2.0 / 20.0) * 20.0
+
+        positions = compute_chip_edit_pin_positions(
+            new_def.sorted_pins(),
+            new_def.package_style,
+            x_left=x_left,
+            x_right=x_right,
+            y_top=y_top,
+            y_step=40.0,
+        )
+
+        # Track occupied kept-wired pin positions so unwired/new pins never collide with them
+        occupied: list[tuple[float, float]] = []
+        if not reposition_wired:
+            for it in remaining_pins:
+                if it.component.name in wired_comp_names:
+                    occupied.append((float(it.pos().x()), float(it.pos().y())))
+
+        def _free_slot(gx: float, gy: float, side: str) -> tuple[float, float]:
+            cx, cy = gx, gy
+            for _ in range(80):
+                if not any(abs(cx - ox) < 60.0 and abs(cy - oy) < 40.0 for ox, oy in occupied):
+                    return (cx, cy)
+                if side in ("top", "bottom"):
+                    cx += 80.0
+                else:
+                    cy += 40.0
+            return (cx, cy)
+
+        by_num = {
+            int(it.component.pin_number): it
+            for it in remaining_pins
+            if isinstance(it.component, ChipPin)
+        }
+        moved_wired_names: set[str] = set()
+
+        for spec in new_def.sorted_pins():
+            gx, gy, rot = positions.get(spec.pin_number, (x_left, y_top, 180))
+            existing = by_num.get(spec.pin_number)
+            if existing is not None and isinstance(existing.component, ChipPin):
+                existing.component.pin_name = spec.name
+                existing.component.side = spec.side
+                existing.component.pin_order = spec.order
+                existing.component.label = spec.name
+                existing.set_rotation_deg(rot)
+                is_wired = existing.component.name in wired_comp_names
+                if (not is_wired) or reposition_wired:
+                    tx, ty = _free_slot(gx, gy, spec.side)
+                    existing.setPos(QPointF(tx, ty))
+                    occupied.append((tx, ty))
+                    if is_wired:
+                        moved_wired_names.add(existing.component.name)
+                existing.update()
+            else:
+                tx, ty = _free_slot(gx, gy, spec.side)
+                placed = self.circuit_scene.place_new_component(
+                    "chip_pin", QPointF(tx, ty), rotation_deg=rot
+                )
+                if placed is not None and isinstance(placed.component, ChipPin):
+                    placed.component.pin_number = spec.pin_number
+                    placed.component.pin_name = spec.name
+                    placed.component.side = spec.side
+                    placed.component.pin_order = spec.order
+                    placed.component.label = spec.name
+                    placed.update()
+                    occupied.append((float(placed.pos().x()), float(placed.pos().y())))
+
+        if moved_wired_names:
+            new_graph = self.circuit_scene._update_graph_for_transformed_components(
+                self.circuit_scene.wire_graph,
+                moved_wired_names,
+            )
+            self.circuit_scene.set_wire_graph(new_graph)
+
+        self._update_chip_edit_banner(new_def)
+        self.circuit_view.zoom_to_fit()
+
     def _edit_chip_pinout_in_editor(self) -> None:
         from PySide6.QtWidgets import QDialog
         from circuitsim.components.chip_pin import ChipPin
@@ -3084,38 +3343,10 @@ class MainWindow(QMainWindow):
             )
         dlg = NewCustomChipDialog(definition=cur_def, theme=self.theme, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            new_def = dlg.build_definition()
-            self._chip_edit_stack[-1]["chip_def"] = new_def
-            by_num = {
-                int(it.component.pin_number): it
-                for it in self.circuit_scene.placed_items
-                if isinstance(it.component, ChipPin)
-            }
-            for idx, spec in enumerate(new_def.sorted_pins()):
-                if spec.pin_number in by_num:
-                    it = by_num[spec.pin_number]
-                    assert isinstance(it.component, ChipPin)
-                    it.component.pin_name = spec.name
-                    it.component.side = spec.side
-                    it.component.pin_order = spec.order
-                    it.component.label = spec.name
-                    it.update()
-                else:
-                    fx, fy = self.circuit_scene._find_nearest_free_grid_pos(
-                        "chip_pin", -220.0 if spec.side == "left" else 220.0, (idx - 1) * 40.0, 0
-                    )
-                    rot = 180 if spec.side == "left" else 0
-                    it = self.circuit_scene.place_new_component(
-                        "chip_pin", QPointF(fx, fy), rotation_deg=rot
-                    )
-                    if it is not None and isinstance(it.component, ChipPin):
-                        it.component.pin_number = spec.pin_number
-                        it.component.pin_name = spec.name
-                        it.component.side = spec.side
-                        it.component.pin_order = spec.order
-                        it.component.label = spec.name
-                        it.update()
-            self._update_chip_edit_banner(new_def)
+            self.apply_chip_pinout_update(
+                dlg.build_definition(),
+                reposition_wired=dlg.should_reposition_wired_pins(),
+            )
 
     def _restore_parent_after_chip_edit(self, snapshot: dict[str, object]) -> None:
         from circuitsim.wiring.serializer import CircuitDocumentV2
@@ -3123,6 +3354,8 @@ class MainWindow(QMainWindow):
         self.stop_simulation()
         self.palette_widget.set_chip_edit_mode(False)
         self.chip_edit_banner.hide()
+        if hasattr(self, "act_exit_chip_editor"):
+            self.act_exit_chip_editor.setEnabled(bool(self._chip_edit_stack))
 
         doc = snapshot["doc"]
         assert isinstance(doc, CircuitDocumentV2)

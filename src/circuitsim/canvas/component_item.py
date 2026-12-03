@@ -10,6 +10,7 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QFontMetrics,
+    QFontMetricsF,
     QPainter,
     QPainterPath,
     QPen,
@@ -1322,6 +1323,15 @@ class ComponentItem(QGraphicsObject):
             and getattr(self.component, "brightness", 0.0) > 0.0
         )
         pinout_vis = bool(getattr(self, "_pinout_overlay_enabled", False))
+        chip_pin_key = (
+            (
+                int(self.component.pin_number),
+                str(self.component.pin_name),
+                str(self.component.side),
+            )
+            if isinstance(self.component, ChipPin)
+            else None
+        )
         cache_key: tuple[object, ...] = (
             self.rotation_deg,
             self.flipped_h,
@@ -1337,6 +1347,7 @@ class ComponentItem(QGraphicsObject):
             is_over_led,
             bulb_lit,
             pinout_vis,
+            chip_pin_key,
         )
         if self._cached_bounds_key == cache_key and self._cached_bounding_rect is not None:
             return self._cached_bounding_rect
@@ -1362,6 +1373,9 @@ class ComponentItem(QGraphicsObject):
             rect = rect.united(QRectF(tx - 6.0, ty - 6.0, 12.0, 12.0))
 
         if not self.is_ghost:
+            if isinstance(self.component, ChipPin):
+                _ptxt, _fgeom, _trect, pin_bounds = self._chip_pin_geometry()
+                rect = rect.united(pin_bounds)
             lbl_rect, val_rect, text_align = self._upright_label_and_value_rects()
             font = QFont("Segoe UI", 8)
             font.setBold(True)
@@ -1548,6 +1562,129 @@ class ComponentItem(QGraphicsObject):
             painter.drawPolyline(QPolygonF(pts))
         painter.restore()
 
+    def _chip_pin_geometry(
+        self,
+    ) -> tuple[str, QPolygonF | QRectF, QRectF, QRectF]:
+        """Compute upright ChipPin text, flag shape, text rect (>=12 px clear of dot), and bounds."""
+        comp = self.component
+        assert isinstance(comp, ChipPin)
+        pin_text = f"{comp.pin_number}:{str(comp.pin_name or '').strip()[:12]}"
+        pin_font = QFont("Segoe UI", 8)
+        pin_font.setBold(True)
+        fm = QFontMetricsF(pin_font)
+        body_w = max(68.0, fm.horizontalAdvance(pin_text) + 22.0)
+
+        rot = int(self.rotation_deg) % 360
+        if self.flipped_h and rot in (0, 180):
+            rot = 180 if rot == 0 else 0
+
+        if rot == 180:
+            # Left edge pin: pointed tip at (0, 0) facing right; flag extends leftward [-body_w, 0]
+            poly = QPolygonF(
+                [
+                    QPointF(0.0, 0.0),
+                    QPointF(-10.0, -10.0),
+                    QPointF(-body_w, -10.0),
+                    QPointF(-body_w, 10.0),
+                    QPointF(-10.0, 10.0),
+                ]
+            )
+            text_rect = QRectF(-body_w + 4.0, -10.0, body_w - 16.0, 20.0)
+            bounds_rect = QRectF(-body_w - 5.0, -15.0, body_w + 11.0, 30.0)
+        elif rot == 270:
+            # Top edge pin: terminal at (0, 0) facing down; horizontal badge above
+            poly = QRectF(-body_w / 2.0, -32.0, body_w, 20.0)
+            text_rect = QRectF(-body_w / 2.0 + 4.0, -32.0, body_w - 8.0, 20.0)
+            bounds_rect = QRectF(-body_w / 2.0 - 5.0, -37.0, body_w + 10.0, 44.0)
+        elif rot == 90:
+            # Bottom edge pin: terminal at (0, 0) facing up; horizontal badge below
+            poly = QRectF(-body_w / 2.0, 12.0, body_w, 20.0)
+            text_rect = QRectF(-body_w / 2.0 + 4.0, 12.0, body_w - 8.0, 20.0)
+            bounds_rect = QRectF(-body_w / 2.0 - 5.0, -6.0, body_w + 10.0, 44.0)
+        else:
+            # Right edge pin (rot == 0): pointed tip at (0, 0) facing left; flag extends [0, body_w]
+            poly = QPolygonF(
+                [
+                    QPointF(0.0, 0.0),
+                    QPointF(10.0, -10.0),
+                    QPointF(body_w, -10.0),
+                    QPointF(body_w, 10.0),
+                    QPointF(10.0, 10.0),
+                ]
+            )
+            text_rect = QRectF(12.0, -10.0, body_w - 16.0, 20.0)
+            bounds_rect = QRectF(-6.0, -15.0, body_w + 11.0, 30.0)
+
+        return (pin_text, poly, text_rect, bounds_rect)
+
+    def _paint_chip_pin(
+        self,
+        painter: QPainter,
+        palette: ThemePalette,
+    ) -> None:
+        """Render non-ghost ChipPin upright with zero overlap between dot (0,0) and text."""
+        pin_text, shape, text_rect, _bounds = self._chip_pin_geometry()
+        rot = int(self.rotation_deg) % 360
+
+        painter.save()
+        fill_str = str(palette.symbol_fill).strip()
+        fill_ok = fill_str.lower() not in ("", "none", "transparent")
+        body_brush = QBrush(QColor(fill_str)) if fill_ok else Qt.BrushStyle.NoBrush
+
+        # Selection / diagnostic highlight
+        if self.diagnostic_severity == "error":
+            painter.setPen(QPen(QColor("#FF5252"), 2.0, Qt.PenStyle.SolidLine))
+            painter.setBrush(QBrush(QColor(255, 82, 82, 32)))
+        elif self.diagnostic_severity == "warning":
+            painter.setPen(QPen(QColor("#FFA726"), 1.8, Qt.PenStyle.DashLine))
+            painter.setBrush(QBrush(QColor(255, 167, 38, 28)))
+        elif self.isSelected():
+            painter.setPen(QPen(QColor(palette.selection_accent), 1.6, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+        else:
+            painter.setPen(Qt.PenStyle.NoPen)
+
+        if self.diagnostic_severity or self.isSelected():
+            if isinstance(shape, QRectF):
+                painter.drawRoundedRect(shape.adjusted(-3.0, -3.0, 3.0, 3.0), 4.0, 4.0)
+            else:
+                painter.drawRoundedRect(shape.boundingRect().adjusted(-3.0, -3.0, 3.0, 3.0), 4.0, 4.0)
+
+        stroke_col = palette.symbol_stroke
+        if self.diagnostic_severity == "error":
+            stroke_col = "#FF6B6B"
+        elif self.diagnostic_severity == "warning":
+            stroke_col = "#FFA726"
+
+        pen = QPen(QColor(stroke_col), 1.8)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(body_brush)
+
+        if isinstance(shape, QRectF):
+            lead_y = -12.0 if rot == 270 else 12.0
+            painter.drawLine(QPointF(0.0, 0.0), QPointF(0.0, lead_y))
+            painter.drawRoundedRect(shape, 3.0, 3.0)
+        else:
+            painter.drawPolygon(shape)
+
+        # Terminal dot strictly at (0, 0), outside text_rect by >= 12 px
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(QColor(palette.symbol_pin)))
+        painter.drawEllipse(QPointF(0.0, 0.0), 3.0, 3.0)
+
+        pin_font = QFont("Segoe UI", 8)
+        pin_font.setBold(True)
+        painter.setFont(pin_font)
+        painter.setPen(QColor(palette.label_text))
+        painter.drawText(
+            text_rect,
+            int(Qt.AlignmentFlag.AlignCenter),
+            pin_text,
+        )
+        painter.restore()
+
     def _paint_custom_chip_markings(
         self,
         painter: QPainter,
@@ -1691,68 +1828,74 @@ class ComponentItem(QGraphicsObject):
         if self.rotation_deg:
             painter.rotate(float(self.rotation_deg))
 
-        if self.is_ghost:
-            pen = QPen(QColor(palette.ghost_tint), 1.5, Qt.PenStyle.DashLine)
-            painter.setPen(pen)
-            painter.drawRoundedRect(body_rect.adjusted(-3, -3, 3, 3), 4.0, 4.0)
-        elif self.diagnostic_severity == "error":
-            err_col = QColor("#FF5252")
-            fill_col = QColor(255, 82, 82, 32)
-            painter.setPen(QPen(err_col, 2.0, Qt.PenStyle.SolidLine))
-            painter.setBrush(QBrush(fill_col))
-            painter.drawRoundedRect(body_rect.adjusted(-3, -3, 3, 3), 5.0, 5.0)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-        elif self.diagnostic_severity == "warning":
-            warn_col = QColor("#FFA726")
-            fill_col = QColor(255, 167, 38, 28)
-            painter.setPen(QPen(warn_col, 1.8, Qt.PenStyle.DashLine))
-            painter.setBrush(QBrush(fill_col))
-            painter.drawRoundedRect(body_rect.adjusted(-3, -3, 3, 3), 5.0, 5.0)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-        elif self.isSelected():
-            pen = QPen(QColor(palette.selection_accent), 1.5, Qt.PenStyle.DashLine)
-            painter.setPen(pen)
-            painter.drawRoundedRect(body_rect.adjusted(-3, -3, 3, 3), 4.0, 4.0)
+        is_upright_chip_pin = isinstance(self.component, ChipPin) and not self.is_ghost
+        if is_upright_chip_pin:
+            painter.restore()
+            self._paint_chip_pin(painter, palette)
+            painter.save()
+        else:
+            if self.is_ghost:
+                pen = QPen(QColor(palette.ghost_tint), 1.5, Qt.PenStyle.DashLine)
+                painter.setPen(pen)
+                painter.drawRoundedRect(body_rect.adjusted(-3, -3, 3, 3), 4.0, 4.0)
+            elif self.diagnostic_severity == "error":
+                err_col = QColor("#FF5252")
+                fill_col = QColor(255, 82, 82, 32)
+                painter.setPen(QPen(err_col, 2.0, Qt.PenStyle.SolidLine))
+                painter.setBrush(QBrush(fill_col))
+                painter.drawRoundedRect(body_rect.adjusted(-3, -3, 3, 3), 5.0, 5.0)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+            elif self.diagnostic_severity == "warning":
+                warn_col = QColor("#FFA726")
+                fill_col = QColor(255, 167, 38, 28)
+                painter.setPen(QPen(warn_col, 1.8, Qt.PenStyle.DashLine))
+                painter.setBrush(QBrush(fill_col))
+                painter.drawRoundedRect(body_rect.adjusted(-3, -3, 3, 3), 5.0, 5.0)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+            elif self.isSelected():
+                pen = QPen(QColor(palette.selection_accent), 1.5, Qt.PenStyle.DashLine)
+                painter.setPen(pen)
+                painter.drawRoundedRect(body_rect.adjusted(-3, -3, 3, 3), 4.0, 4.0)
 
-        stroke_col = palette.ghost_tint if self.is_ghost else palette.symbol_stroke
-        if self.diagnostic_severity == "error" and not self.is_ghost:
-            stroke_col = "#FF6B6B"
-        elif self.diagnostic_severity == "warning" and not self.is_ghost:
-            stroke_col = "#FFA726"
+            stroke_col = palette.ghost_tint if self.is_ghost else palette.symbol_stroke
+            if self.diagnostic_severity == "error" and not self.is_ghost:
+                stroke_col = "#FF6B6B"
+            elif self.diagnostic_severity == "warning" and not self.is_ghost:
+                stroke_col = "#FFA726"
 
-        lever_arg = (
-            self._lever_angle_deg
-            if isinstance(self.component, Switch)
-            else None
-        )
-        wiper_arg = (
-            self.component.alpha
-            if isinstance(self.component, Potentiometer)
-            else None
-        )
-        fill_col = (
-            palette.symbol_fill
-            if (not self.is_ghost and str(palette.symbol_fill).strip().lower() not in ("", "none", "transparent"))
-            else None
-        )
-        self.symbol_library.paint_symbol(
-            painter,
-            self.component.component_type,
-            state=self.symbol_state,
-            stroke_color=stroke_col,
-            fill_color=fill_col,
-            show_terminals=True,
-            terminal_color=palette.symbol_pin,
-            lever_angle_deg=lever_arg,
-            wiper_alpha=wiper_arg,
-            rotation_deg=self.rotation_deg,
-            flipped_h=self.flipped_h,
-            metadata_override=(
-                self.metadata
-                if isinstance(self.component, (CustomMacroBlock, CustomChip))
+            lever_arg = (
+                self._lever_angle_deg
+                if isinstance(self.component, Switch)
                 else None
-            ),
-        )
+            )
+            wiper_arg = (
+                self.component.alpha
+                if isinstance(self.component, Potentiometer)
+                else None
+            )
+            fill_col = (
+                palette.symbol_fill
+                if (not self.is_ghost and str(palette.symbol_fill).strip().lower() not in ("", "none", "transparent"))
+                else None
+            )
+            self.symbol_library.paint_symbol(
+                painter,
+                self.component.component_type,
+                state=self.symbol_state,
+                stroke_color=stroke_col,
+                fill_color=fill_col,
+                show_terminals=True,
+                terminal_color=palette.symbol_pin,
+                lever_angle_deg=lever_arg,
+                wiper_alpha=wiper_arg,
+                rotation_deg=self.rotation_deg,
+                flipped_h=self.flipped_h,
+                metadata_override=(
+                    self.metadata
+                    if isinstance(self.component, (CustomMacroBlock, CustomChip))
+                    else None
+                ),
+            )
         if isinstance(self.component, CustomChip) and not self.is_ghost:
             self._paint_custom_chip_markings(painter, self.component, palette)
         if isinstance(self.component, SevenSegDisplay) and not self.is_ghost:
@@ -1831,17 +1974,6 @@ class ComponentItem(QGraphicsObject):
                     painter.fillRect(lbl_plate, QColor(palette.canvas_bg))
                 painter.setPen(QColor(palette.label_text))
                 painter.drawText(lbl_rect, text_align, lbl_text)
-
-            if isinstance(self.component, ChipPin) and not self.is_ghost:
-                pin_font = QFont("Segoe UI", 8)
-                pin_font.setBold(True)
-                painter.setFont(pin_font)
-                painter.setPen(QColor(palette.label_text))
-                painter.drawText(
-                    QRectF(-12.0, -9.0, 40.0, 18.0),
-                    Qt.AlignmentFlag.AlignCenter,
-                    f"{self.component.pin_number}:{self.component.pin_name[:5]}",
-                )
 
             if (
                 self.component.show_value

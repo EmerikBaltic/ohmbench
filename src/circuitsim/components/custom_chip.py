@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass, field
 import re
-from typing import Any
+from typing import Any, Sequence
 
 from circuitsim.components.base import Component, ComponentParameter
 from circuitsim.components.chip_pin import VALID_CHIP_PIN_SIDES
@@ -73,6 +73,78 @@ def make_default_dip_pins(pin_count: int) -> tuple[ChipPinSpec, ...]:
             ChipPinSpec(pin_number=pin_num, name=f"P{pin_num}", side="right", order=j)
         )
     return tuple(sorted(specs, key=lambda p: p.pin_number))
+
+
+def _snap_grid_20(val: float) -> float:
+    return round(float(val) / 20.0) * 20.0
+
+
+def compute_chip_edit_pin_positions(
+    pins: Sequence[ChipPinSpec],
+    package_style: str = "dip",
+    x_left: float = -220.0,
+    x_right: float = 220.0,
+    y_top: float = 0.0,
+    y_step: float = 40.0,
+) -> dict[int, tuple[float, float, int]]:
+    """Compute exact `20 px` grid-snapped `(x, y, rotation_deg)` slots for Chip Edit pins.
+
+    - Left pins: top-to-bottom starting at `(x_left, y_top)`, rotation `180` (dot faces right).
+    - Right pins: aligned directly opposite left starting at SAME `y_top`, rotation `0`
+      (dot faces left). In `"dip"` mode, right pins are ordered bottom-to-top
+      (descending `pin_number` top-to-bottom) matching physical DIP packages.
+    - Top & bottom pins (`"custom"`): spaced horizontally (`80 px`) above/below body.
+    """
+    style = str(package_style or "dip").strip().lower()
+    xl = _snap_grid_20(x_left)
+    xr = _snap_grid_20(x_right)
+    yt = _snap_grid_20(y_top)
+    step = max(20.0, _snap_grid_20(y_step))
+
+    by_side: dict[str, list[ChipPinSpec]] = {
+        "left": [],
+        "right": [],
+        "top": [],
+        "bottom": [],
+    }
+    for p in pins:
+        s = str(getattr(p, "side", "left") or "left").strip().lower()
+        by_side[s if s in by_side else "left"].append(p)
+
+    if style == "dip":
+        by_side["left"].sort(key=lambda p: int(p.pin_number))
+        by_side["right"].sort(key=lambda p: int(p.pin_number), reverse=True)
+    else:
+        by_side["left"].sort(key=lambda p: (int(p.order), int(p.pin_number)))
+        by_side["right"].sort(key=lambda p: (int(p.order), int(p.pin_number)))
+    by_side["top"].sort(key=lambda p: (int(p.order), int(p.pin_number)))
+    by_side["bottom"].sort(key=lambda p: (int(p.order), int(p.pin_number)))
+
+    out: dict[int, tuple[float, float, int]] = {}
+    for row_idx, p in enumerate(by_side["left"]):
+        out[int(p.pin_number)] = (xl, _snap_grid_20(yt + row_idx * step), 180)
+    for row_idx, p in enumerate(by_side["right"]):
+        out[int(p.pin_number)] = (xr, _snap_grid_20(yt + row_idx * step), 0)
+
+    n_rows = max(len(by_side["left"]), len(by_side["right"]), 1)
+    y_bot_pin = yt + (n_rows - 1) * step
+    center_x = _snap_grid_20((xl + xr) * 0.5)
+
+    n_top = len(by_side["top"])
+    if n_top > 0:
+        y_top_row = _snap_grid_20(yt - 60.0)
+        for idx, p in enumerate(by_side["top"]):
+            gx = _snap_grid_20(center_x + (idx - (n_top - 1) / 2.0) * 80.0)
+            out[int(p.pin_number)] = (gx, y_top_row, 270)
+
+    n_bot = len(by_side["bottom"])
+    if n_bot > 0:
+        y_bot_row = _snap_grid_20(y_bot_pin + 60.0)
+        for idx, p in enumerate(by_side["bottom"]):
+            gx = _snap_grid_20(center_x + (idx - (n_bot - 1) / 2.0) * 80.0)
+            out[int(p.pin_number)] = (gx, y_bot_row, 90)
+
+    return out
 
 
 @dataclass

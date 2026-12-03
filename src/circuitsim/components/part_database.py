@@ -75,6 +75,7 @@ class PartRecord:
     ratings: dict[str, float] = field(default_factory=dict)
     extra_attrs: dict[str, Any] = field(default_factory=dict)
     source: str = "builtin"  # "builtin" | "user"
+    source_ref: str = ""
 
     @property
     def type_display_name(self) -> str:
@@ -144,6 +145,8 @@ class PartRecord:
         }
         if self.extra_attrs:
             out["extra_attrs"] = dict(self.extra_attrs)
+        if self.source_ref:
+            out["source_ref"] = self.source_ref
         return out
 
     @classmethod
@@ -168,12 +171,16 @@ class PartRecord:
         src = str(raw.get("source") or default_source).strip().lower()
         if src not in ("builtin", "user"):
             src = default_source
+        mfg_str = str(raw.get("manufacturer") or "").strip()
+        src_ref = str(raw.get("source_ref") or "").strip()
+        if not src_ref and src == "builtin":
+            src_ref = f"{mfg_str} {part_num} Datasheet".strip()
 
         return cls(
             part_number=part_num,
             component_type=comp_type,
             category=str(raw.get("category") or "Semiconductors").strip(),
-            manufacturer=str(raw.get("manufacturer") or "").strip(),
+            manufacturer=mfg_str,
             package=str(raw.get("package") or "").strip(),
             polarity_or_subtype=str(raw.get("polarity_or_subtype") or "").strip(),
             summary=str(raw.get("summary") or "").strip(),
@@ -182,6 +189,7 @@ class PartRecord:
             ratings={str(k): float(v) for k, v in ratings_raw.items()},
             extra_attrs=dict(extra_raw),
             source=src,
+            source_ref=src_ref,
         )
 
 
@@ -329,25 +337,16 @@ class PartDatabase:
         self, record: PartRecord, pack_name: str = "user_parts.json"
     ) -> Path:
         """Persist `record` into a user JSON pack under `self.user_dir` and reload."""
+        return self.save_user_parts_batch([record], pack_name=pack_name)
+
+    def save_user_parts_batch(
+        self, records: Sequence[PartRecord], pack_name: str = "user_parts.json"
+    ) -> Path:
+        """Persist multiple `PartRecord` items cleanly in one JSON write and reload once."""
         udir = self.user_dir
         udir.mkdir(parents=True, exist_ok=True)
         fname = pack_name if pack_name.endswith(".json") else f"{pack_name}.json"
         target = udir / fname
-
-        user_rec = PartRecord(
-            part_number=record.part_number,
-            component_type=record.component_type,
-            category=record.category or "Semiconductors",
-            manufacturer=record.manufacturer,
-            package=record.package,
-            polarity_or_subtype=record.polarity_or_subtype,
-            summary=record.summary,
-            tags=record.tags,
-            parameters=dict(record.parameters),
-            ratings=dict(record.ratings),
-            extra_attrs=dict(record.extra_attrs),
-            source="user",
-        )
 
         existing: list[PartRecord] = []
         if target.is_file():
@@ -356,16 +355,34 @@ class PartDatabase:
             except Exception:
                 existing = []
 
-        updated = [
-            r
-            for r in existing
-            if not (
-                r.part_number == user_rec.part_number
-                and r.component_type == user_rec.component_type
-            )
+        merged: dict[tuple[str, str], PartRecord] = {
+            (r.component_type, r.part_number): r for r in existing
+        }
+        order: list[tuple[str, str]] = [
+            (r.component_type, r.part_number) for r in existing
         ]
-        updated.append(user_rec)
-        self.export_parts_json(updated, target)
+        for rec in records:
+            user_rec = PartRecord(
+                part_number=rec.part_number,
+                component_type=rec.component_type,
+                category=rec.category or "Semiconductors",
+                manufacturer=rec.manufacturer,
+                package=rec.package,
+                polarity_or_subtype=rec.polarity_or_subtype,
+                summary=rec.summary,
+                tags=rec.tags,
+                parameters=dict(rec.parameters),
+                ratings=dict(rec.ratings),
+                extra_attrs=dict(rec.extra_attrs),
+                source="user",
+                source_ref=rec.source_ref,
+            )
+            key = (user_rec.component_type, user_rec.part_number)
+            if key not in merged:
+                order.append(key)
+            merged[key] = user_rec
+
+        self.export_parts_json([merged[k] for k in order], target)
         self.reload()
         return target
 

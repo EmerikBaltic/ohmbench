@@ -198,10 +198,16 @@ def build_custom_chip_metadata(
     max_name_len = max((len(str(getattr(p, "name", ""))) for p in pins), default=2)
 
     if style == "dip":
-        n_total = len(pins)
-        n_left = (n_total + 1) // 2 if n_total > 1 else 1
-        left_pins = pins[:n_left]
-        right_pins = list(reversed(pins[n_left:]))  # Bottom-to-top for DIP numbering
+        explicit_left = [p for p in pins if str(getattr(p, "side", "")).lower() == "left"]
+        explicit_right = [p for p in pins if str(getattr(p, "side", "")).lower() == "right"]
+        if explicit_left and explicit_right and (len(explicit_left) + len(explicit_right) == len(pins)):
+            left_pins = sorted(explicit_left, key=lambda p: int(p.pin_number))
+            right_pins = sorted(explicit_right, key=lambda p: int(p.pin_number), reverse=True)
+        else:
+            n_total = len(pins)
+            n_left = (n_total + 1) // 2 if n_total > 1 else 1
+            left_pins = pins[:n_left]
+            right_pins = list(reversed(pins[n_left:]))  # Bottom-to-top for DIP numbering
         left_ys = _chip_side_int_coords(len(left_pins))
         right_ys = _chip_side_int_coords(len(right_pins))
         max_abs_y = max(

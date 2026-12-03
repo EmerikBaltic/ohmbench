@@ -248,14 +248,13 @@ class SymbolLibrary:
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
             painter.setBrush(body_brush)
-            painter.drawLine(QPointF(-20.0, 0.0), QPointF(-8.0, 0.0))
             port_poly = QPolygonF(
                 [
-                    QPointF(-8.0, -9.0),
-                    QPointF(22.0, -9.0),
-                    QPointF(28.0, 0.0),
-                    QPointF(22.0, 9.0),
-                    QPointF(-8.0, 9.0),
+                    QPointF(0.0, 0.0),
+                    QPointF(10.0, -10.0),
+                    QPointF(42.0, -10.0),
+                    QPointF(42.0, 10.0),
+                    QPointF(10.0, 10.0),
                 ]
             )
             painter.drawPolygon(port_poly)

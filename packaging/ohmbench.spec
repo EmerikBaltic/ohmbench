@@ -27,6 +27,7 @@ a = Analysis(
         "circuitsim.scope.dso_engine",
         "circuitsim.engine.subcircuit_flattener",
         "circuitsim.engine.subcircuit_extractor",
+        "circuitsim.engine.part_verifier",
         "circuitsim.app.dso_panel",
         "circuitsim.dialogs.part_picker_dialog",
         "circuitsim.dialogs.custom_chip_dialog",

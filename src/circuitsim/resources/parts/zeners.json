@@ -337,6 +337,84 @@
       "tags": ["zener", "diode", "eu", "15v", "do35"],
       "parameters": {"v_z": 15.0, "i_s": 1.0e-12, "n": 1.15, "r_s": 15.0, "max_power_w": 0.5},
       "ratings": {"v_z": 15.0, "v_max": 15.0, "i_z_max": 0.03, "i_max": 0.03, "p_max": 0.5}
+    },
+    {
+      "part_number": "BZX84C3V3",
+      "component_type": "zener_diode",
+      "category": "Semiconductors",
+      "manufacturer": "Nexperia / Vishay",
+      "package": "SOT-23",
+      "polarity_or_subtype": "SMD Zener (3.3 V)",
+      "summary": "SMD 250 mW / 3.3 V Zener clamp & reference diode",
+      "tags": ["zener", "diode", "smd", "sot23", "3.3v"],
+      "parameters": {"v_z": 3.3, "i_s": 1.0e-12, "n": 1.15, "r_s": 10.0, "max_power_w": 0.25},
+      "ratings": {"v_z": 3.3, "v_max": 3.3, "i_z_max": 0.07, "i_max": 0.07, "p_max": 0.25},
+      "source_ref": "Nexperia BZX84-C3V3 Datasheet"
+    },
+    {
+      "part_number": "BZX84C5V1",
+      "component_type": "zener_diode",
+      "category": "Semiconductors",
+      "manufacturer": "Nexperia / Vishay",
+      "package": "SOT-23",
+      "polarity_or_subtype": "SMD Zener (5.1 V)",
+      "summary": "SMD 250 mW / 5.1 V Zener protection & reference diode",
+      "tags": ["zener", "diode", "smd", "sot23", "5.1v"],
+      "parameters": {"v_z": 5.1, "i_s": 1.0e-12, "n": 1.15, "r_s": 7.0, "max_power_w": 0.25},
+      "ratings": {"v_z": 5.1, "v_max": 5.1, "i_z_max": 0.045, "i_max": 0.045, "p_max": 0.25},
+      "source_ref": "Nexperia BZX84-C5V1 Datasheet"
+    },
+    {
+      "part_number": "BZX84C12",
+      "component_type": "zener_diode",
+      "category": "Semiconductors",
+      "manufacturer": "Nexperia / Vishay",
+      "package": "SOT-23",
+      "polarity_or_subtype": "SMD Zener (12 V)",
+      "summary": "SMD 250 mW / 12 V gate-clamp Zener diode",
+      "tags": ["zener", "diode", "smd", "sot23", "12v"],
+      "parameters": {"v_z": 12.0, "i_s": 1.0e-12, "n": 1.15, "r_s": 10.0, "max_power_w": 0.25},
+      "ratings": {"v_z": 12.0, "v_max": 12.0, "i_z_max": 0.02, "i_max": 0.02, "p_max": 0.25},
+      "source_ref": "Nexperia BZX84-C12 Datasheet"
+    },
+    {
+      "part_number": "1N5226B",
+      "component_type": "zener_diode",
+      "category": "Semiconductors",
+      "manufacturer": "ON Semi / Vishay",
+      "package": "DO-35",
+      "polarity_or_subtype": "500 mW Zener (US 3.3 V)",
+      "summary": "US 500 mW / 3.3 V glass Zener reference diode",
+      "tags": ["zener", "diode", "us", "do35", "3.3v"],
+      "parameters": {"v_z": 3.3, "i_s": 1.0e-12, "n": 1.18, "r_s": 11.0, "max_power_w": 0.5},
+      "ratings": {"v_z": 3.3, "v_max": 3.3, "i_z_max": 0.13, "i_max": 0.13, "p_max": 0.5},
+      "source_ref": "ON Semi 1N5226B Datasheet"
+    },
+    {
+      "part_number": "1N5231B",
+      "component_type": "zener_diode",
+      "category": "Semiconductors",
+      "manufacturer": "ON Semi / Vishay",
+      "package": "DO-35",
+      "polarity_or_subtype": "500 mW Zener (US 5.1 V)",
+      "summary": "US 500 mW / 5.1 V glass Zener reference diode",
+      "tags": ["zener", "diode", "us", "do35", "5.1v"],
+      "parameters": {"v_z": 5.1, "i_s": 1.0e-12, "n": 1.18, "r_s": 7.5, "max_power_w": 0.5},
+      "ratings": {"v_z": 5.1, "v_max": 5.1, "i_z_max": 0.088, "i_max": 0.088, "p_max": 0.5},
+      "source_ref": "ON Semi 1N5231B Datasheet"
+    },
+    {
+      "part_number": "1N5242B",
+      "component_type": "zener_diode",
+      "category": "Semiconductors",
+      "manufacturer": "ON Semi / Vishay",
+      "package": "DO-35",
+      "polarity_or_subtype": "500 mW Zener (US 12 V)",
+      "summary": "US 500 mW / 12 V glass Zener reference diode",
+      "tags": ["zener", "diode", "us", "do35", "12v"],
+      "parameters": {"v_z": 12.0, "i_s": 1.0e-12, "n": 1.18, "r_s": 10.0, "max_power_w": 0.5},
+      "ratings": {"v_z": 12.0, "v_max": 12.0, "i_z_max": 0.038, "i_max": 0.038, "p_max": 0.5},
+      "source_ref": "ON Semi 1N5242B Datasheet"
     }
   ]
 }

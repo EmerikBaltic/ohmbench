@@ -195,7 +195,36 @@
       "tags": ["led", "power", "white", "1w"],
       "parameters": {"forward_voltage": 3.3, "rated_current": 0.35, "max_current": 0.5},
       "ratings": {"v_max": 5.0, "i_max": 0.5, "p_max": 1.65, "v_f": 3.3},
-      "extra_attrs": {"color_name": "White", "color": "#FFFFFF", "max_reverse_v": 5.0}
+      "extra_attrs": {"color_name": "White", "color": "#FFFFFF", "max_reverse_v": 5.0},
+      "source_ref": "Lumileds Luxeon 1W Datasheet"
+    },
+    {
+      "part_number": "SMD 0603 Red",
+      "component_type": "led",
+      "category": "Semiconductors",
+      "manufacturer": "Wurth Elektronik",
+      "package": "SMD 0603",
+      "polarity_or_subtype": "SMD AlInGaP Red (630 nm)",
+      "summary": "Compact 0603 SMD Red PCB status LED (Vf≈2.0 V @ 20 mA)",
+      "tags": ["led", "smd", "0603", "red"],
+      "parameters": {"forward_voltage": 2.0, "rated_current": 0.02, "max_current": 0.03},
+      "ratings": {"v_max": 5.0, "i_max": 0.03, "p_max": 0.075, "v_f": 2.0},
+      "extra_attrs": {"color_name": "Red", "color": "#FF3B30", "max_reverse_v": 5.0},
+      "source_ref": "Wurth WL-SMCW 0603 Red Datasheet"
+    },
+    {
+      "part_number": "SMD 0603 Green",
+      "component_type": "led",
+      "category": "Semiconductors",
+      "manufacturer": "Wurth Elektronik",
+      "package": "SMD 0603",
+      "polarity_or_subtype": "SMD GaP Green (570 nm)",
+      "summary": "Compact 0603 SMD Green power-good indicator LED (Vf≈2.1 V @ 20 mA)",
+      "tags": ["led", "smd", "0603", "green"],
+      "parameters": {"forward_voltage": 2.1, "rated_current": 0.02, "max_current": 0.03},
+      "ratings": {"v_max": 5.0, "i_max": 0.03, "p_max": 0.075, "v_f": 2.1},
+      "extra_attrs": {"color_name": "Green", "color": "#34C759", "max_reverse_v": 5.0},
+      "source_ref": "Wurth WL-SMCW 0603 Green Datasheet"
     }
   ]
 }

@@ -335,3 +335,122 @@ def format_engineering_value(
     if unit_part:
         return f"{formatted_num} {unit_part}"
     return formatted_num
+
+
+def parse_engineering_expression(text: str | float | int) -> float:
+    """Parse an engineering value OR safe arithmetic expression (no `eval()`).
+
+    Supports `+`, `-`, `*`, `/`, parentheses, and engineering prefixes on any operand,
+    e.g. ``"4.7k"``, ``"1000 + 500"``, ``"10k / 2"``, ``"(5 + 3) * 1k"``.
+    """
+    if isinstance(text, (int, float)) and not isinstance(text, bool):
+        return parse_engineering_value(text)
+    if not isinstance(text, str):
+        return parse_engineering_value(text)  # type: ignore[arg-type]
+
+    cleaned = text.strip()
+    if not cleaned:
+        raise ValueError(f"Couldn't read empty value. {_READABLE_HELP_HINT}")
+
+    # Fast path for plain scalar engineering values (including negative values)
+    try:
+        return parse_engineering_value(cleaned)
+    except ValueError:
+        pass
+
+    # Tokenize into numbers/engineering literals and arithmetic operators
+    tokens: list[tuple[str, str]] = []
+    i = 0
+    n = len(cleaned)
+    while i < n:
+        ch = cleaned[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch in "()+-*/":
+            tokens.append(("OP", ch))
+            i += 1
+            continue
+        start = i
+        while i < n:
+            c = cleaned[i]
+            if c in "()*/":
+                break
+            if c in "+-":
+                # Preserve exponent sign in scientific notation (e.g. 1e-6, 2.5E+3)
+                prev_c = cleaned[i - 1] if i > start else ""
+                has_digit = any(d.isdigit() for d in cleaned[start:i])
+                if prev_c in ("e", "E") and has_digit:
+                    i += 1
+                    continue
+                break
+            i += 1
+        atom = cleaned[start:i].strip()
+        if not atom:
+            raise ValueError(f"Couldn't parse expression {cleaned!r}.")
+        tokens.append(("VAL", atom))
+
+    if not tokens:
+        raise ValueError(f"Couldn't read empty value. {_READABLE_HELP_HINT}")
+
+    pos = 0
+
+    def _peek() -> tuple[str, str] | None:
+        return tokens[pos] if pos < len(tokens) else None
+
+    def _consume() -> tuple[str, str]:
+        nonlocal pos
+        tok = tokens[pos]
+        pos += 1
+        return tok
+
+    def _parse_expr() -> float:
+        val = _parse_term()
+        while (tok := _peek()) is not None and tok[0] == "OP" and tok[1] in ("+", "-"):
+            op = _consume()[1]
+            rhs = _parse_term()
+            val = val + rhs if op == "+" else val - rhs
+        return val
+
+    def _parse_term() -> float:
+        val = _parse_factor()
+        while (tok := _peek()) is not None and tok[0] == "OP" and tok[1] in ("*", "/"):
+            op = _consume()[1]
+            rhs = _parse_factor()
+            if op == "*":
+                val *= rhs
+            else:
+                if abs(rhs) == 0.0:
+                    raise ValueError("Division by zero in expression.")
+                val /= rhs
+        return val
+
+    def _parse_factor() -> float:
+        tok = _peek()
+        if tok is None:
+            raise ValueError(f"Unexpected end of expression {cleaned!r}.")
+        if tok == ("OP", "+"):
+            _consume()
+            return _parse_factor()
+        if tok == ("OP", "-"):
+            _consume()
+            return -_parse_factor()
+        if tok == ("OP", "("):
+            _consume()
+            inner = _parse_expr()
+            end_tok = _peek()
+            if end_tok != ("OP", ")"):
+                raise ValueError(f"Unmatched '(' in expression {cleaned!r}.")
+            _consume()
+            return inner
+        if tok[0] == "VAL":
+            _consume()
+            return parse_engineering_value(tok[1])
+        raise ValueError(f"Unexpected token {tok[1]!r} in expression {cleaned!r}.")
+
+    result = _parse_expr()
+    if pos != len(tokens):
+        raise ValueError(f"Unexpected trailing token in expression {cleaned!r}.")
+    if not math.isfinite(result):
+        raise ValueError(f"Expression {cleaned!r} did not evaluate to a finite value.")
+    return float(result)

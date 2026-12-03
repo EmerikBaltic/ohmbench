@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +34,10 @@ from circuitsim.components.part_database import (
     get_default_part_database,
 )
 from circuitsim.dialogs.value_parser import format_engineering_value, parse_engineering_value
-from circuitsim.io.spice_model_importer import parse_spice_model_text
+from circuitsim.io.spice_model_importer import (
+    import_spice_library_file,
+    parse_spice_model_text,
+)
 
 _TYPE_FILTER_OPTIONS: tuple[tuple[str, str | None], ...] = (
     ("All Families", None),
@@ -367,6 +371,9 @@ class PickPartDialog(QDialog):
         action_bar = QHBoxLayout()
         action_bar.setSpacing(6)
         self.btn_import_spice = QPushButton("+ Import SPICE .model...", self)
+        self.btn_bulk_import_spice = QPushButton(
+            "Bulk Import SPICE File (.bjt/.mos/.dio/.lib)...", self
+        )
         self.btn_new_part = QPushButton("+ New / Duplicate...", self)
         self.btn_import_json = QPushButton("Import JSON...", self)
         self.btn_export_json = QPushButton("Export User Parts...", self)
@@ -375,6 +382,7 @@ class PickPartDialog(QDialog):
 
         for b in (
             self.btn_import_spice,
+            self.btn_bulk_import_spice,
             self.btn_new_part,
             self.btn_import_json,
             self.btn_export_json,
@@ -397,6 +405,7 @@ class PickPartDialog(QDialog):
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
         self.table.itemDoubleClicked.connect(lambda _it: self.accept())
         self.btn_import_spice.clicked.connect(self._on_import_spice_clicked)
+        self.btn_bulk_import_spice.clicked.connect(self._on_bulk_import_spice_clicked)
         self.btn_new_part.clicked.connect(self._on_new_or_duplicate_clicked)
         self.btn_import_json.clicked.connect(self._on_import_json_clicked)
         self.btn_export_json.clicked.connect(self._on_export_json_clicked)
@@ -515,12 +524,38 @@ class PickPartDialog(QDialog):
     def _on_import_spice_clicked(self) -> None:
         dlg = ImportSpiceModelDialog(self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            for rec in dlg.parsed_records():
-                self.part_database.save_user_part(rec)
-            self._refresh_table()
             recs = dlg.parsed_records()
             if recs:
+                self.part_database.save_user_parts_batch(recs)
+            self._refresh_table()
+            if recs:
                 self.select_part(recs[-1].part_number, recs[-1].component_type)
+
+    def _on_bulk_import_spice_clicked(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Bulk Import SPICE Model Library",
+            str(self.part_database.user_dir),
+            "SPICE Libraries (*.bjt *.mos *.dio *.lib *.mod *.txt *.cir);;All Files (*)",
+        )
+        if not path:
+            return
+        try:
+            res = import_spice_library_file(Path(path))
+        except Exception as exc:
+            QMessageBox.critical(self, "Bulk SPICE Import Failed", str(exc))
+            return
+        if res.records:
+            self.part_database.save_user_parts_batch(res.records)
+            self._refresh_table()
+            self.select_part(res.records[-1].part_number, res.records[-1].component_type)
+        summary_msg = (
+            f"Imported {len(res.records)} parts into user library "
+            f"(skipped {res.skipped_count} unsupported entries)."
+        )
+        self.preview_label.setText(summary_msg)
+        if os.environ.get("QT_QPA_PLATFORM", "").strip().lower() != "offscreen":
+            QMessageBox.information(self, "Bulk SPICE Import Complete", summary_msg)
 
     def _on_new_or_duplicate_clicked(self) -> None:
         curr = self._current_row_record()

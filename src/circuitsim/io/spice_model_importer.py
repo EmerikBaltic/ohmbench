@@ -1,7 +1,9 @@
-"""Qt-free parser for standard SPICE `.model` statements into `PartRecord` items."""
+"""Qt-free parser for single and bulk SPICE `.model` libraries into `PartRecord` items."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from pathlib import Path
 import re
 from typing import Any
 
@@ -29,8 +31,18 @@ _MODEL_HEAD_RE = re.compile(
     re.IGNORECASE,
 )
 _KV_RE = re.compile(
-    r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^\s,()]+)"
+    r'([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s,()]+))'
 )
+
+
+@dataclass(frozen=True)
+class BulkSpiceImportResult:
+    """Result returned by `parse_spice_library_text` / `import_spice_library_file`."""
+
+    records: tuple[PartRecord, ...]
+    skipped_count: int = 0
+    errors: tuple[str, ...] = ()
+    source_path: str = ""
 
 
 def parse_spice_number(raw: str) -> float:
@@ -70,15 +82,24 @@ def _join_spice_continuation_lines(text: str) -> list[str]:
     return logical
 
 
-def _extract_model_record(name: str, kind_raw: str, body: str) -> PartRecord:
+def _extract_model_record(
+    name: str,
+    kind_raw: str,
+    body: str,
+    *,
+    source_ref: str = "SPICE .model",
+) -> PartRecord:
     kind = kind_raw.strip().upper()
     params_raw: dict[str, float] = {}
+    meta_str: dict[str, str] = {}
     flags: set[str] = set()
 
     for m in _KV_RE.finditer(body or ""):
         k = m.group(1).strip().upper()
+        raw_val = next((g for g in (m.group(2), m.group(3), m.group(4)) if g is not None), "").strip()
+        meta_str[k] = raw_val
         try:
-            params_raw[k] = parse_spice_number(m.group(2))
+            params_raw[k] = parse_spice_number(raw_val)
         except ValueError:
             continue
 
@@ -86,22 +107,43 @@ def _extract_model_record(name: str, kind_raw: str, body: str) -> PartRecord:
     for tok in cleaned_for_flags.replace(",", " ").replace("(", " ").replace(")", " ").split():
         flags.add(tok.strip().upper())
 
+    mfg_str = meta_str.get("MFG", "").strip() or "Imported SPICE"
+    pkg_str = meta_str.get("PKG", "").strip() or "SPICE"
+    dtype_str = meta_str.get("TYPE", "").strip()
+    dtype_lower = dtype_str.lower()
+
     if kind == "D":
-        bv_val = abs(params_raw["BV"]) if "BV" in params_raw and params_raw["BV"] != 0 else None
-        is_zener = bv_val is not None and (0.0 < bv_val < 100.0 or ("IBV" in params_raw and bv_val < 100.0))
+        bv_raw = params_raw.get("BV", params_raw.get("VPK"))
+        bv_val = abs(bv_raw) if bv_raw is not None and bv_raw != 0 else None
+        i_sat_probe = float(params_raw.get("IS", 2.52e-9))
+        n_probe = float(params_raw.get("N", 1.752))
+        is_schottky = (
+            "schottky" in dtype_lower
+            or "SCHOTTKY" in flags
+            or (i_sat_probe >= 1e-6 and n_probe <= 1.35 and "IBV" not in params_raw and "zener" not in dtype_lower)
+        )
+        is_zener = (
+            "zener" in dtype_lower
+            or (
+                bv_val is not None
+                and 0.0 < bv_val < 100.0
+                and not is_schottky
+                and ("IBV" in params_raw or "VPK" not in params_raw)
+            )
+        )
         if is_zener:
             vz = max(0.5, float(bv_val or 5.1))
             i_s = max(1e-18, float(params_raw.get("IS", 1e-12)))
             n_val = max(0.5, float(params_raw.get("N", 1.2)))
             rs_val = max(0.0, float(params_raw.get("RS", 5.0)))
             pmax = max(0.1, float(params_raw.get("PD", params_raw.get("PDMAX", 1.0))))
-            imax = max(0.01, float(params_raw.get("IMax", pmax / vz)))
+            imax = max(0.01, float(params_raw.get("IAVE", params_raw.get("IMAX", pmax / vz))))
             return PartRecord(
                 part_number=name,
                 component_type="zener_diode",
                 category="Semiconductors",
-                manufacturer="Imported SPICE",
-                package="SPICE",
+                manufacturer=mfg_str,
+                package=pkg_str,
                 polarity_or_subtype=f"Zener ({vz:g} V)",
                 summary=f"Imported SPICE .model Zener diode (Vz={vz:g} V)",
                 tags=("spice", "imported", "zener"),
@@ -120,23 +162,25 @@ def _extract_model_record(name: str, kind_raw: str, body: str) -> PartRecord:
                     "p_max": pmax,
                 },
                 source="user",
+                source_ref=source_ref,
             )
 
-        bv = max(1.0, float(bv_val or 100.0))
+        bv = max(1.0, float(bv_val or params_raw.get("VPK", 100.0)))
         is_sat = max(1e-18, float(params_raw.get("IS", 2.52e-9)))
         n_val = max(0.5, float(params_raw.get("N", 1.752)))
         rs_val = max(0.0, float(params_raw.get("RS", 0.5)))
         imax = max(0.01, float(params_raw.get("IAVE", params_raw.get("IKF", 1.0))))
         pmax = max(0.1, float(params_raw.get("PD", params_raw.get("PDMAX", 1.0))))
+        d_tags = ("spice", "imported", "diode", "schottky") if is_schottky else ("spice", "imported", "diode")
         return PartRecord(
             part_number=name,
             component_type="diode",
             category="Semiconductors",
-            manufacturer="Imported SPICE",
-            package="SPICE",
-            polarity_or_subtype="SPICE Diode",
+            manufacturer=mfg_str,
+            package=pkg_str,
+            polarity_or_subtype="Schottky Diode" if is_schottky else "SPICE Diode",
             summary=f"Imported SPICE .model diode (BV={bv:g} V, Is={is_sat:.3g} A)",
-            tags=("spice", "imported", "diode"),
+            tags=d_tags,
             parameters={
                 "is_sat": is_sat,
                 "n": n_val,
@@ -153,6 +197,7 @@ def _extract_model_record(name: str, kind_raw: str, body: str) -> PartRecord:
                 "p_max": pmax,
             },
             source="user",
+            source_ref=source_ref,
         )
 
     if kind in ("NPN", "PNP"):
@@ -168,8 +213,8 @@ def _extract_model_record(name: str, kind_raw: str, body: str) -> PartRecord:
             part_number=name,
             component_type=ctype,
             category="Semiconductors",
-            manufacturer="Imported SPICE",
-            package="SPICE",
+            manufacturer=mfg_str,
+            package=pkg_str,
             polarity_or_subtype=f"{kind} SPICE BJT",
             summary=f"Imported SPICE .model {kind} (BF={bf:g}, VAF={v_af:g} V)",
             tags=("spice", "imported", kind.lower(), "bjt"),
@@ -188,6 +233,7 @@ def _extract_model_record(name: str, kind_raw: str, body: str) -> PartRecord:
                 "p_max": pmax,
             },
             source="user",
+            source_ref=source_ref,
         )
 
     if kind in ("NMOS", "PMOS", "VDMOS"):
@@ -195,12 +241,17 @@ def _extract_model_record(name: str, kind_raw: str, body: str) -> PartRecord:
         ctype = "pmos" if is_pmos else "nmos"
         raw_vto = float(params_raw.get("VTO", -2.0 if is_pmos else 2.0))
         v_th = -abs(raw_vto) if is_pmos else abs(raw_vto)
-        kp = max(1e-6, float(params_raw.get("KP", 0.1)))
+        r_ds_on = max(0.0, float(params_raw.get("RON", float(params_raw.get("RD", 0.0)) + float(params_raw.get("RS", 0.0)))))
+        if "KP" in params_raw:
+            kp = max(1e-6, float(params_raw["KP"]))
+        elif r_ds_on > 0.0:
+            kp = max(0.05, min(120.0, 0.25 / max(r_ds_on, 2e-3)))
+        else:
+            kp = 0.1
         lam = max(0.0, float(params_raw.get("LAMBDA", 0.01)))
         pmax = max(0.05, float(params_raw.get("PD", params_raw.get("PDMAX", 1.0))))
         vds_max = max(5.0, float(params_raw.get("VDS", 60.0)))
         id_max = max(0.05, float(params_raw.get("ID", 1.0)))
-        r_ds_on = max(0.0, float(params_raw.get("RD", 0.0)) + float(params_raw.get("RS", 0.0)))
         ratings: dict[str, Any] = {
             "v_ds_max": vds_max,
             "v_max": vds_max,
@@ -210,15 +261,20 @@ def _extract_model_record(name: str, kind_raw: str, body: str) -> PartRecord:
         }
         if r_ds_on > 0.0:
             ratings["r_ds_on"] = r_ds_on
+        if "QG" in params_raw and params_raw["QG"] > 0.0:
+            ratings["q_g"] = float(params_raw["QG"])
+        tags = ["spice", "imported", ctype, "mosfet"]
+        if abs(v_th) <= 2.3:
+            tags.append("logic-level")
         return PartRecord(
             part_number=name,
             component_type=ctype,
             category="Semiconductors",
-            manufacturer="Imported SPICE",
-            package="SPICE",
+            manufacturer=mfg_str,
+            package=pkg_str,
             polarity_or_subtype=f"{'P-MOS' if is_pmos else 'N-MOS'} SPICE",
             summary=f"Imported SPICE .model {kind} (VTO={v_th:g} V, KP={kp:g})",
-            tags=("spice", "imported", ctype, "mosfet"),
+            tags=tuple(tags),
             parameters={
                 "v_th": v_th,
                 "k_p": kp,
@@ -227,33 +283,70 @@ def _extract_model_record(name: str, kind_raw: str, body: str) -> PartRecord:
             },
             ratings=ratings,
             source="user",
+            source_ref=source_ref,
         )
 
     raise ValueError(f"Unsupported SPICE .model type {kind_raw!r} on {name!r}.")
 
 
-def parse_spice_model_text(text: str) -> list[PartRecord]:
-    """Parse one or more SPICE `.model` declarations into `PartRecord` entries."""
+def parse_spice_library_text(
+    text: str,
+    *,
+    source_name: str = "",
+) -> BulkSpiceImportResult:
+    """Parse a multi-entry SPICE `.bjt`/`.mos`/`.dio`/`.lib` library, skipping unsupported models cleanly."""
     lines = _join_spice_continuation_lines(text)
     records: list[PartRecord] = []
     errors: list[str] = []
+    skipped = 0
+    src_ref = f"SPICE library ({source_name})" if source_name else "SPICE .model"
 
     for line in lines:
         if not line.lower().startswith(".model"):
             continue
         m = _MODEL_HEAD_RE.match(line)
         if not m:
+            skipped += 1
             errors.append(f"Could not parse .model line: {line}")
             continue
         name = m.group(1).strip()
         kind = m.group(2).strip()
         body = (m.group(3) if m.group(3) is not None else m.group(4)) or ""
         try:
-            records.append(_extract_model_record(name, kind, body))
+            records.append(_extract_model_record(name, kind, body, source_ref=src_ref))
         except ValueError as exc:
+            skipped += 1
             errors.append(str(exc))
 
-    if not records:
-        detail = errors[0] if errors else "No valid SPICE `.model <Name> <NPN|PNP|D|NMOS|PMOS|VDMOS>(...)` directive found."
+    return BulkSpiceImportResult(
+        records=tuple(records),
+        skipped_count=skipped,
+        errors=tuple(errors),
+        source_path=source_name,
+    )
+
+
+def import_spice_library_file(path: Path | str) -> BulkSpiceImportResult:
+    """Read and parse any real-world vendor/LTspice `.bjt`/`.mos`/`.dio`/`.lib`/`.mod` file."""
+    src_path = Path(path)
+    text = src_path.read_text(encoding="utf-8", errors="replace")
+    res = parse_spice_library_text(text, source_name=src_path.name)
+    return BulkSpiceImportResult(
+        records=res.records,
+        skipped_count=res.skipped_count,
+        errors=res.errors,
+        source_path=str(src_path),
+    )
+
+
+def parse_spice_model_text(text: str) -> list[PartRecord]:
+    """Parse one or more SPICE `.model` declarations into `PartRecord` entries."""
+    res = parse_spice_library_text(text)
+    if not res.records:
+        detail = (
+            res.errors[0]
+            if res.errors
+            else "No valid SPICE `.model <Name> <NPN|PNP|D|NMOS|PMOS|VDMOS>(...)` directive found."
+        )
         raise ValueError(detail)
-    return records
+    return list(res.records)

@@ -3,9 +3,9 @@
   "display_name": "Chip Pin",
   "category": "Subcircuit",
   "style": "iec",
-  "grid_size": [3, 2],
+  "grid_size": [4, 2],
   "terminals": [
-    {"name": "p", "grid_pos": [-1, 0]}
+    {"name": "p", "grid_pos": [0, 0]}
   ],
   "label_offset": [0, -1.4],
   "value_offset": [0, 1.4],

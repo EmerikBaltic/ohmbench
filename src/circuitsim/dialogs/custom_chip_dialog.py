@@ -5,9 +5,10 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -95,6 +97,12 @@ class _MiniChipPreviewWidget(QWidget):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawArc(int(-7), int(by - 7), 14, 14, 180 * 16, 180 * 16)
 
+        pin_by_num = {str(p.pin_number): p for p in self._defn.pins}
+        n_pins = len(self._defn.pins)
+        show_pin_names = n_pins <= 16
+        pin_font = QFont("Segoe UI", 5 if n_pins > 16 else 6)
+        pin_font.setBold(True)
+
         for term in meta.terminals:
             tx, ty = term.local_px
             painter.setPen(QPen(QColor(tp.symbol_stroke), 1.6))
@@ -108,16 +116,43 @@ class _MiniChipPreviewWidget(QWidget):
             painter.setBrush(QColor(tp.symbol_pin))
             painter.drawEllipse(int(tx - 3), int(ty - 3), 6, 6)
 
-        font = QFont("Segoe UI", 7)
+            spec = pin_by_num.get(term.name)
+            p_num_txt = term.name
+            p_tag = (
+                f"{p_num_txt}:{spec.name[:4]}"
+                if (show_pin_names and spec is not None and spec.name)
+                else p_num_txt
+            )
+            painter.setFont(pin_font)
+            painter.setPen(QColor(tp.symbol_label))
+            if abs(tx) >= half_w - 1.0:
+                if tx < 0.0:
+                    painter.drawText(
+                        QRectF(bx + 3.0, ty - 7.0, bw * 0.44, 14.0),
+                        int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                        p_tag,
+                    )
+                else:
+                    painter.drawText(
+                        QRectF(bx + bw * 0.56 - 3.0, ty - 7.0, bw * 0.44, 14.0),
+                        int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+                        p_tag,
+                    )
+            else:
+                ty_box = (by + 2.0) if ty < 0.0 else (by + bh - 14.0)
+                painter.drawText(
+                    QRectF(tx - 16.0, ty_box, 32.0, 12.0),
+                    int(Qt.AlignmentFlag.AlignCenter),
+                    p_tag,
+                )
+
+        font = QFont("Segoe UI", 6 if n_pins > 16 else 7)
         font.setBold(True)
         painter.setFont(font)
         painter.setPen(QColor(tp.symbol_label))
         painter.drawText(
-            int(bx),
-            int(by),
-            int(bw),
-            int(bh),
-            int(Qt.AlignmentFlag.AlignCenter),
+            QRectF(bx + 18.0, by + 6.0, max(20.0, bw - 36.0), max(14.0, bh - 12.0)),
+            int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap),
             self._defn.name,
         )
         painter.restore()
@@ -197,11 +232,16 @@ class NewCustomChipDialog(QDialog):
         )
         self.pin_count_spin.setValue(len(init_pins))
         pin_cfg_row.addWidget(self.pin_count_spin)
+        self.preset_buttons: list[QPushButton] = []
         for preset_n in (4, 6, 8, 14, 16):
             pbtn = QPushButton(f"{preset_n}p", self)
-            pbtn.setFixedWidth(34)
+            fm = pbtn.fontMetrics()
+            pbtn.setMinimumWidth(max(44, fm.horizontalAdvance(pbtn.text()) + 20))
+            pbtn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            pbtn.setStyleSheet("padding: 3px 8px;")
             pbtn.clicked.connect(lambda _c=False, n=preset_n: self._apply_pin_count_preset(n))
             pin_cfg_row.addWidget(pbtn)
+            self.preset_buttons.append(pbtn)
         pin_cfg_row.addStretch(1)
         form.addRow("Pin Count:", pin_cfg_row)
         left_col.addLayout(form)
@@ -226,6 +266,18 @@ class NewCustomChipDialog(QDialog):
         tbl_btns.addStretch(1)
         left_col.addLayout(tbl_btns)
 
+        self.reposition_wired_cb: QCheckBox | None = None
+        if self._base_def is not None:
+            self.reposition_wired_cb = QCheckBox(
+                "Reposition wired pins to match preview", self
+            )
+            self.reposition_wired_cb.setChecked(False)
+            self.reposition_wired_cb.setToolTip(
+                "When unchecked, existing wired pins keep their schematic positions "
+                "while new/unwired pins align symmetrically."
+            )
+            left_col.addWidget(self.reposition_wired_cb)
+
         right_col = QVBoxLayout()
         right_col.addWidget(QLabel("Package Preview:", self))
         self.preview_widget = _MiniChipPreviewWidget(theme=theme, parent=self)
@@ -247,7 +299,7 @@ class NewCustomChipDialog(QDialog):
 
         self._load_pins_into_table(init_pins)
         self.name_edit.textChanged.connect(self._refresh_preview)
-        self.style_combo.currentIndexChanged.connect(self._refresh_preview)
+        self.style_combo.currentIndexChanged.connect(self._on_style_changed)
         self.pin_count_spin.valueChanged.connect(self._apply_pin_count_preset)
         self.pin_table.cellChanged.connect(lambda _r, _c: self._refresh_preview())
         self.btn_add_pin.clicked.connect(self._on_add_pin)
@@ -296,24 +348,82 @@ class NewCustomChipDialog(QDialog):
             pins.append(ChipPinSpec(pin_number=pnum, name=pname, side=side, order=r))
         return pins
 
+    def should_reposition_wired_pins(self) -> bool:
+        """Return True if wired pins should be moved to match the preview on update."""
+        return bool(self.reposition_wired_cb is not None and self.reposition_wired_cb.isChecked())
+
+    def _on_style_changed(self) -> None:
+        if self._syncing_table:
+            return
+        style = str(self.style_combo.currentData() or "dip").lower()
+        if style == "dip":
+            cur = self._collect_pins_lenient()
+            changed = False
+            n_left = (len(cur) + 1) // 2
+            reassigned: list[ChipPinSpec] = []
+            for idx, p in enumerate(cur):
+                new_side = p.side
+                if p.side not in ("left", "right"):
+                    new_side = "left" if idx < n_left else "right"
+                    changed = True
+                reassigned.append(
+                    ChipPinSpec(pin_number=p.pin_number, name=p.name, side=new_side, order=idx)
+                )
+            if changed:
+                self._load_pins_into_table(reassigned)
+        self._refresh_preview()
+
     def _apply_pin_count_preset(self, count: int) -> None:
         if self._syncing_table:
             return
+        target_count = max(2, min(40, int(count)))
         cur_pins = self._collect_pins_lenient()
-        by_num = {p.pin_number: p.name for p in cur_pins}
-        default_pins = list(make_default_dip_pins(int(count)))
-        merged = [
-            ChipPinSpec(
-                pin_number=dp.pin_number,
-                name=by_num.get(dp.pin_number, dp.name),
-                side=dp.side,
-                order=dp.order,
-            )
-            for dp in default_pins
-        ]
+
+        if self._base_def is not None and cur_pins:
+            # Preserve existing pin numbers, names, and Edge Sides when resizing
+            if target_count <= len(cur_pins):
+                merged = list(cur_pins[:target_count])
+            else:
+                merged = list(cur_pins)
+                next_num = max((p.pin_number for p in merged), default=0) + 1
+                target_left = (target_count + 1) // 2
+                n_left = sum(1 for p in merged if p.side == "left")
+                n_right = sum(1 for p in merged if p.side == "right")
+                needed = target_count - len(merged)
+                for _ in range(needed):
+                    if n_left < target_left:
+                        side = "left"
+                        order = n_left
+                        n_left += 1
+                    else:
+                        side = "right"
+                        order = n_right
+                        n_right += 1
+                    merged.append(
+                        ChipPinSpec(
+                            pin_number=next_num,
+                            name=f"P{next_num}",
+                            side=side,
+                            order=order,
+                        )
+                    )
+                    next_num += 1
+        else:
+            by_num = {p.pin_number: p.name for p in cur_pins}
+            default_pins = list(make_default_dip_pins(target_count))
+            merged = [
+                ChipPinSpec(
+                    pin_number=dp.pin_number,
+                    name=by_num.get(dp.pin_number, dp.name),
+                    side=dp.side,
+                    order=dp.order,
+                )
+                for dp in default_pins
+            ]
+
         self._syncing_table = True
         try:
-            self.pin_count_spin.setValue(int(count))
+            self.pin_count_spin.setValue(target_count)
         finally:
             self._syncing_table = False
         self._load_pins_into_table(merged)

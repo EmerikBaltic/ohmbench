@@ -10,6 +10,7 @@ from circuitsim.components.custom_chip import (
     ChipPinSpec,
     CustomChip,
     CustomChipDefinition,
+    compute_chip_edit_pin_positions,
 )
 from circuitsim.components.custom_macro import (
     CustomMacroBlock,
@@ -79,6 +80,7 @@ __all__ = [
     "CustomChip",
     "CustomChipDefinition",
     "CustomMacroBlock",
+    "compute_chip_edit_pin_positions",
     "DCCurrentSource",
     "DCVoltageSource",
     "DFlipFlop",

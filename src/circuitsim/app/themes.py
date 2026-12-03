@@ -468,26 +468,19 @@ def build_stylesheet(palette: ThemePalette) -> str:
         border: 1px solid {palette.ui_border};
         border-radius: 8px;
     }}
-    QFrame#InspectorCard {{
+    QFrame#InspectorPropGrid, QFrame#InspectorCellKey, QFrame#InspectorCellVal {{
         background-color: {palette.ui_bg_card};
-        border: 1px solid {palette.ui_border};
-        border-radius: 8px;
-    }}
-    QFrame#InspectorMetricTile {{
-        background-color: {palette.ui_bg_panel};
-        border: 1px solid {palette.ui_border};
-        border-radius: 6px;
+        border-color: {palette.ui_border};
+        border-radius: 2px;
     }}
     QPushButton#InspectorHealthBtn {{
-        background-color: {palette.ui_bg_card};
-        border: 1px solid {palette.ui_border};
-        border-radius: 6px;
-        padding: 6px 8px;
-        text-align: left;
+        background: transparent;
+        border: none;
+        padding: 1px 2px;
+        text-align: right;
     }}
     QPushButton#InspectorHealthBtn:hover {{
-        background-color: {card_hover};
-        border: 1px solid {palette.accent};
+        text-decoration: underline;
     }}
     QDockWidget {{
         titlebar-close-icon: url(none);

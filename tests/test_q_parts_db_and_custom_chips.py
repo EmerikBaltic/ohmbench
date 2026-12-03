@@ -880,3 +880,251 @@ def test_q6_package_selection_as_custom_chip_with_undo_and_unified_quick_place(
     )
     qp.close()
     sc.shutdown_scene()
+
+
+def test_q7_chip_edit_banner_never_overflows_1024px_window_or_clips_inspector(
+    qapp: QApplication, isolated_user_data_dir: Path
+) -> None:
+    """Q7 Part 1: Chip edit banner fits inside 1024x768 without clipping inspector or buttons."""
+    from PySide6.QtCore import QPoint
+    from circuitsim.app.main_window import MainWindow
+
+    win = MainWindow()
+    try:
+        win.resize(1024, 768)
+        win.show()
+        qapp.processEvents()
+
+        gain_def = win.chip_library.get_chip("opamp_gain2_8pin")
+        assert gain_def is not None
+        win.enter_chip_edit_mode(gain_def)
+        qapp.processEvents()
+
+        assert win.chip_edit_banner.isVisible()
+        assert win.btn_chip_cancel.isVisible()
+        assert win.btn_chip_save_return.isVisible()
+        assert win.act_exit_chip_editor.isEnabled()
+
+        cancel_left = win.btn_chip_cancel.mapTo(win, QPoint(0, 0)).x()
+        save_right = win.btn_chip_save_return.mapTo(
+            win, QPoint(win.btn_chip_save_return.width(), 0)
+        ).x()
+        assert cancel_left >= 0
+        assert save_right <= win.width()
+
+        dock_geom = win.info_dock.geometry()
+        assert dock_geom.x() >= 0
+        assert dock_geom.x() + dock_geom.width() <= win.width()
+
+        win.act_exit_chip_editor.trigger()
+        qapp.processEvents()
+        assert win.chip_edit_banner.isHidden()
+        assert not win.act_exit_chip_editor.isEnabled()
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._switch_modified = False
+        win.close()
+
+
+def test_q7_pinout_update_symmetric_dip_layout_and_unclipped_presets(
+    qapp: QApplication, isolated_user_data_dir: Path
+) -> None:
+    """Q7 Part 2: Symmetric 34-pin DIP layout, non-destructive expansion, unclipped presets, and clear ChipPin dot."""
+    from PySide6.QtCore import QPointF
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.components.chip_pin import ChipPin
+    from circuitsim.components.custom_chip import (
+        compute_chip_edit_pin_positions,
+        make_default_dip_pins,
+    )
+    from circuitsim.dialogs.custom_chip_dialog import NewCustomChipDialog
+
+    pos34 = compute_chip_edit_pin_positions(
+        make_default_dip_pins(34),
+        "dip",
+        x_left=-220.0,
+        x_right=220.0,
+        y_top=-320.0,
+        y_step=40.0,
+    )
+    assert len(pos34) == 34
+    for pnum, (px, py, rot) in pos34.items():
+        assert px % 20.0 == 0.0
+        assert py % 20.0 == 0.0
+        assert rot == (180 if pnum <= 17 else 0)
+    assert [pos34[i][1] for i in range(1, 18)] == [pos34[35 - i][1] for i in range(1, 18)]
+    assert pos34[18][1] == pos34[17][1]
+    assert pos34[34][1] == pos34[1][1]
+
+    win = MainWindow()
+    try:
+        half_adder = win.chip_library.get_chip("half_adder_4pin")
+        assert half_adder is not None
+        win.enter_chip_edit_mode(half_adder)
+
+        dlg = NewCustomChipDialog(definition=half_adder, theme=win.theme, parent=win)
+        dlg.show()
+        qapp.processEvents()
+        for btn in dlg.preset_buttons:
+            assert btn.width() >= btn.fontMetrics().horizontalAdvance(btn.text()) + 10
+
+        assert dlg.reposition_wired_cb is not None
+        assert dlg.should_reposition_wired_pins() is False
+
+        dlg.pin_count_spin.setValue(34)
+        updated_def = dlg.build_definition()
+        dlg.close()
+        assert len(updated_def.pins) == 34
+        # Original 4 pins preserved their exact Edge Side (1,2 left; 3,4 right)
+        assert updated_def.pin_by_number(1).side == "left"
+        assert updated_def.pin_by_number(2).side == "left"
+        assert updated_def.pin_by_number(3).side == "right"
+        assert updated_def.pin_by_number(4).side == "right"
+
+        win.apply_chip_pinout_update(updated_def, reposition_wired=True)
+        qapp.processEvents()
+
+        pin_items = [
+            it for it in win.circuit_scene.placed_items if isinstance(it.component, ChipPin)
+        ]
+        assert len(pin_items) == 34
+        left_ys = sorted(it.pos().y() for it in pin_items if it.component.side == "left")
+        right_ys = sorted(it.pos().y() for it in pin_items if it.component.side == "right")
+        assert len(left_ys) == 17 and len(right_ys) == 17
+        assert left_ys == right_ys
+        for it in pin_items:
+            assert it.pos().x() % 20.0 == 0.0
+            assert it.pos().y() % 20.0 == 0.0
+            # Verify ChipPin dot at (0, 0) stays >= 12 px clear of text box
+            _ptxt, _geom, text_rect, _bounds = it._chip_pin_geometry()
+            assert not text_rect.adjusted(-2.0, -2.0, 2.0, 2.0).contains(QPointF(0.0, 0.0))
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._switch_modified = False
+        win.close()
+
+
+def test_q7_native_eda_property_grid_inline_edit_and_zero_sliders(
+    qapp: QApplication, isolated_user_data_dir: Path
+) -> None:
+    """Q7 Part 3: Native 2-col EDA inspector has zero QSliders, View&Grid toggle, and undoable inline math edits."""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtWidgets import QSlider
+    from circuitsim.app.main_window import MainWindow
+
+    win = MainWindow()
+    try:
+        win.show()
+        qapp.processEvents()
+        insp = win.inspector_widget
+        assert win.info_dock.findChildren(QSlider) == []
+        assert insp.stack.currentWidget() is insp.overview_page
+        assert insp.doc_name_val.text() == "Untitled"
+
+        insp.grid_visible_cb.setChecked(False)
+        qapp.processEvents()
+        assert win.circuit_scene.show_grid is False
+        insp.grid_visible_cb.setChecked(True)
+        qapp.processEvents()
+        assert win.circuit_scene.show_grid is True
+
+        r1 = win.circuit_scene.place_new_component("resistor", QPointF(0.0, 0.0))
+        q1 = win.circuit_scene.place_new_component("npn_bjt", QPointF(160.0, 0.0))
+        assert r1 is not None and q1 is not None
+
+        win.circuit_scene.clearSelection()
+        r1.setSelected(True)
+        qapp.processEvents()
+        assert win.info_dock.findChildren(QSlider) == []
+        assert insp.stack.currentWidget() is insp.component_page
+        assert not insp.btn_pick_part.isVisible()
+
+        # Inline cell edit with engineering suffix
+        insp.params_table.item(0, 1).setText("4.7k")
+        assert r1.component.resistance == pytest.approx(4700.0)
+
+        # Inline arithmetic expression edit
+        assert insp.commit_inline_parameter_edit("resistance", "1000 + 500") is True
+        assert r1.component.resistance == pytest.approx(1500.0)
+
+        win.circuit_scene.undo_stack.undo()
+        assert r1.component.resistance == pytest.approx(4700.0)
+
+        win.circuit_scene.clearSelection()
+        q1.setSelected(True)
+        qapp.processEvents()
+        assert insp.btn_pick_part.isVisible()
+        assert win.info_dock.findChildren(QSlider) == []
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._switch_modified = False
+        win.close()
+
+
+def test_q7_bulk_spice_library_importer_parses_multi_model_files(
+    tmp_path: Path, isolated_user_data_dir: Path
+) -> None:
+    """Q7 Part 4: Bulk SPICE file importer parses multi-model vendor/LTspice libs and skips unsupported types."""
+    from circuitsim.components.part_database import PartDatabase
+    from circuitsim.engine.part_verifier import verify_part_record_physics
+    from circuitsim.io.spice_model_importer import import_spice_library_file
+
+    lib_text = """* Multi-vendor SPICE test library
+.model BC547B_LIB NPN(IS=7.05e-15 BF=290 VAF=100
++ Vceo=45 Icrating=100m mfg="ON Semiconductor") ; European NPN
+.model 1N5819_LIB D(IS=1.5e-5 N=1.2 RS=0.036 BV=40 Vpk=40 Iave=1 type=Schottky mfg=STMicro)
+.model IRLZ44_LIB VDMOS(VTO=1.6 KP=25 Vds=55 Ron=22m Qg=48n mfg=Infineon)
+.model BSS84_LIB PMOS(VTO=-1.8 KP=0.15 Vds=50 Id=130m mfg=Nexperia)
+.model J201_SKIP NJF(Beta=1.6m Vto=-0.6)
+"""
+    lib_file = tmp_path / "vendor_combo.lib"
+    lib_file.write_text(lib_text, encoding="utf-8")
+
+    res = import_spice_library_file(lib_file)
+    assert len(res.records) == 4
+    assert res.skipped_count == 1
+
+    by_pn = {r.part_number: r for r in res.records}
+    assert by_pn["BC547B_LIB"].manufacturer == "ON Semiconductor"
+    assert by_pn["BC547B_LIB"].ratings["v_ceo"] == pytest.approx(45.0)
+    assert by_pn["BC547B_LIB"].ratings["i_c_max"] == pytest.approx(0.1)
+    assert "vendor_combo.lib" in by_pn["BC547B_LIB"].source_ref
+
+    assert by_pn["1N5819_LIB"].component_type == "diode"
+    assert "schottky" in by_pn["1N5819_LIB"].tags
+    assert by_pn["1N5819_LIB"].ratings["v_rrm"] == pytest.approx(40.0)
+
+    assert by_pn["IRLZ44_LIB"].component_type == "nmos"
+    assert by_pn["IRLZ44_LIB"].ratings["r_ds_on"] == pytest.approx(0.022)
+    assert by_pn["IRLZ44_LIB"].ratings["q_g"] == pytest.approx(48e-9)
+
+    assert by_pn["BSS84_LIB"].component_type == "pmos"
+    assert by_pn["BSS84_LIB"].parameters["v_th"] == pytest.approx(-1.8)
+
+    db = PartDatabase(user_dir=isolated_user_data_dir / "parts")
+    db.save_user_parts_batch(res.records)
+    for rec in res.records:
+        loaded = db.get_part(rec.part_number, rec.component_type)
+        assert loaded is not None
+        ver = verify_part_record_physics(loaded)
+        assert ver.passed, f"{loaded.part_number}: {ver.failure_reason}"
+
+
+def test_q7_every_single_builtin_database_part_passes_solver_physics_audit(
+    isolated_user_data_dir: Path,
+) -> None:
+    """Q7 Part 5: Built-in DB has >= 220 parts with source_ref and 100% pass MNA solver physics audit."""
+    from circuitsim.components.part_database import PartDatabase
+    from circuitsim.engine.part_verifier import verify_all_parts
+
+    db = PartDatabase(user_dir=isolated_user_data_dir / "empty_user_parts")
+    parts = db.list_parts()
+    assert len(parts) >= 220
+    assert all(bool(p.source_ref.strip()) for p in parts)
+
+    results = verify_all_parts(db)
+    failures = [r for r in results if not r.passed]
+    assert failures == [], "\n".join(
+        f"{r.part_number} ({r.component_type}): {r.failure_reason}" for r in failures
+    )
+
