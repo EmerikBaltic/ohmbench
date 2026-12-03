@@ -43,7 +43,7 @@ from circuitsim.canvas.symbol_geometry import (
     snap_to_grid,
     transform_terminal_position,
 )
-from circuitsim.canvas.symbol_renderer import SymbolLibrary
+from circuitsim.canvas.symbol_renderer import OSC_TERMINAL_COLORS, SymbolLibrary
 from circuitsim.components import (
     ACVoltageSource,
     Ammeter,
@@ -1671,7 +1671,7 @@ class ComponentItem(QGraphicsObject):
 
         # Terminal dot strictly at (0, 0), outside text_rect by >= 12 px
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(QColor(palette.symbol_pin)))
+        painter.setBrush(QBrush(QColor(palette.terminal_dot)))
         painter.drawEllipse(QPointF(0.0, 0.0), 3.0, 3.0)
 
         pin_font = QFont("Segoe UI", 8)
@@ -1884,8 +1884,8 @@ class ComponentItem(QGraphicsObject):
                 state=self.symbol_state,
                 stroke_color=stroke_col,
                 fill_color=fill_col,
-                show_terminals=True,
-                terminal_color=palette.symbol_pin,
+                show_terminals=self.is_ghost,
+                terminal_color=palette.terminal_dot,
                 lever_angle_deg=lever_arg,
                 wiper_alpha=wiper_arg,
                 rotation_deg=self.rotation_deg,
@@ -2166,3 +2166,35 @@ class ComponentItem(QGraphicsObject):
                     )
 
             painter.restore()
+
+            # 4. Terminal dots always painted strictly LAST on top of fills, strokes, leads, and labels
+            if not is_upright_chip_pin:
+                self._paint_terminal_dots_last(painter, palette)
+
+    def _paint_terminal_dots_last(
+        self,
+        painter: QPainter,
+        palette: ThemePalette,
+    ) -> None:
+        """Paint terminal dots strictly last in upright coordinates from `transform_terminal_position`."""
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        cid = self.component.component_type
+        dot_r = 3.5 if cid == "oscilloscope" else 3.0
+        for term in self.metadata.terminals:
+            dot_col = (
+                OSC_TERMINAL_COLORS.get(term.name, palette.terminal_dot)
+                if cid == "oscilloscope"
+                else palette.terminal_dot
+            )
+            tx, ty = transform_terminal_position(
+                term.grid_pos,
+                (0.0, 0.0),
+                rotation_deg=self.rotation_deg,
+                flipped_h=self.flipped_h,
+                grid_px=GRID_PITCH_PX,
+            )
+            painter.setBrush(QColor(dot_col))
+            painter.drawEllipse(QPointF(tx, ty), dot_r, dot_r)
+        painter.restore()

@@ -32,6 +32,14 @@ from circuitsim.canvas.symbol_geometry import (
 )
 
 
+OSC_TERMINAL_COLORS: dict[str, str] = {
+    "CH1": "#FACC15",
+    "CH2": "#22D3EE",
+    "EXT_TRIG": "#94A3B8",
+    "GND": "#475569",
+}
+
+
 class SymbolLibrary:
     """Manages IEC symbol metadata, SVG renderers per theme/state, and procedural fallback.
 
@@ -277,16 +285,10 @@ class SymbolLibrary:
         if show_terminals:
             painter.save()
             painter.setPen(Qt.PenStyle.NoPen)
-            osc_term_colors = {
-                "CH1": "#FACC15",
-                "CH2": "#22D3EE",
-                "EXT_TRIG": "#94A3B8",
-                "GND": "#475569",
-            }
             dot_r = 3.5 if component_id == "oscilloscope" else 3.0
             for term in meta.terminals:
                 dot_col = (
-                    osc_term_colors.get(term.name, terminal_color)
+                    OSC_TERMINAL_COLORS.get(term.name, terminal_color)
                     if component_id == "oscilloscope"
                     else terminal_color
                 )
