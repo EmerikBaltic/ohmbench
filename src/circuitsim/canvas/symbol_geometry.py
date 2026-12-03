@@ -159,6 +159,110 @@ def build_custom_macro_metadata(
     )
 
 
+def _chip_side_int_coords(count: int) -> list[int]:
+    """Return `count` symmetric, strictly increasing integer grid offsets around 0."""
+    if count <= 0:
+        return []
+    if count == 1:
+        return [0]
+    if count % 2 == 0:
+        half = count // 2
+        return [i for i in range(-half, half + 1) if i != 0]
+    half = count // 2
+    return list(range(-half, half + 1))
+
+
+def build_custom_chip_metadata(
+    defn: object,
+    *,
+    component_id: str = "custom_chip",
+) -> SymbolMetadata:
+    """Build grid-snapped `SymbolMetadata` from a `CustomChipDefinition`.
+
+    Guarantees exact integer grid positions (`pos % 20 == 0`) for every pin under
+    both `"dip"` (counter-clockwise DIP pin numbering) and `"custom"` 4-sided layouts.
+    """
+    if hasattr(defn, "sorted_pins"):
+        pins = list(defn.sorted_pins())  # type: ignore[attr-defined]
+    else:
+        pins = list(getattr(defn, "pins", ()))
+    if not pins:
+        from circuitsim.components.custom_chip import make_default_dip_pins
+
+        pins = list(make_default_dip_pins(4))
+
+    style = str(getattr(defn, "package_style", "dip") or "dip").strip().lower()
+    chip_name = str(getattr(defn, "name", "Custom IC") or "Custom IC")
+
+    pos_by_pnum: dict[int, tuple[int, int]] = {}
+    max_name_len = max((len(str(getattr(p, "name", ""))) for p in pins), default=2)
+
+    if style == "dip":
+        n_total = len(pins)
+        n_left = (n_total + 1) // 2 if n_total > 1 else 1
+        left_pins = pins[:n_left]
+        right_pins = list(reversed(pins[n_left:]))  # Bottom-to-top for DIP numbering
+        left_ys = _chip_side_int_coords(len(left_pins))
+        right_ys = _chip_side_int_coords(len(right_pins))
+        max_abs_y = max(
+            [abs(y) for y in (*left_ys, *right_ys)] or [1]
+        )
+        half_w = 4 if max_name_len >= 5 else 3
+        half_h = max(2, max_abs_y + 1)
+        for p, gy in zip(left_pins, left_ys):
+            pos_by_pnum[int(p.pin_number)] = (-half_w, gy)
+        for p, gy in zip(right_pins, right_ys):
+            pos_by_pnum[int(p.pin_number)] = (half_w, gy)
+    else:
+        by_side: dict[str, list[object]] = {"left": [], "right": [], "top": [], "bottom": []}
+        for p in pins:
+            side = str(getattr(p, "side", "left") or "left").lower()
+            by_side.setdefault(side if side in by_side else "left", []).append(p)
+        for side_list in by_side.values():
+            side_list.sort(key=lambda p: (int(getattr(p, "order", 0)), int(getattr(p, "pin_number", 1))))
+
+        max_lr = max(len(by_side["left"]), len(by_side["right"]), 1)
+        max_tb = max(len(by_side["top"]), len(by_side["bottom"]), 0)
+        left_ys = _chip_side_int_coords(len(by_side["left"]))
+        right_ys = _chip_side_int_coords(len(by_side["right"]))
+        top_xs = _chip_side_int_coords(len(by_side["top"]))
+        bot_xs = _chip_side_int_coords(len(by_side["bottom"]))
+
+        min_half_w = 4 if (max_name_len >= 5 or max_tb >= 2) else 3
+        half_w = max(min_half_w, *(abs(x) + 1 for x in (*top_xs, *bot_xs))) if (top_xs or bot_xs) else min_half_w
+        half_h = max(2, *(abs(y) + 1 for y in (*left_ys, *right_ys))) if (left_ys or right_ys) else max(2, max_lr)
+
+        for p, gy in zip(by_side["left"], left_ys):
+            pos_by_pnum[int(p.pin_number)] = (-half_w, gy)  # type: ignore[attr-defined]
+        for p, gy in zip(by_side["right"], right_ys):
+            pos_by_pnum[int(p.pin_number)] = (half_w, gy)  # type: ignore[attr-defined]
+        for p, gx in zip(by_side["top"], top_xs):
+            pos_by_pnum[int(p.pin_number)] = (gx, -half_h)  # type: ignore[attr-defined]
+        for p, gx in zip(by_side["bottom"], bot_xs):
+            pos_by_pnum[int(p.pin_number)] = (gx, half_h)  # type: ignore[attr-defined]
+
+    specs = tuple(
+        TerminalSpec(
+            name=str(p.pin_number),
+            grid_pos=(
+                float(pos_by_pnum[int(p.pin_number)][0]),
+                float(pos_by_pnum[int(p.pin_number)][1]),
+            ),
+        )
+        for p in pins
+    )
+    return SymbolMetadata(
+        component_id=component_id,
+        display_name=chip_name,
+        category="Custom Chips",
+        style="iec",
+        grid_size=(half_w * 2, half_h * 2),
+        terminals=specs,
+        label_offset=(0.0, -(float(half_h) + 0.65)),
+        value_offset=(0.0, float(half_h) + 0.65),
+    )
+
+
 @dataclass(frozen=True)
 class PreparedSvg:
     """Result of validating, cleaning, and recolouring an SVG file for a theme."""

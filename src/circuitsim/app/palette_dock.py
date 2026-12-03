@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QByteArray, QMimeData, QPointF, QSize, Qt, Signal
-from PySide6.QtGui import QDrag
+from PySide6.QtCore import QByteArray, QMimeData, QPoint, QPointF, QSize, Qt, Signal
+from PySide6.QtGui import QAction, QDrag
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
     QLineEdit,
+    QMenu,
     QPushButton,
     QSizePolicy,
     QTreeWidget,
@@ -99,17 +100,30 @@ class _PaletteTreeWidget(QTreeWidget):
         drag = QDrag(self)
         drag.setMimeData(mime)
         icon_id = str(comp_id)
-        if icon_id.startswith("custom:"):
-            parent_pal = self.parent()
-            user_lib = getattr(parent_pal, "user_library", None)
-            icon_id = "custom_macro"
-            if user_lib is not None:
-                entry = user_lib.get_part(str(comp_id).removeprefix("custom:"))
-                if entry is not None and entry.kind == "preset" and entry.base_component_type:
-                    icon_id = entry.base_component_type
-        icon = self.symbol_library.create_palette_icon(
-            icon_id, theme=self.theme, size=(80, 40)
-        )
+        parent_pal = self.parent()
+        if icon_id.startswith("chip:"):
+            chip_id = icon_id.removeprefix("chip:")
+            chip_lib = getattr(parent_pal, "chip_library", None)
+            defn = chip_lib.get_chip(chip_id) if chip_lib is not None else None
+            if defn is not None:
+                icon = self.symbol_library.create_custom_chip_palette_icon(
+                    defn, theme=self.theme, size=(80, 40)
+                )
+            else:
+                icon = self.symbol_library.create_palette_icon(
+                    "custom_chip", theme=self.theme, size=(80, 40)
+                )
+        else:
+            if icon_id.startswith("custom:"):
+                user_lib = getattr(parent_pal, "user_library", None)
+                icon_id = "custom_macro"
+                if user_lib is not None:
+                    entry = user_lib.get_part(str(comp_id).removeprefix("custom:"))
+                    if entry is not None and entry.kind == "preset" and entry.base_component_type:
+                        icon_id = entry.base_component_type
+            icon = self.symbol_library.create_palette_icon(
+                icon_id, theme=self.theme, size=(80, 40)
+            )
         pixmap = icon.pixmap(80, 40)
         drag.setPixmap(pixmap)
         drag.setHotSpot(pixmap.rect().center())
@@ -120,6 +134,12 @@ class ComponentPaletteWidget(QWidget):
     """Component palette containing a search bar and categorized draggable parts."""
 
     component_activated = Signal(str)  # Emits component_id on double-click
+    new_custom_chip_requested = Signal()
+    edit_custom_chip_requested = Signal(str)
+    duplicate_custom_chip_requested = Signal(str)
+    export_custom_chip_requested = Signal(str)
+    import_custom_chip_requested = Signal()
+    delete_custom_chip_requested = Signal(str)
 
     def __init__(
         self,
@@ -127,12 +147,15 @@ class ComponentPaletteWidget(QWidget):
         *,
         theme: ThemeMode = ThemeMode.DARK,
         user_library: object | None = None,
+        chip_library: object | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.symbol_library: SymbolLibrary = symbol_library
         self.theme: ThemeMode = theme
         self.user_library: object | None = user_library
+        self.chip_library: object | None = chip_library
+        self._chip_edit_mode: bool = False
         self._saved_expanded_states: dict[str, bool] | None = None
         self.setMinimumHeight(0)
 
@@ -162,6 +185,8 @@ class ComponentPaletteWidget(QWidget):
         self.tree = _PaletteTreeWidget(symbol_library, self)
         self.tree.theme = theme
         self.tree.itemDoubleClicked.connect(self._on_item_double_clicked)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._on_tree_context_menu)
         layout.addWidget(self.tree, 1)
 
         self._populate_tree()
@@ -192,9 +217,47 @@ class ComponentPaletteWidget(QWidget):
         self._populate_tree()
         self._apply_search_filter(self.search_input.text())
 
+    def set_chip_library(self, chip_library: object | None) -> None:
+        """Attach a `CustomChipLibrary` and refresh the `Custom Chips` section."""
+        self.chip_library = chip_library
+        self.refresh_custom_chips()
+
+    def refresh_custom_chips(self) -> None:
+        """Rebuild the tree so `Custom Chips` reflects `.ohmchip.json` library items."""
+        self._populate_tree()
+        self._apply_search_filter(self.search_input.text())
+
+    def set_chip_edit_mode(self, active: bool) -> None:
+        """Reveal `"Chip Pin"` tool ONLY while editing a Custom Chip schematic."""
+        flag = bool(active)
+        if self._chip_edit_mode != flag:
+            self._chip_edit_mode = flag
+            self._populate_tree()
+            self._apply_search_filter(self.search_input.text())
+
     def _populate_tree(self) -> None:
         self.tree.clear()
         catalog = self.symbol_library.metadata_catalog
+
+        if self._chip_edit_mode and "chip_pin" in catalog:
+            pin_meta = catalog["chip_pin"]
+            pin_cat = QTreeWidgetItem(self.tree, ["Chip Edit Tools"])
+            pin_cat.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            pin_cat.setSizeHint(0, QSize(0, 26))
+            pin_cat.setExpanded(True)
+            pin_item = QTreeWidgetItem(pin_cat, [pin_meta.display_name])
+            pin_item.setData(0, Qt.ItemDataRole.UserRole, "chip_pin")
+            pin_item.setSizeHint(0, QSize(0, 30))
+            pin_item.setToolTip(
+                0,
+                "External Package Pin (Chip Pin) — Drag into the subcircuit to expose a named chip pin.",
+            )
+            pin_item.setIcon(
+                0,
+                self.symbol_library.create_palette_icon(
+                    "chip_pin", theme=self.theme, size=(40, 22)
+                ),
+            )
 
         if self.user_library is not None and hasattr(self.user_library, "list_parts"):
             custom_entries = list(self.user_library.list_parts())  # type: ignore[attr-defined]
@@ -269,7 +332,76 @@ class ComponentPaletteWidget(QWidget):
                     ),
                 )
 
+        if self.chip_library is not None and hasattr(self.chip_library, "list_chips"):
+            chips = list(self.chip_library.list_chips())  # type: ignore[attr-defined]
+            chip_cat = QTreeWidgetItem(self.tree, ["Custom Chips"])
+            chip_cat.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            chip_cat.setSizeHint(0, QSize(0, 26))
+            chip_cat.setExpanded(True)
+            for defn in chips:
+                role_id = f"chip:{defn.chip_id}"
+                chip_item = QTreeWidgetItem(
+                    chip_cat, [f"{defn.name} ({len(defn.pins)}p)"]
+                )
+                chip_item.setData(0, Qt.ItemDataRole.UserRole, role_id)
+                chip_item.setSizeHint(0, QSize(0, 30))
+                tip = f"{defn.name} [{defn.package_style.upper()}, {len(defn.pins)} pins]"
+                if defn.description:
+                    tip += f"\n{defn.description}"
+                tip += "\nDrag onto canvas or double-click to place; right-click to edit."
+                chip_item.setToolTip(0, tip)
+                chip_item.setIcon(
+                    0,
+                    self.symbol_library.create_custom_chip_palette_icon(
+                        defn, theme=self.theme, size=(40, 22)
+                    ),
+                )
+
         self.tree.expandAll()
+
+    def _on_tree_context_menu(self, pos: QPoint) -> None:
+        item = self.tree.itemAt(pos)
+        if item is None:
+            return
+        role = str(item.data(0, Qt.ItemDataRole.UserRole) or "")
+        is_chip_item = role.startswith("chip:")
+        is_chip_header = item.parent() is None and item.text(0) == "Custom Chips"
+        if not is_chip_item and not is_chip_header:
+            return
+        menu = QMenu(self)
+        act_new = QAction("+ New Custom Chip...", menu)
+        act_new.triggered.connect(self.new_custom_chip_requested.emit)
+        menu.addAction(act_new)
+        act_imp = QAction("Import .ohmchip.json...", menu)
+        act_imp.triggered.connect(self.import_custom_chip_requested.emit)
+        menu.addAction(act_imp)
+        if is_chip_item:
+            chip_id = role.removeprefix("chip:")
+            menu.addSeparator()
+            act_edit = QAction("Edit Chip", menu)
+            act_edit.triggered.connect(
+                lambda _c=False, cid=chip_id: self.edit_custom_chip_requested.emit(cid)
+            )
+            menu.addAction(act_edit)
+            act_dup = QAction("Duplicate", menu)
+            act_dup.triggered.connect(
+                lambda _c=False, cid=chip_id: self.duplicate_custom_chip_requested.emit(cid)
+            )
+            menu.addAction(act_dup)
+            act_exp = QAction("Export .ohmchip.json...", menu)
+            act_exp.triggered.connect(
+                lambda _c=False, cid=chip_id: self.export_custom_chip_requested.emit(cid)
+            )
+            menu.addAction(act_exp)
+            if self.chip_library is not None and hasattr(self.chip_library, "has_user_chip"):
+                is_user = bool(self.chip_library.has_user_chip(chip_id))  # type: ignore[attr-defined]
+                if is_user:
+                    act_del = QAction("Delete", menu)
+                    act_del.triggered.connect(
+                        lambda _c=False, cid=chip_id: self.delete_custom_chip_requested.emit(cid)
+                    )
+                    menu.addAction(act_del)
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     def _apply_search_filter(self, query: str) -> None:
         needle = query.strip().lower()

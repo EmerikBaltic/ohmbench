@@ -304,7 +304,35 @@ class CircuitScene(QGraphicsScene):
             return None
         return (ctype, part_number)
 
+    @staticmethod
+    def _parse_chip_id(component_id: str) -> str | None:
+        if not component_id.startswith("chip:"):
+            return None
+        cid = component_id.removeprefix("chip:").strip()
+        return cid or None
+
+    def _resolve_chip_definition_by_id(self, chip_id: str):
+        from circuitsim.io.chip_library import (
+            CustomChipLibrary,
+            get_default_chip_library,
+        )
+
+        lib = (
+            self.chip_library
+            if isinstance(self.chip_library, CustomChipLibrary)
+            else get_default_chip_library()
+        )
+        defn = lib.get_chip(chip_id)
+        if defn is None:
+            raise ValueError(f"Unknown custom chip {chip_id!r}.")
+        return defn
+
     def _resolve_component_metadata(self, component_id: str) -> SymbolMetadata:
+        chip_id = self._parse_chip_id(component_id)
+        if chip_id is not None:
+            from circuitsim.canvas.symbol_geometry import build_custom_chip_metadata
+
+            return build_custom_chip_metadata(self._resolve_chip_definition_by_id(chip_id))
         partdb_parsed = self._parse_partdb_id(component_id)
         if partdb_parsed is not None:
             ctype, _ = partdb_parsed
@@ -323,6 +351,11 @@ class CircuitScene(QGraphicsScene):
         return self.symbol_library.get_metadata(component_id)
 
     def _create_model_for_id(self, component_id: str, name: str) -> Component:
+        chip_id = self._parse_chip_id(component_id)
+        if chip_id is not None:
+            from circuitsim.components.custom_chip import CustomChip
+
+            return CustomChip(name, self._resolve_chip_definition_by_id(chip_id))
         partdb_parsed = self._parse_partdb_id(component_id)
         if partdb_parsed is not None:
             ctype, part_number = partdb_parsed
@@ -359,17 +392,21 @@ class CircuitScene(QGraphicsScene):
     ) -> str:
         """Generate the lowest unused sequential designator for the prefix (e.g. 'R1', 'VM1')."""
         canonical_id = component_id
-        partdb_parsed = self._parse_partdb_id(component_id)
-        if partdb_parsed is not None:
-            canonical_id = partdb_parsed[0]
-        elif component_id.startswith("custom:") and self.user_library is not None:
-            entry = self.user_library.get_part(component_id.removeprefix("custom:"))  # type: ignore[attr-defined]
-            if entry is not None:
-                canonical_id = (
-                    entry.base_component_type
-                    if entry.base_component_type
-                    else ("custom_macro" if entry.kind == "macro" else component_id)
-                )
+        chip_id = self._parse_chip_id(component_id)
+        if chip_id is not None:
+            canonical_id = "custom_chip"
+        else:
+            partdb_parsed = self._parse_partdb_id(component_id)
+            if partdb_parsed is not None:
+                canonical_id = partdb_parsed[0]
+            elif component_id.startswith("custom:") and self.user_library is not None:
+                entry = self.user_library.get_part(component_id.removeprefix("custom:"))  # type: ignore[attr-defined]
+                if entry is not None:
+                    canonical_id = (
+                        entry.base_component_type
+                        if entry.base_component_type
+                        else ("custom_macro" if entry.kind == "macro" else component_id)
+                    )
         prefix = COMPONENT_PREFIXES.get(canonical_id, canonical_id)
         existing_names = {it.component.name for it in self._placed_items}
         if extra_taken:
@@ -782,9 +819,15 @@ class CircuitScene(QGraphicsScene):
         cx: float,
         cy: float,
         rotation_deg: int = 0,
+        *,
+        metadata_override: SymbolMetadata | None = None,
     ) -> QRectF:
         """Full terminal-to-terminal collision footprint (inset 2 px at tips, >=36 px thick)."""
-        meta = self._resolve_component_metadata(component_id)
+        meta = (
+            metadata_override
+            if metadata_override is not None
+            else self._resolve_component_metadata(component_id)
+        )
         raw_w, raw_h = meta.pixel_size
         rw = max(36.0, float(raw_w) - 4.0)
         rh = max(36.0, float(raw_h) - 4.0)
@@ -841,6 +884,7 @@ class CircuitScene(QGraphicsScene):
                 existing.pos().x(),
                 existing.pos().y(),
                 existing.rotation_deg,
+                metadata_override=existing.metadata,
             )
             other_terms = existing.terminal_scene_positions_px()
             if cand.intersects(other):
@@ -4285,12 +4329,40 @@ class CircuitScene(QGraphicsScene):
         """Return the live tooltip for a component item based on current simulation state."""
         return item.get_live_tooltip(is_running=self.is_simulation_running)
 
+    def update_custom_chip_instances(self, defn: object) -> int:
+        """Refresh all placed `CustomChip` items matching `defn.chip_id`."""
+        from circuitsim.canvas.symbol_geometry import build_custom_chip_metadata
+        from circuitsim.components.custom_chip import CustomChip, CustomChipDefinition
+
+        if not isinstance(defn, CustomChipDefinition):
+            return 0
+        updated = 0
+        for item in self._placed_items:
+            if isinstance(item.component, CustomChip) and item.component.chip_id == defn.chip_id:
+                item.component.apply_definition(defn)
+                item.metadata = build_custom_chip_metadata(item.component.definition)
+                item.prepareGeometryChange()
+                item.setToolTip(item.get_live_tooltip(is_running=self.is_simulation_running))
+                item.update()
+                updated += 1
+        if updated > 0:
+            self.refresh_connectivity_visuals()
+            self.circuit_modified.emit()
+        return updated
+
     def get_terminal_tooltip(self, item: ComponentItem, terminal_name: str) -> str:
         """Return the live tooltip for a component terminal (terminal name, net name, node voltage)."""
+        from circuitsim.components.custom_chip import CustomChip
+
         conn = self.extract_connectivity_result()
         net_name = conn.component_nodes.get(item.component.name, {}).get(terminal_name, "--")
+        term_display = terminal_name
+        if isinstance(item.component, CustomChip):
+            spec = item.component.definition.pin_by_number(terminal_name)
+            if spec is not None:
+                term_display = f"Pin {spec.pin_number} ({spec.name})"
         lines = [
-            f"Terminal: {terminal_name}",
+            f"Terminal: {term_display}",
             f"Net: {net_name}",
         ]
         if self.is_simulation_running and self.latest_node_voltages and net_name in self.latest_node_voltages:

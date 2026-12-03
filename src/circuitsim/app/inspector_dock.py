@@ -10,10 +10,13 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QPushButton,
     QSizePolicy,
     QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -68,6 +71,7 @@ class WorkbenchInspectorWidget(QWidget):
     edit_requested = Signal()
     rotate_requested = Signal()
     flip_requested = Signal()
+    edit_chip_internals_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -347,6 +351,26 @@ class WorkbenchInspectorWidget(QWidget):
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )
         tm_lay.addWidget(self.terminals_label)
+
+        self.btn_edit_chip_internals = QPushButton("Edit Chip Internals...", self.telemetry_card)
+        self.btn_edit_chip_internals.setObjectName("InspectorEditChipBtn")
+        self.btn_edit_chip_internals.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_edit_chip_internals.clicked.connect(self.edit_chip_internals_requested.emit)
+        self.btn_edit_chip_internals.hide()
+        tm_lay.addWidget(self.btn_edit_chip_internals)
+
+        self.chip_pin_table = QTableWidget(0, 3, self.telemetry_card)
+        self.chip_pin_table.setObjectName("InspectorChipPinTable")
+        self.chip_pin_table.setHorizontalHeaderLabels(["Pin", "Name", "Voltage"])
+        self.chip_pin_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.chip_pin_table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
+        self.chip_pin_table.verticalHeader().setVisible(False)
+        self.chip_pin_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.chip_pin_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.chip_pin_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.chip_pin_table.setMaximumHeight(160)
+        self.chip_pin_table.hide()
+        tm_lay.addWidget(self.chip_pin_table)
         cp_lay.addWidget(self.telemetry_card)
 
         cp_lay.addStretch(1)
@@ -448,6 +472,21 @@ class WorkbenchInspectorWidget(QWidget):
         else:
             self.terminals_label.clear()
             self.terminals_label.hide()
+
+        if comp.component_type == "custom_chip" and hasattr(comp, "pin_voltage_rows"):
+            rows = comp.pin_voltage_rows()  # type: ignore[attr-defined]
+            self.chip_pin_table.setRowCount(len(rows))
+            for r_idx, (pnum, pname, pvolt) in enumerate(rows):
+                v_str = "--" if pvolt is None else f"{float(pvolt):.3g} V"
+                self.chip_pin_table.setItem(r_idx, 0, QTableWidgetItem(str(pnum)))
+                self.chip_pin_table.setItem(r_idx, 1, QTableWidgetItem(str(pname)))
+                self.chip_pin_table.setItem(r_idx, 2, QTableWidgetItem(v_str))
+            self.btn_edit_chip_internals.show()
+            self.chip_pin_table.show()
+        else:
+            self.btn_edit_chip_internals.hide()
+            self.chip_pin_table.hide()
+            self.chip_pin_table.setRowCount(0)
 
         # Stress / diagnostic banner
         tp = get_theme_palette(self._theme)

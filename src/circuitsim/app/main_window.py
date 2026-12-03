@@ -216,6 +216,7 @@ class MainWindow(QMainWindow):
         else:
             self.theme = ThemeMode.DARK
         from circuitsim.components.part_database import PartDatabase
+        from circuitsim.io.chip_library import CustomChipLibrary
         from circuitsim.io.user_library import UserLibraryStore
 
         if isinstance(user_library, UserLibraryStore):
@@ -231,8 +232,10 @@ class MainWindow(QMainWindow):
 
         if settings is not None and not os.environ.get("OHMBENCH_USER_DATA_DIR", "").strip():
             self.part_database: PartDatabase = PartDatabase(user_dir=self.settings.data_dir / "parts")
+            self.chip_library: CustomChipLibrary = CustomChipLibrary(user_dir=self.settings.data_dir / "chips")
         else:
             self.part_database = PartDatabase()
+            self.chip_library = CustomChipLibrary()
 
         self.symbol_library = SymbolLibrary()
         self.circuit_scene = CircuitScene(
@@ -240,6 +243,7 @@ class MainWindow(QMainWindow):
         )
         self.circuit_scene.user_library = self.user_library
         self.circuit_scene.part_database = self.part_database
+        self.circuit_scene.chip_library = self.chip_library
         self.circuit_view = CircuitView(self.circuit_scene, settings=self.settings)
         self.setCentralWidget(self.circuit_view)
 
@@ -916,6 +920,7 @@ class MainWindow(QMainWindow):
             self.symbol_library,
             theme=self.theme,
             user_library=self.user_library,
+            chip_library=self.chip_library,
             parent=self.palette_dock,
         )
         self.palette_dock.setWidget(self.palette_widget)
@@ -2761,6 +2766,11 @@ class MainWindow(QMainWindow):
                 extra_notes.append(
                     "Info: Double-click LCR meter to measure impedance R / L / C / |Z|."
                 )
+        if comp.component_type == "custom_chip" and hasattr(comp, "definition"):
+            defn = comp.definition  # type: ignore[attr-defined]
+            extra_notes.append(f"Package: {defn.package_style.upper()} · {len(defn.pins)} pins")
+            if defn.description:
+                extra_notes.append(defn.description)
         if item.diagnostic_message:
             extra_notes.append(f"Diagnostic: {item.diagnostic_message}")
 
@@ -2789,9 +2799,14 @@ class MainWindow(QMainWindow):
             f"(Double-click {comp.name} on canvas to edit values)"
         )
         if hasattr(self, "inspector_widget"):
-            comp_icon = self.symbol_library.create_palette_icon(
-                meta.component_id, theme=self.theme, size=(40, 22)
-            )
+            if comp.component_type == "custom_chip" and hasattr(comp, "definition"):
+                comp_icon = self.symbol_library.create_custom_chip_palette_icon(
+                    comp.definition, theme=self.theme, size=(40, 22)  # type: ignore[attr-defined]
+                )
+            else:
+                comp_icon = self.symbol_library.create_palette_icon(
+                    meta.component_id, theme=self.theme, size=(40, 22)
+                )
             self.inspector_widget.update_component(
                 item,
                 value_summary=val_str,

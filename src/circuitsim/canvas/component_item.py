@@ -36,6 +36,7 @@ from circuitsim.canvas.connectivity import (
 from circuitsim.canvas.symbol_geometry import (
     GRID_PITCH_PX,
     SymbolMetadata,
+    build_custom_chip_metadata,
     build_custom_macro_metadata,
     led_marks,
     snap_to_grid,
@@ -48,9 +49,11 @@ from circuitsim.components import (
     BJTBase,
     Capacitor,
     CenterTapTransformer,
+    ChipPin,
     Comparator,
     Component,
     Counter4Bit,
+    CustomChip,
     CustomMacroBlock,
     DCCurrentSource,
     DCVoltageSource,
@@ -214,6 +217,10 @@ def format_component_value_summary(comp: Component) -> str:
         return comp.display_value
     if isinstance(comp, NetLabel):
         return comp.display_value
+    if isinstance(comp, ChipPin):
+        return comp.display_value
+    if isinstance(comp, CustomChip):
+        return comp.display_value
     if isinstance(comp, CustomMacroBlock):
         return comp.display_value
     if isinstance(comp, (Voltmeter, Ammeter)):
@@ -303,8 +310,10 @@ class ComponentItem(QGraphicsObject):
         super().__init__()
         self.component: Component = component
         self.symbol_library: SymbolLibrary = symbol_library
-        if isinstance(component, CustomMacroBlock):
-            self.metadata: SymbolMetadata = build_custom_macro_metadata(
+        if isinstance(component, CustomChip):
+            self.metadata: SymbolMetadata = build_custom_chip_metadata(component.definition)
+        elif isinstance(component, CustomMacroBlock):
+            self.metadata = build_custom_macro_metadata(
                 component.macro_def.macro_name,
                 component.macro_def.pins,
             )
@@ -1539,6 +1548,67 @@ class ComponentItem(QGraphicsObject):
             painter.drawPolyline(QPolygonF(pts))
         painter.restore()
 
+    def _paint_custom_chip_markings(
+        self,
+        painter: QPainter,
+        chip: CustomChip,
+        theme_pal: ThemePalette,
+    ) -> None:
+        """Draw DIP Pin-1 indicator, chip title, and per-pin numbers/names inside the IC body."""
+        w_px, h_px = self.metadata.pixel_size
+        half_w = float(w_px) / 2.0
+        half_h = float(h_px) / 2.0
+        has_tb = any(abs(t.local_px[1]) >= half_h - 1.0 for t in self.metadata.terminals)
+        pad_x = 14.0
+        pad_y = 14.0 if has_tb else 10.0
+        bx = -half_w + pad_x
+        by = -half_h + pad_y
+        bw = max(40.0, float(w_px) - 2.0 * pad_x)
+        bh = max(32.0, float(h_px) - 2.0 * pad_y)
+
+        painter.save()
+        # Pin-1 dot inside top-left corner of IC package
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(QColor(theme_pal.symbol_label)))
+        painter.drawEllipse(QPointF(bx + 6.5, by + 6.5), 2.1, 2.1)
+
+        # Pin numbers & short pin names inset next to leads
+        p_font = QFont("Segoe UI", 6)
+        p_font.setBold(True)
+        painter.setFont(p_font)
+        painter.setPen(QColor(theme_pal.label_text))
+        for term in self.metadata.terminals:
+            tx, ty = term.local_px
+            spec = chip.definition.pin_by_number(term.name)
+            p_short = (spec.name[:5] if spec is not None else term.name)
+            lbl = f"{term.name}:{p_short}"
+            if abs(tx) >= half_w - 1.0:
+                if tx < 0.0:
+                    r = QRectF(bx + 3.0, ty - 6.0, max(28.0, bw * 0.45), 12.0)
+                    align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+                else:
+                    r = QRectF(bx + bw - max(28.0, bw * 0.45) - 3.0, ty - 6.0, max(28.0, bw * 0.45), 12.0)
+                    align = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            else:
+                if ty < 0.0:
+                    r = QRectF(tx - 16.0, by + 2.0, 32.0, 12.0)
+                else:
+                    r = QRectF(tx - 16.0, by + bh - 14.0, 32.0, 12.0)
+                align = Qt.AlignmentFlag.AlignCenter
+            painter.drawText(r, int(align), lbl)
+
+        # Centered short chip name
+        t_font = QFont("Segoe UI", 7)
+        t_font.setBold(True)
+        painter.setFont(t_font)
+        painter.setPen(QColor(theme_pal.symbol_label))
+        painter.drawText(
+            QRectF(bx + 12.0, by + 10.0, max(16.0, bw - 24.0), max(12.0, bh - 20.0)),
+            int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap),
+            chip.definition.name,
+        )
+        painter.restore()
+
     def paint(
         self,
         painter: QPainter,
@@ -1677,8 +1747,14 @@ class ComponentItem(QGraphicsObject):
             wiper_alpha=wiper_arg,
             rotation_deg=self.rotation_deg,
             flipped_h=self.flipped_h,
-            metadata_override=self.metadata if isinstance(self.component, CustomMacroBlock) else None,
+            metadata_override=(
+                self.metadata
+                if isinstance(self.component, (CustomMacroBlock, CustomChip))
+                else None
+            ),
         )
+        if isinstance(self.component, CustomChip) and not self.is_ghost:
+            self._paint_custom_chip_markings(painter, self.component, palette)
         if isinstance(self.component, SevenSegDisplay) and not self.is_ghost:
             self._paint_seven_seg_leds(painter, self.component)
         if isinstance(self.component, Oscilloscope) and not self.is_ghost:
@@ -1743,7 +1819,11 @@ class ComponentItem(QGraphicsObject):
             fm = painter.fontMetrics()
 
             # Background plate for name label so non-wire areas remain legible without cutting wires
-            lbl_text = "" if isinstance(self.component, NetLabel) else (self.component.label or "")
+            lbl_text = (
+                ""
+                if isinstance(self.component, (NetLabel, ChipPin))
+                else (self.component.label or "")
+            )
             if lbl_text.strip():
                 lbl_box = fm.boundingRect(lbl_rect.toRect(), int(text_align), lbl_text)
                 lbl_plate = QRectF(lbl_box).adjusted(-2.0, -1.0, 2.0, 1.0)
@@ -1752,9 +1832,20 @@ class ComponentItem(QGraphicsObject):
                 painter.setPen(QColor(palette.label_text))
                 painter.drawText(lbl_rect, text_align, lbl_text)
 
+            if isinstance(self.component, ChipPin) and not self.is_ghost:
+                pin_font = QFont("Segoe UI", 8)
+                pin_font.setBold(True)
+                painter.setFont(pin_font)
+                painter.setPen(QColor(palette.label_text))
+                painter.drawText(
+                    QRectF(-12.0, -9.0, 40.0, 18.0),
+                    Qt.AlignmentFlag.AlignCenter,
+                    f"{self.component.pin_number}:{self.component.pin_name[:5]}",
+                )
+
             if (
                 self.component.show_value
-                and self.component.component_type not in ("ground", "net_label")
+                and self.component.component_type not in ("ground", "net_label", "chip_pin", "custom_chip")
             ):
                 font.setBold(isinstance(self.component, (Voltmeter, Ammeter)))
                 painter.setFont(font)

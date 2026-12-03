@@ -708,6 +708,8 @@ class CircuitView(QGraphicsView):
             return self.open_function_generator_dialog(item)
         if isinstance(comp, RLCMeter):
             return self.open_rlc_meter_dialog(item)
+        if comp.component_type == "custom_chip":
+            return self._open_chip_editor_for_item(item)
         if not comp.get_editable_parameters() and not isinstance(comp, (Switch, NetLabel)):
             return False
 
@@ -760,6 +762,40 @@ class CircuitView(QGraphicsView):
             notices.append(f"{pot.name} wiper: {new_alpha * 100.0:.0f}%")
         if notices:
             self.circuit_scene.status_notice.emit(" | ".join(notices))
+        return True
+
+    def _open_chip_editor_for_item(self, item: ComponentItem) -> bool:
+        """Open In-Place Chip Edit Mode (if hosted in `MainWindow`) for a `CustomChip`."""
+        from circuitsim.components.custom_chip import CustomChip
+
+        if not isinstance(item.component, CustomChip):
+            return False
+        win = self.window()
+        if win is not None and hasattr(win, "enter_chip_edit_mode"):
+            win.enter_chip_edit_mode(item.component.definition)
+            return True
+        return False
+
+    def _save_embedded_chip_to_library(self, item: ComponentItem) -> bool:
+        """Save an embedded `.circ` `CustomChip` definition to user `CustomChipLibrary`."""
+        from circuitsim.components.custom_chip import CustomChip
+        from circuitsim.io.chip_library import CustomChipLibrary, get_default_chip_library
+
+        if not isinstance(item.component, CustomChip):
+            return False
+        win = self.window()
+        raw_lib = getattr(win, "chip_library", None) or getattr(
+            self.circuit_scene, "chip_library", None
+        )
+        lib = raw_lib if isinstance(raw_lib, CustomChipLibrary) else get_default_chip_library()
+        lib.save_user_chip(item.component.definition)
+        if win is not None and hasattr(win, "palette_widget"):
+            pal_w = getattr(win, "palette_widget", None)
+            if pal_w is not None and hasattr(pal_w, "refresh_custom_chips"):
+                pal_w.refresh_custom_chips()
+        self.circuit_scene.status_notice.emit(
+            f"Saved '{item.component.definition.name}' to My Custom Chips library."
+        )
         return True
 
     def open_part_picker_for_item(self, item: ComponentItem) -> bool:
@@ -1294,6 +1330,17 @@ class CircuitView(QGraphicsView):
                 lambda: self.open_quick_edit_for_item(target_comp)
             )
             menu.addAction(act_edit)
+            if target_comp.component.component_type == "custom_chip":
+                act_edit_chip = QAction("Edit Chip Internals...", menu)
+                act_edit_chip.triggered.connect(
+                    lambda: self._open_chip_editor_for_item(target_comp)
+                )
+                menu.addAction(act_edit_chip)
+                act_save_chip = QAction("Save Embedded Chip to My Library", menu)
+                act_save_chip.triggered.connect(
+                    lambda: self._save_embedded_chip_to_library(target_comp)
+                )
+                menu.addAction(act_save_chip)
             if target_comp.component.component_type in (
                 "diode",
                 "zener_diode",

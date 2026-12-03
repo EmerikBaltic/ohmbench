@@ -24,6 +24,7 @@ from circuitsim.app.themes import ThemeMode, get_theme_palette, resolve_theme_mo
 from circuitsim.canvas.symbol_geometry import (
     DEFAULT_IEC_SYMBOLS_DIR,
     SymbolMetadata,
+    build_custom_chip_metadata,
     build_custom_macro_metadata,
     load_all_iec_metadata,
     polarity_mark_positions,
@@ -62,6 +63,10 @@ class SymbolLibrary:
         """Return `SymbolMetadata` for `component_id`."""
         if component_id == "custom_macro":
             return build_custom_macro_metadata("CustomMacro", ("IN", "OUT"))
+        if component_id == "custom_chip":
+            from circuitsim.components.custom_chip import make_empty_chip_definition
+
+            return build_custom_chip_metadata(make_empty_chip_definition("Custom IC"))
         if component_id not in self._metadata:
             raise KeyError(f"Unknown symbol component_id {component_id!r}.")
         return self._metadata[component_id]
@@ -156,7 +161,7 @@ class SymbolLibrary:
 
         svg_renderer = (
             None
-            if (component_id == "custom_macro" or prefer_procedural)
+            if (component_id in ("custom_macro", "custom_chip", "chip_pin") or prefer_procedural)
             else self.get_svg_renderer(
                 component_id,
                 state=state,
@@ -204,6 +209,56 @@ class SymbolLibrary:
                 tx, ty = term.local_px
                 edge_x = bx if tx < 0.0 else (bx + bw)
                 painter.drawLine(QPointF(tx, ty), QPointF(edge_x, ty))
+            painter.restore()
+        elif component_id == "custom_chip":
+            painter.save()
+            pen = QPen(QColor(stroke_color), float(pen_width))
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(body_brush)
+            half_w_px = float(w_px) / 2.0
+            half_h_px = float(h_px) / 2.0
+            has_tb = any(abs(t.local_px[1]) >= half_h_px - 1.0 for t in meta.terminals)
+            pad_x = 14.0
+            pad_y = 14.0 if has_tb else 10.0
+            bx = -half_w_px + pad_x
+            by = -half_h_px + pad_y
+            bw = max(40.0, float(w_px) - 2.0 * pad_x)
+            bh = max(32.0, float(h_px) - 2.0 * pad_y)
+            painter.drawRoundedRect(QRectF(bx, by, bw, bh), 3.0, 3.0)
+            # Standard DIP top orientation notch
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            notch_rect = QRectF(-7.0, by - 7.0, 14.0, 14.0)
+            painter.drawArc(notch_rect, 180 * 16, 180 * 16)
+            # Pin leads from outer grid terminals cleanly onto body edges
+            for term in meta.terminals:
+                tx, ty = term.local_px
+                if abs(tx) >= half_w_px - 1.0:
+                    edge_x = bx if tx < 0.0 else (bx + bw)
+                    painter.drawLine(QPointF(tx, ty), QPointF(edge_x, ty))
+                else:
+                    edge_y = by if ty < 0.0 else (by + bh)
+                    painter.drawLine(QPointF(tx, ty), QPointF(tx, edge_y))
+            painter.restore()
+        elif component_id == "chip_pin":
+            painter.save()
+            pen = QPen(QColor(stroke_color), float(pen_width))
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(body_brush)
+            painter.drawLine(QPointF(-20.0, 0.0), QPointF(-8.0, 0.0))
+            port_poly = QPolygonF(
+                [
+                    QPointF(-8.0, -9.0),
+                    QPointF(22.0, -9.0),
+                    QPointF(28.0, 0.0),
+                    QPointF(22.0, 9.0),
+                    QPointF(-8.0, 9.0),
+                ]
+            )
+            painter.drawPolygon(port_poly)
             painter.restore()
         else:
             self._paint_procedural_iec(
@@ -463,6 +518,85 @@ class SymbolLibrary:
         pixmap = QPixmap.fromImage(img)
         pixmap.setDevicePixelRatio(dpr)
         return QIcon(pixmap)
+
+    def create_custom_chip_palette_icon(
+        self,
+        defn: object,
+        *,
+        theme: ThemeMode | str = ThemeMode.DARK,
+        size: tuple[int, int] = (40, 22),
+    ) -> QIcon:
+        """Render a crisp 3x HiDPI IC icon strictly inside `>= 3 px` safe margins (O2b)."""
+        theme_pal = get_theme_palette(resolve_theme_mode(theme))
+        stroke_hex = theme_pal.symbol_stroke
+        term_hex = theme_pal.symbol_pin
+        fill_str = str(theme_pal.symbol_fill).strip()
+        fill_valid = fill_str.lower() not in ("", "none", "transparent")
+
+        dpr = 3.0
+        w_log = max(16, int(size[0]))
+        h_log = max(14, int(size[1]))
+        w_px = max(1, round(w_log * dpr))
+        h_px = max(1, round(h_log * dpr))
+
+        img = QImage(w_px, h_px, QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(Qt.GlobalColor.transparent)
+
+        pad_x = 4.2
+        pad_y = 4.0
+        left = pad_x
+        right = float(w_log) - pad_x
+        body_left = left + 4.5
+        body_right = right - 4.5
+        body_rect = QRectF(
+            body_left,
+            pad_y,
+            max(8.0, body_right - body_left),
+            max(6.0, float(h_log) - 2.0 * pad_y),
+        )
+
+        painter = QPainter(img)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.scale(dpr, dpr)
+
+        pen = QPen(QColor(stroke_hex), 1.35)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(QBrush(QColor(fill_str)) if fill_valid else Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(body_rect, 1.5, 1.5)
+
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        cx = body_rect.center().x()
+        painter.drawArc(
+            QRectF(cx - 2.2, body_rect.top() - 2.2, 4.4, 4.4),
+            180 * 16,
+            180 * 16,
+        )
+
+        pins = (
+            list(defn.sorted_pins())
+            if hasattr(defn, "sorted_pins")
+            else list(getattr(defn, "pins", ()))
+        )
+        n_rows = max(2, min(4, (len(pins) + 1) // 2))
+        y0 = body_rect.top() + 2.6
+        y1 = body_rect.bottom() - 2.6
+        for r_idx in range(n_rows):
+            frac = 0.5 if n_rows == 1 else r_idx / float(n_rows - 1)
+            py = y0 + frac * max(0.0, y1 - y0)
+            painter.setPen(pen)
+            painter.drawLine(QPointF(left, py), QPointF(body_left, py))
+            painter.drawLine(QPointF(body_right, py), QPointF(right, py))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(term_hex))
+            painter.drawEllipse(QPointF(left, py), 1.0, 1.0)
+            painter.drawEllipse(QPointF(right, py), 1.0, 1.0)
+
+        painter.end()
+        pm = QPixmap.fromImage(img)
+        pm.setDevicePixelRatio(dpr)
+        return QIcon(pm)
 
     def _paint_procedural_iec(
         self,

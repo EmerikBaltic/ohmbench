@@ -493,3 +493,173 @@ def test_q3_custom_chip_flattening_nesting_ac_rlc_and_cycle_guard(
     assert ".ENDS RDIV_4PIN" in spice_text
     assert "XU1" in spice_text
     assert "XU2" in spice_text
+
+
+def test_q4_custom_chip_grid_snapped_rendering_palette_and_self_contained_circ(
+    qapp: QApplication, tmp_path: Path, isolated_user_data_dir: Path
+) -> None:
+    """Q4: Verify CustomChip grid alignment, 6-theme 3x DPR palette icons, dynamic palette, inspector, and self-contained .circ."""
+    import json
+    from PySide6.QtCore import QPointF, QSize, Qt
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtWidgets import QSlider
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.app.themes import THEME_ORDER
+    from circuitsim.canvas.component_item import ComponentItem
+    from circuitsim.canvas.scene import CircuitScene
+    from circuitsim.canvas.symbol_geometry import build_custom_chip_metadata
+    from circuitsim.canvas.symbol_renderer import SymbolLibrary
+    from circuitsim.components.custom_chip import ChipPinSpec, CustomChip, CustomChipDefinition
+    from circuitsim.engine import MNASolver
+    from circuitsim.io.chip_library import CustomChipLibrary
+    from circuitsim.wiring.serializer import load_document_v2, save_document_v2
+
+    # 1. Exact grid snapping across DIP 4/8/14/16 and custom 4-sided chip under rotations & flips
+    lib = SymbolLibrary()
+    for n_pins in (4, 8, 14, 16):
+        pins = tuple(
+            ChipPinSpec(
+                i,
+                f"P{i}",
+                "left" if i <= n_pins // 2 else "right",
+                (i - 1) if i <= n_pins // 2 else (n_pins - i),
+            )
+            for i in range(1, n_pins + 1)
+        )
+        defn = CustomChipDefinition(chip_id=f"dip_{n_pins}", name=f"DIP{n_pins}", package_style="dip", pins=pins)
+        chip = CustomChip("U1", defn)
+        item = ComponentItem(chip, lib)
+        item.setPos(QPointF(40.0, -60.0))
+        for flipped in (False, True):
+            item.set_flipped_h(flipped)
+            for rot in (0, 90, 180, 270):
+                item.set_rotation_deg(rot)
+                tpos = item.terminal_scene_positions_px()
+                assert len(tpos) == n_pins
+                for px, py in tpos.values():
+                    assert px % 20 == 0 and py % 20 == 0
+
+    custom_4s = CustomChipDefinition(
+        chip_id="custom_4s",
+        name="Quad4Side",
+        package_style="custom",
+        pins=(
+            ChipPinSpec(1, "L1", "left", 0),
+            ChipPinSpec(2, "T1", "top", 0),
+            ChipPinSpec(3, "R1", "right", 0),
+            ChipPinSpec(4, "B1", "bottom", 0),
+        ),
+    )
+    meta_4s = build_custom_chip_metadata(custom_4s)
+    assert len(meta_4s.terminals) == 4
+    item_4s = ComponentItem(CustomChip("U4", custom_4s), lib)
+    item_4s.setPos(QPointF(100.0, 100.0))
+    for px, py in item_4s.terminal_scene_positions_px().values():
+        assert px % 20 == 0 and py % 20 == 0
+
+    # 2. All 6 themes render crisp CustomChip paint + O2b 3x DPR palette icons with >= 9 px physical top/bottom margin
+    div_def = _make_divider_chip_def(chip_id="user_div_portable")
+    for mode in THEME_ORDER:
+        item_t = ComponentItem(CustomChip("U1", div_def), lib, theme=mode)
+        img_paint = QImage(220, 220, QImage.Format.Format_ARGB32_Premultiplied)
+        img_paint.fill(Qt.GlobalColor.transparent)
+        p = QPainter(img_paint)
+        p.translate(110.0, 110.0)
+        from PySide6.QtWidgets import QStyleOptionGraphicsItem
+
+        item_t.paint(p, QStyleOptionGraphicsItem(), None)
+        p.end()
+
+        icon = lib.create_custom_chip_palette_icon(div_def, theme=mode, size=(40, 22))
+        assert not icon.isNull()
+        pm = icon.pixmap(QSize(40, 22), 3.0)
+        assert pm.width() == 120 and pm.height() == 66
+        qimg = pm.toImage()
+        top_non_empty = next(
+            (y for y in range(66) if any(qimg.pixelColor(x, y).alpha() > 0 for x in range(120))),
+            66,
+        )
+        bot_non_empty = next(
+            (y for y in range(65, -1, -1) if any(qimg.pixelColor(x, y).alpha() > 0 for x in range(120))),
+            -1,
+        )
+        assert top_non_empty >= 9 and (65 - bot_non_empty) >= 9
+
+    # 3. Dynamic palette ("Custom Chips" shown, "chip_pin" hidden, N1 built-ins unique) & Inspector ZERO QSlider
+    win = MainWindow()
+    try:
+        tree = win.palette_widget.tree
+        cat_names = [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())]
+        assert "Custom Chips" in cat_names
+        assert "Chip Edit Tools" not in cat_names
+        seen_builtins: dict[str, int] = {}
+        for i in range(tree.topLevelItemCount()):
+            cat_it = tree.topLevelItem(i)
+            cname = cat_it.text(0)
+            if cname in ("My Custom Parts", "Custom Chips"):
+                continue
+            for j in range(cat_it.childCount()):
+                cid = str(cat_it.child(j).data(0, Qt.ItemDataRole.UserRole))
+                assert cid != "chip_pin"
+                seen_builtins[cid] = seen_builtins.get(cid, 0) + 1
+        assert all(cnt == 1 for cnt in seen_builtins.values())
+
+        assert not win.info_dock.findChildren(QSlider)
+        assert not win.inspector_widget.findChildren(QSlider)
+
+        win.chip_library.save_user_chip(div_def)
+        win.palette_widget.refresh_custom_chips()
+        placed_u = win.circuit_scene.place_new_component(
+            "chip:user_div_portable", QPointF(0.0, 0.0)
+        )
+        assert placed_u is not None
+        assert isinstance(placed_u.component, CustomChip)
+        placed_u.component.pin_voltages = {"1": 10.0, "2": 0.0, "3": 0.0, "4": 5.0}
+        placed_u.setSelected(True)
+        win._update_info_panel(placed_u)
+        assert not win.inspector_widget.chip_pin_table.isHidden()
+        assert win.inspector_widget.chip_pin_table.rowCount() == 4
+        assert win.inspector_widget.chip_pin_table.item(3, 2).text() == "5 V"
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._switch_modified = False
+        win.close()
+
+    # 4. Self-contained .circ embedding: save, delete .ohmchip.json from user_dir, reload & simulate!
+    chip_lib_iso = CustomChipLibrary(user_dir=isolated_user_data_dir / "chips")
+    chip_lib_iso.save_user_chip(div_def)
+    sc = CircuitScene(lib)
+    sc.chip_library = chip_lib_iso
+    it_v = sc.place_new_component("dc_voltage", QPointF(-200.0, 0.0))
+    it_g = sc.place_new_component("ground", QPointF(-200.0, 120.0))
+    it_c = sc.place_new_component("chip:user_div_portable", QPointF(0.0, 0.0))
+    assert it_v is not None and it_g is not None and it_c is not None
+    it_v.component.set_parameter_value("dc_voltage", 10.0)
+    v_terms = it_v.terminal_scene_positions_px()
+    g_terms = it_g.terminal_scene_positions_px()
+    c_terms = it_c.terminal_scene_positions_px()
+    from circuitsim.wiring.model import TerminalRef
+
+    sc.add_wire(TerminalRef(it_v.component.name, "pos"), TerminalRef(it_c.component.name, "1"))
+    sc.add_wire(TerminalRef(it_v.component.name, "neg"), TerminalRef(it_g.component.name, "gnd"))
+    sc.add_wire(TerminalRef(it_g.component.name, "gnd"), TerminalRef(it_c.component.name, "2"))
+
+    circ_path = tmp_path / "self_contained_chip.circ"
+    doc_v2 = sc.to_document_v2()
+    save_document_v2(circ_path, doc_v2)
+    sc.shutdown_scene()
+
+    raw_saved = json.loads(circ_path.read_text(encoding="utf-8"))
+    assert "custom_chips" in raw_saved
+    assert "user_div_portable" in raw_saved["custom_chips"]
+
+    # Delete user chip file completely before reloading .circ
+    assert chip_lib_iso.delete_user_chip("user_div_portable") is True
+    assert chip_lib_iso.get_chip("user_div_portable") is None
+
+    reloaded = load_document_v2(circ_path)
+    nl = reloaded.build_circuit()
+    dc_reloaded = MNASolver(nl.circuit).solve_dc()
+    u_reloaded = next(c for c in nl.circuit.components if isinstance(c, CustomChip))
+    assert u_reloaded.pin_voltages["4"] == pytest.approx(5.0, abs=1e-4)
+    _ = dc_reloaded
