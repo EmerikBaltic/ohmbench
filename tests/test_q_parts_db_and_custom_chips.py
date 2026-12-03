@@ -663,3 +663,89 @@ def test_q4_custom_chip_grid_snapped_rendering_palette_and_self_contained_circ(
     u_reloaded = next(c for c in nl.circuit.components if isinstance(c, CustomChip))
     assert u_reloaded.pin_voltages["4"] == pytest.approx(5.0, abs=1e-4)
     _ = dc_reloaded
+
+
+def test_q5_chip_designer_edit_mode_create_save_and_restore_parent_scene(
+    qapp: QApplication, tmp_path: Path, isolated_user_data_dir: Path
+) -> None:
+    """Q5: Configure NewCustomChipDialog, enter in-place edit mode, save .ohmchip.json, restore parent scene, and test cancel."""
+    from PySide6.QtCore import QPointF, Qt
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.components.chip_pin import ChipPin
+    from circuitsim.dialogs.custom_chip_dialog import NewCustomChipDialog
+    from circuitsim.wiring.model import TerminalRef
+
+    # 1. Configure NewCustomChipDialog offscreen
+    dlg = NewCustomChipDialog()
+    dlg.name_edit.setText("TestAmp")
+    dlg.desc_edit.setText("Test 4-Pin Bridge/Amp")
+    dlg._apply_pin_count_preset(4)
+    dlg.accept()
+    defn = dlg.build_definition()
+    assert defn.chip_id == "testamp"
+    assert len(defn.pins) == 4
+    dlg.close()
+
+    # 2. Enter Chip Edit Mode in MainWindow, wire internal resistor, Save & Return
+    win = MainWindow()
+    try:
+        r_parent = win.circuit_scene.place_new_component("resistor", QPointF(0.0, 0.0))
+        assert r_parent is not None
+        r_parent_name = r_parent.component.name
+        win.circuit_scene.undo_stack.setClean()
+
+        assert win.chip_edit_banner.isHidden()
+        win.enter_chip_edit_mode(defn)
+        assert not win.chip_edit_banner.isHidden()
+        assert "TestAmp" in win.chip_edit_breadcrumb.text()
+
+        # Verify "Chip Edit Tools" -> "chip_pin" is now visible ONLY in edit mode
+        tree = win.palette_widget.tree
+        cat_names = [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())]
+        assert "Chip Edit Tools" in cat_names
+        pin_items = [
+            it for it in win.circuit_scene.placed_items if isinstance(it.component, ChipPin)
+        ]
+        assert len(pin_items) == 4
+
+        # Wire a 1 kOhm resistor internally between Pin 1 and Pin 4
+        r_int = win.circuit_scene.place_new_component("resistor", QPointF(0.0, 0.0))
+        assert r_int is not None
+        p1_item = next(it for it in pin_items if it.component.pin_number == 1)
+        p4_item = next(it for it in pin_items if it.component.pin_number == 4)
+        win.circuit_scene.add_wire(TerminalRef(p1_item.component.name, "p"), TerminalRef(r_int.component.name, "a"))
+        win.circuit_scene.add_wire(TerminalRef(r_int.component.name, "b"), TerminalRef(p4_item.component.name, "p"))
+
+        saved_def = win.save_and_exit_chip_edit_mode()
+        assert saved_def is not None
+        assert win.chip_edit_banner.isHidden()
+
+        # Confirm "Chip Pin" is hidden again and "TestAmp" saved to isolated user chips dir
+        cat_names_after = [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())]
+        assert "Chip Edit Tools" not in cat_names_after
+        assert (isolated_user_data_dir / "chips" / "testamp.ohmchip.json").is_file()
+        assert win.chip_library.get_chip("testamp") is not None
+
+        # Confirm parent schematic restored intact
+        restored_names = [it.component.name for it in win.circuit_scene.placed_items]
+        assert restored_names == [r_parent_name]
+
+        # Test Export / Import round-trip
+        exp_path = tmp_path / "testamp_export.ohmchip.json"
+        win.chip_library.export_chip_file("testamp", exp_path)
+        assert exp_path.is_file()
+        assert win.chip_library.delete_user_chip("testamp") is True
+        re_imp = win.chip_library.import_chip_file(exp_path)
+        assert re_imp.chip_id == "testamp"
+
+        # 3. Test Cancel leaves parent schematic untouched and discards subcircuit edits
+        win.enter_chip_edit_mode(re_imp)
+        assert not win.chip_edit_banner.isHidden()
+        win.circuit_scene.place_new_component("capacitor", QPointF(0.0, -80.0))
+        win.cancel_chip_edit_mode()
+        assert win.chip_edit_banner.isHidden()
+        assert [it.component.name for it in win.circuit_scene.placed_items] == [r_parent_name]
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._switch_modified = False
+        win.close()
