@@ -82,6 +82,7 @@ _EXTRA_SETTINGS: dict[str, dict[str, str]] = {
         "color": "str",
         "burnout_enabled": "bool",
         "burnout_current": "float_or_none",
+        "model_name": "str",
     },
     "diode": {
         "model_name": "str",
@@ -276,6 +277,9 @@ def _component_to_dict(spec: PlacedComponentSpec) -> dict[str, Any]:
         from circuitsim.io.user_library import serialize_macro_def
 
         settings["macro_payload"] = serialize_macro_def(comp.macro_def)  # type: ignore[arg-type]
+    comp_ratings = getattr(comp, "ratings", None)
+    if isinstance(comp_ratings, dict) and comp_ratings:
+        settings["part_ratings"] = {str(k): float(v) for k, v in comp_ratings.items()}
     # Note: for a switch "closed" is the position shown on the canvas (what the
     # user sees), so that is what gets saved.
 
@@ -475,6 +479,14 @@ def _component_from_dict(entry: object, index: int) -> PlacedComponentSpec:
     allowed_extra = _EXTRA_SETTINGS.get(ctype, {})
     for key, value in settings.items():
         if ctype == "custom_macro" and key == "macro_payload":
+            continue
+        if key == "part_ratings":
+            if isinstance(value, dict) and hasattr(comp, "ratings"):
+                comp.ratings = {
+                    str(rk): float(rv)
+                    for rk, rv in value.items()
+                    if _is_number(rv)
+                }
             continue
         if key not in allowed_extra:
             raise CircuitFileError(f"{who} has an unknown setting '{key}'.")

@@ -780,7 +780,7 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | Item | Description | Status | Notes |
 | :--- | :--- | :--- | :--- |
 | `Q0` | Create `phase-q-parts-db-and-custom-chips` branch, add Phase Q queue to `PROGRESS.md` & create `tests/test_q_parts_db_and_custom_chips.py` | `[x]` | Done |
-| `Q1` | Extensible JSON Part Database (`150+` US & EU parts across BJTs/MOSFETs/Diodes/Zeners/LEDs/Op-Amps) & real datasheet SOA stress integration | `[ ]` | Pending |
+| `Q1` | Extensible JSON Part Database (`150+` US & EU parts across BJTs/MOSFETs/Diodes/Zeners/LEDs/Op-Amps) & real datasheet SOA stress integration | `[x]` | Done (`14 passed in 15.66s` across `test_q_parts_db_and_custom_chips`, `test_o_community_suite`, `test_f4_component_stress`; 150 built-in parts across 6 JSON packs) |
 | `Q2` | SPICE `.model` importer, searchable parametric `PickPartDialog` & direct `Space` Quick-Place DB placement | `[ ]` | Pending |
 | `Q3` | Qt-free hierarchical `CustomChip` / `ChipPin` engine, built-in showcase chips, recursive netlist flattener (`SubcircuitCycleError`), & SPICE `.SUBCKT` export | `[ ]` | Pending |
 | `Q4` | `CustomChip` grid-snapped procedural IC rendering across all 6 themes, dynamic `"Custom Chips"` palette, live pin telemetry inspector & self-contained `.circ` embedding | `[ ]` | Pending |
