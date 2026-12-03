@@ -227,6 +227,8 @@ class ComponentPaletteWidget(QWidget):
 
         grouped: dict[str, list[str]] = {cat: [] for cat in CATEGORY_ORDER}
         for comp_id, meta in catalog.items():
+            if comp_id == "chip_pin":
+                continue
             grouped.setdefault(meta.category, []).append(comp_id)
 
         for category, comp_ids in grouped.items():

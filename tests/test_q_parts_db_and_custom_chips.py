@@ -224,3 +224,272 @@ def test_q2_spice_model_importer_picker_dialog_and_quick_place_integration(
     qp.close()
     scene.shutdown_scene()
     assert QDialog is not None
+
+
+def _make_divider_chip_def(chip_id: str = "rdiv_4pin", r_top: float = 1000.0, r_bot: float = 1000.0):
+    from circuitsim.components.custom_chip import ChipPinSpec, CustomChipDefinition
+
+    return CustomChipDefinition(
+        chip_id=chip_id,
+        name="ResDivider",
+        description="2:1 Resistive Divider",
+        package_style="dip",
+        pins=(
+            ChipPinSpec(1, "IN", "left", 0),
+            ChipPinSpec(2, "GND", "left", 1),
+            ChipPinSpec(3, "NC", "right", 1),
+            ChipPinSpec(4, "OUT", "right", 0),
+        ),
+        internal_circuit_data={
+            "format": "circuitsim",
+            "schema_version": 2,
+            "components": [
+                {"type": "chip_pin", "name": "PIN1", "label": "IN", "show_value": True, "center_px": [-140, -40], "rotation_deg": 180, "flipped_h": False, "parameters": {"pin_number": 1, "pin_order": 0}, "settings": {"pin_name": "IN", "side": "left"}},
+                {"type": "chip_pin", "name": "PIN2", "label": "GND", "show_value": True, "center_px": [-140, 40], "rotation_deg": 180, "flipped_h": False, "parameters": {"pin_number": 2, "pin_order": 1}, "settings": {"pin_name": "GND", "side": "left"}},
+                {"type": "chip_pin", "name": "PIN3", "label": "NC", "show_value": True, "center_px": [140, 60], "rotation_deg": 0, "flipped_h": False, "parameters": {"pin_number": 3, "pin_order": 1}, "settings": {"pin_name": "NC", "side": "right"}},
+                {"type": "chip_pin", "name": "PIN4", "label": "OUT", "show_value": True, "center_px": [140, -40], "rotation_deg": 0, "flipped_h": False, "parameters": {"pin_number": 4, "pin_order": 0}, "settings": {"pin_name": "OUT", "side": "right"}},
+                {"type": "resistor", "name": "R1", "label": "R1", "show_value": True, "center_px": [-40, -40], "rotation_deg": 0, "flipped_h": False, "parameters": {"resistance": r_top}, "settings": {}},
+                {"type": "resistor", "name": "R2", "label": "R2", "show_value": True, "center_px": [40, 40], "rotation_deg": 180, "flipped_h": False, "parameters": {"resistance": r_bot}, "settings": {}},
+            ],
+            "junctions": [{"id": "J1", "x": 40, "y": -40}],
+            "wires": [
+                {"id": "W1", "end_a": {"kind": "terminal", "component": "PIN1", "terminal": "p"}, "end_b": {"kind": "terminal", "component": "R1", "terminal": "a"}, "hints": []},
+                {"id": "W2", "end_a": {"kind": "terminal", "component": "R1", "terminal": "b"}, "end_b": {"kind": "junction", "id": "J1"}, "hints": []},
+                {"id": "W3", "end_a": {"kind": "junction", "id": "J1"}, "end_b": {"kind": "terminal", "component": "PIN4", "terminal": "p"}, "hints": []},
+                {"id": "W4", "end_a": {"kind": "junction", "id": "J1"}, "end_b": {"kind": "terminal", "component": "R2", "terminal": "a"}, "hints": []},
+                {"id": "W5", "end_a": {"kind": "terminal", "component": "R2", "terminal": "b"}, "end_b": {"kind": "terminal", "component": "PIN2", "terminal": "p"}, "hints": []},
+            ],
+        },
+    )
+
+
+def test_q3_custom_chip_flattening_nesting_ac_rlc_and_cycle_guard(
+    tmp_path: Path, isolated_user_data_dir: Path
+) -> None:
+    """Q3: Test CustomChip library, showcase ICs, multi-instance flattening, nesting, cycle guard, AC/RLC, and SPICE .SUBCKT."""
+    from circuitsim.components import (
+        CustomChip,
+        DCVoltageSource,
+        Ground,
+        RLCMeter,
+        Resistor,
+    )
+    from circuitsim.components.custom_chip import ChipPinSpec, CustomChipDefinition
+    from circuitsim.engine import MNASolver, measure_rlc_impedance, run_ac_sweep
+    from circuitsim.engine.errors import SubcircuitCycleError
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.engine.simulation_session import SimulationSession
+    from circuitsim.io.chip_library import CustomChipLibrary
+    from circuitsim.io.spice_export import export_to_spice_netlist
+
+    lib = CustomChipLibrary(user_dir=tmp_path / "chips")
+    chips = {c.chip_id: c for c in lib.list_chips()}
+    assert "db107_bridge_4pin" in chips
+    assert "opamp_gain2_8pin" in chips
+    assert "half_adder_4pin" in chips
+
+    # 1. Two independent divider instances on different voltage rails (DC + Transient + telemetry)
+    div_def = _make_divider_chip_def()
+    c_multi = Circuit()
+    c_multi.add(Ground("GND1", "0"))
+    c_multi.add(DCVoltageSource("V1", "in1", "0", voltage=10.0))
+    c_multi.add(DCVoltageSource("V2", "in2", "0", voltage=6.0))
+    u1 = CustomChip("U1", div_def, nodes=("in1", "0", "u1_nc", "out1"))
+    u2 = CustomChip("U2", div_def, nodes=("in2", "0", "u2_nc", "out2"))
+    c_multi.add(u1)
+    c_multi.add(u2)
+    c_multi.add(Resistor("RL1", "out1", "0", resistance=1e9))
+    c_multi.add(Resistor("RL2", "out2", "0", resistance=1e9))
+
+    solver_multi = MNASolver(c_multi)
+    dc_multi = solver_multi.solve_dc()
+    assert dc_multi.node_voltages["out1"] == pytest.approx(5.0, abs=1e-4)
+    assert dc_multi.node_voltages["out2"] == pytest.approx(3.0, abs=1e-4)
+    assert u1.pin_voltages["4"] == pytest.approx(5.0, abs=1e-4)
+    assert u2.pin_voltages["4"] == pytest.approx(3.0, abs=1e-4)
+
+    for _ in range(4):
+        tr_res = solver_multi.step_transient(1e-4)
+        assert tr_res.node_voltages["out1"] == pytest.approx(5.0, abs=1e-4)
+        assert tr_res.node_voltages["out2"] == pytest.approx(3.0, abs=1e-4)
+
+    # 2a. Showcase Chip 1: db107_bridge_4pin full-wave bridge rectifier
+    c_br = Circuit()
+    c_br.add(Ground("GND1", "0"))
+    c_br.add(DCVoltageSource("VIN", "ac1", "ac2", voltage=10.0))
+    c_br.add(DCVoltageSource("VREF", "ac2", "0", voltage=0.0))
+    u_br = CustomChip("U_BR", chips["db107_bridge_4pin"], nodes=("ac1", "ac2", "0", "vpos"))
+    c_br.add(u_br)
+    c_br.add(Resistor("RL", "vpos", "0", resistance=1000.0))
+    dc_br = MNASolver(c_br).solve_dc()
+    assert 7.5 < dc_br.node_voltages["vpos"] < 9.5  # ~10V minus two 1N4007 drops
+
+    # 2b. Showcase Chip 2: opamp_gain2_8pin (1V -> ~2V non-inverting)
+    c_op = Circuit()
+    c_op.add(Ground("GND1", "0"))
+    c_op.add(DCVoltageSource("VIN", "vin", "0", voltage=1.0))
+    u_op = CustomChip(
+        "U_OP",
+        chips["opamp_gain2_8pin"],
+        nodes=("nc1", "vin", "0", "nc4", "nc5", "vout", "nc7", "nc8"),
+    )
+    c_op.add(u_op)
+    c_op.add(Resistor("RL", "vout", "0", resistance=10_000.0))
+    dc_op = MNASolver(c_op).solve_dc()
+    assert dc_op.node_voltages["vout"] == pytest.approx(2.0, abs=1e-3)
+
+    # 2c. Showcase Chip 3: half_adder_4pin full 4-row truth table
+    for a_v, b_v, exp_sum, exp_carry in (
+        (0.0, 0.0, 0.0, 0.0),
+        (5.0, 0.0, 5.0, 0.0),
+        (0.0, 5.0, 5.0, 0.0),
+        (5.0, 5.0, 0.0, 5.0),
+    ):
+        c_ha = Circuit()
+        c_ha.add(Ground("GND1", "0"))
+        c_ha.add(DCVoltageSource("VA", "a", "0", voltage=a_v))
+        c_ha.add(DCVoltageSource("VB", "b", "0", voltage=b_v))
+        c_ha.add(CustomChip("U_HA", chips["half_adder_4pin"], nodes=("a", "b", "carry", "sum")))
+        c_ha.add(Resistor("RC", "carry", "0", resistance=1e6))
+        c_ha.add(Resistor("RS", "sum", "0", resistance=1e6))
+        dc_ha = MNASolver(c_ha).solve_dc()
+        assert dc_ha.node_voltages["sum"] == pytest.approx(exp_sum, abs=0.1)
+        assert dc_ha.node_voltages["carry"] == pytest.approx(exp_carry, abs=0.1)
+
+    # 3. Nested CustomChip (gain4 wraps two cascaded gain2 chips)
+    gain4_def = CustomChipDefinition(
+        chip_id="nested_gain4",
+        name="Gain x4",
+        package_style="dip",
+        pins=(
+            ChipPinSpec(1, "IN", "left", 0),
+            ChipPinSpec(2, "GND", "left", 1),
+            ChipPinSpec(3, "NC", "right", 1),
+            ChipPinSpec(4, "OUT", "right", 0),
+        ),
+        internal_circuit_data={
+            "format": "circuitsim",
+            "schema_version": 2,
+            "components": [
+                {"type": "chip_pin", "name": "PIN1", "label": "IN", "show_value": True, "center_px": [-200, -40], "rotation_deg": 180, "flipped_h": False, "parameters": {"pin_number": 1, "pin_order": 0}, "settings": {"pin_name": "IN", "side": "left"}},
+                {"type": "chip_pin", "name": "PIN2", "label": "GND", "show_value": True, "center_px": [-200, 40], "rotation_deg": 180, "flipped_h": False, "parameters": {"pin_number": 2, "pin_order": 1}, "settings": {"pin_name": "GND", "side": "left"}},
+                {"type": "chip_pin", "name": "PIN3", "label": "NC", "show_value": True, "center_px": [200, 40], "rotation_deg": 0, "flipped_h": False, "parameters": {"pin_number": 3, "pin_order": 1}, "settings": {"pin_name": "NC", "side": "right"}},
+                {"type": "chip_pin", "name": "PIN4", "label": "OUT", "show_value": True, "center_px": [200, -40], "rotation_deg": 0, "flipped_h": False, "parameters": {"pin_number": 4, "pin_order": 0}, "settings": {"pin_name": "OUT", "side": "right"}},
+                {"type": "custom_chip", "name": "UA", "label": "UA", "show_value": True, "center_px": [-60, 0], "rotation_deg": 0, "flipped_h": False, "parameters": {}, "settings": {"chip_id": "opamp_gain2_8pin", "chip_definition": chips["opamp_gain2_8pin"].to_dict()}},
+                {"type": "custom_chip", "name": "UB", "label": "UB", "show_value": True, "center_px": [60, 0], "rotation_deg": 0, "flipped_h": False, "parameters": {}, "settings": {"chip_id": "opamp_gain2_8pin", "chip_definition": chips["opamp_gain2_8pin"].to_dict()}},
+            ],
+            "junctions": [{"id": "JG", "x": -140, "y": 40}],
+            "wires": [
+                {"id": "W1", "end_a": {"kind": "terminal", "component": "PIN1", "terminal": "p"}, "end_b": {"kind": "terminal", "component": "UA", "terminal": "2"}, "hints": []},
+                {"id": "W2", "end_a": {"kind": "terminal", "component": "PIN2", "terminal": "p"}, "end_b": {"kind": "junction", "id": "JG"}, "hints": []},
+                {"id": "W3", "end_a": {"kind": "junction", "id": "JG"}, "end_b": {"kind": "terminal", "component": "UA", "terminal": "3"}, "hints": []},
+                {"id": "W4", "end_a": {"kind": "junction", "id": "JG"}, "end_b": {"kind": "terminal", "component": "UB", "terminal": "3"}, "hints": []},
+                {"id": "W5", "end_a": {"kind": "terminal", "component": "UA", "terminal": "6"}, "end_b": {"kind": "terminal", "component": "UB", "terminal": "2"}, "hints": []},
+                {"id": "W6", "end_a": {"kind": "terminal", "component": "UB", "terminal": "6"}, "end_b": {"kind": "terminal", "component": "PIN4", "terminal": "p"}, "hints": []},
+            ],
+        },
+    )
+    c_nest = Circuit()
+    c_nest.add(Ground("GND1", "0"))
+    c_nest.add(DCVoltageSource("VIN", "vin", "0", voltage=1.0))
+    c_nest.add(CustomChip("UG4", gain4_def, nodes=("vin", "0", "nc", "vout")))
+    c_nest.add(Resistor("RL", "vout", "0", resistance=10_000.0))
+    dc_nest = MNASolver(c_nest).solve_dc()
+    assert dc_nest.node_voltages["vout"] == pytest.approx(4.0, abs=2e-3)
+
+    # 4. Cycle guard (A -> B -> A) raises SubcircuitCycleError and converts to ProblemDiagnostic
+    cyc_b = CustomChipDefinition(
+        chip_id="cyc_b",
+        name="CycleB",
+        package_style="dip",
+        pins=(ChipPinSpec(1, "A", "left", 0), ChipPinSpec(2, "B", "right", 0)),
+        internal_circuit_data={
+            "format": "circuitsim", "schema_version": 2,
+            "components": [
+                {"type": "chip_pin", "name": "PIN1", "label": "A", "show_value": True, "center_px": [-100, 0], "rotation_deg": 180, "flipped_h": False, "parameters": {"pin_number": 1, "pin_order": 0}, "settings": {"pin_name": "A", "side": "left"}},
+                {"type": "chip_pin", "name": "PIN2", "label": "B", "show_value": True, "center_px": [100, 0], "rotation_deg": 0, "flipped_h": False, "parameters": {"pin_number": 2, "pin_order": 0}, "settings": {"pin_name": "B", "side": "right"}},
+                {"type": "custom_chip", "name": "UA", "label": "UA", "show_value": True, "center_px": [0, 0], "rotation_deg": 0, "flipped_h": False, "parameters": {}, "settings": {"chip_id": "cyc_a"}},
+            ],
+            "junctions": [],
+            "wires": [
+                {"id": "W1", "end_a": {"kind": "terminal", "component": "PIN1", "terminal": "p"}, "end_b": {"kind": "terminal", "component": "UA", "terminal": "1"}, "hints": []},
+                {"id": "W2", "end_a": {"kind": "terminal", "component": "UA", "terminal": "2"}, "end_b": {"kind": "terminal", "component": "PIN2", "terminal": "p"}, "hints": []},
+            ],
+        },
+    )
+    cyc_a = CustomChipDefinition(
+        chip_id="cyc_a",
+        name="CycleA",
+        package_style="dip",
+        pins=(ChipPinSpec(1, "A", "left", 0), ChipPinSpec(2, "B", "right", 0)),
+        internal_circuit_data={
+            "format": "circuitsim", "schema_version": 2,
+            "components": [
+                {"type": "chip_pin", "name": "PIN1", "label": "A", "show_value": True, "center_px": [-100, 0], "rotation_deg": 180, "flipped_h": False, "parameters": {"pin_number": 1, "pin_order": 0}, "settings": {"pin_name": "A", "side": "left"}},
+                {"type": "chip_pin", "name": "PIN2", "label": "B", "show_value": True, "center_px": [100, 0], "rotation_deg": 0, "flipped_h": False, "parameters": {"pin_number": 2, "pin_order": 0}, "settings": {"pin_name": "B", "side": "right"}},
+                {"type": "custom_chip", "name": "UB", "label": "UB", "show_value": True, "center_px": [0, 0], "rotation_deg": 0, "flipped_h": False, "parameters": {}, "settings": {"chip_id": "cyc_b"}},
+            ],
+            "junctions": [],
+            "wires": [
+                {"id": "W1", "end_a": {"kind": "terminal", "component": "PIN1", "terminal": "p"}, "end_b": {"kind": "terminal", "component": "UB", "terminal": "1"}, "hints": []},
+                {"id": "W2", "end_a": {"kind": "terminal", "component": "UB", "terminal": "2"}, "end_b": {"kind": "terminal", "component": "PIN2", "terminal": "p"}, "hints": []},
+            ],
+        },
+    )
+    lib.save_user_chip(cyc_a)
+    lib.save_user_chip(cyc_b)
+    c_cyc = Circuit()
+    c_cyc.chip_library = lib
+    c_cyc.add(Ground("GND1", "0"))
+    c_cyc.add(DCVoltageSource("V1", "a", "0", voltage=5.0))
+    c_cyc.add(CustomChip("U1", cyc_a, nodes=("a", "0")))
+    with pytest.raises(SubcircuitCycleError):
+        c_cyc.flat_components()
+    sess = SimulationSession(c_cyc)
+    frame = sess.start()
+    assert any(d.code == "subcircuit_cycle" for d in frame.diagnostics)
+
+    # 5. AC Sweep & RLC impedance measurement on a custom series RC chip (1 kOhm + 1 uF)
+    rc_def = CustomChipDefinition(
+        chip_id="series_rc",
+        name="SeriesRC",
+        package_style="dip",
+        pins=(ChipPinSpec(1, "A", "left", 0), ChipPinSpec(2, "B", "right", 0)),
+        internal_circuit_data={
+            "format": "circuitsim", "schema_version": 2,
+            "components": [
+                {"type": "chip_pin", "name": "PIN1", "label": "A", "show_value": True, "center_px": [-140, 0], "rotation_deg": 180, "flipped_h": False, "parameters": {"pin_number": 1, "pin_order": 0}, "settings": {"pin_name": "A", "side": "left"}},
+                {"type": "chip_pin", "name": "PIN2", "label": "B", "show_value": True, "center_px": [140, 0], "rotation_deg": 0, "flipped_h": False, "parameters": {"pin_number": 2, "pin_order": 0}, "settings": {"pin_name": "B", "side": "right"}},
+                {"type": "resistor", "name": "R1", "label": "R1", "show_value": True, "center_px": [-40, 0], "rotation_deg": 0, "flipped_h": False, "parameters": {"resistance": 1000.0}, "settings": {}},
+                {"type": "capacitor", "name": "C1", "label": "C1", "show_value": True, "center_px": [40, 0], "rotation_deg": 0, "flipped_h": False, "parameters": {"capacitance": 1e-6, "initial_voltage": 0.0}, "settings": {}},
+            ],
+            "junctions": [],
+            "wires": [
+                {"id": "W1", "end_a": {"kind": "terminal", "component": "PIN1", "terminal": "p"}, "end_b": {"kind": "terminal", "component": "R1", "terminal": "a"}, "hints": []},
+                {"id": "W2", "end_a": {"kind": "terminal", "component": "R1", "terminal": "b"}, "end_b": {"kind": "terminal", "component": "C1", "terminal": "a"}, "hints": []},
+                {"id": "W3", "end_a": {"kind": "terminal", "component": "C1", "terminal": "b"}, "end_b": {"kind": "terminal", "component": "PIN2", "terminal": "p"}, "hints": []},
+            ],
+        },
+    )
+    c_rlc = Circuit()
+    lcr = RLCMeter("LCR1", "hi", "lo", test_frequency_hz=1000.0)
+    c_rlc.add(lcr)
+    c_rlc.add(CustomChip("URC", rc_def, nodes=("hi", "lo")))
+    meas = measure_rlc_impedance(c_rlc, lcr)
+    assert meas.r_series_ohm == pytest.approx(1000.0, rel=1e-2)
+    assert meas.c_series_f == pytest.approx(1e-6, rel=1e-2)
+
+    c_ac = Circuit()
+    c_ac.add(Ground("GND1", "0"))
+    c_ac.add(DCVoltageSource("VAC", "in", "0", voltage=1.0))
+    c_ac.add(CustomChip("UDIV", div_def, nodes=("in", "0", "nc", "out")))
+    c_ac.add(Resistor("RL", "out", "0", resistance=1e9))
+    ac_res = run_ac_sweep(c_ac, frequencies_hz=[100.0, 1000.0])
+    assert abs(ac_res.node_phasors["out"][0]) == pytest.approx(0.5, abs=1e-3)
+
+    # 6. Hierarchical SPICE export (.SUBCKT / .ENDS + XU1)
+    spice_text = export_to_spice_netlist(c_multi, title="Hierarchy Check")
+    assert ".SUBCKT RDIV_4PIN" in spice_text
+    assert ".ENDS RDIV_4PIN" in spice_text
+    assert "XU1" in spice_text
+    assert "XU2" in spice_text

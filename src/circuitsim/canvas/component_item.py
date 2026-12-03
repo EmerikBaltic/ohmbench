@@ -130,6 +130,8 @@ COMPONENT_PREFIXES: dict[str, str] = {
     "rlc_meter": "LCR",
     "logic_probe": "LP",
     "net_label": "NET",
+    "chip_pin": "PIN",
+    "custom_chip": "U",
     "custom_macro": "X",
 }
 

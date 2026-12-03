@@ -11,7 +11,7 @@ from circuitsim.dialogs.value_parser import (
 )
 
 INT_PARAMETER_KEYS: frozenset[str] = frozenset(
-    ("initial_count", "count", "modulus", "bits", "adc_bits")
+    ("initial_count", "count", "modulus", "bits", "adc_bits", "pin_number", "pin_order")
 )
 
 

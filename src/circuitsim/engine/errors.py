@@ -55,6 +55,24 @@ class ZeroDelayLoopError(CircuitError):
         )
 
 
+class SubcircuitCycleError(CircuitError):
+    """Raised when hierarchical `CustomChip` instances form a recursive cycle or exceed depth limit."""
+
+    def __init__(
+        self,
+        cycle: tuple[str, ...] = (),
+        message: str | None = None,
+    ) -> None:
+        self.cycle = tuple(cycle)
+        super().__init__(
+            message
+            or (
+                "Recursive custom chip cycle detected: "
+                + (" -> ".join(cycle) if cycle else "unknown")
+            )
+        )
+
+
 @dataclass(frozen=True)
 class CircuitWarning:
     """Non-fatal circuit diagnostic warning (e.g. parallel ammeter, inductive kickback)."""

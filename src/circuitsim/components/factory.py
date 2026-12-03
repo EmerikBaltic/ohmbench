@@ -10,7 +10,9 @@ from circuitsim.components.base import Component
 from circuitsim.components.bjt import NPNBJT, PNPBJT
 from circuitsim.components.capacitor import Capacitor
 from circuitsim.components.center_tap_transformer import CenterTapTransformer
+from circuitsim.components.chip_pin import ChipPin
 from circuitsim.components.comparator import Comparator
+from circuitsim.components.custom_chip import CustomChip
 from circuitsim.components.custom_macro import CustomMacroBlock, package_subcircuit_macro
 from circuitsim.components.ground import Ground
 from circuitsim.components.inductor import Inductor
@@ -111,6 +113,8 @@ def create_default_component_model(component_id: str, name: str) -> Component:
         return Ground(name, "0")
     if component_id == "net_label":
         return NetLabel(name, f"{name}_pin", net_name="VCC")
+    if component_id == "chip_pin":
+        return ChipPin(name, f"{name}_p", pin_number=1, pin_name="P1")
     if component_id == "switch":
         return Switch(name, n0, n1, closed=False)
     if component_id == "push_button":
@@ -186,6 +190,8 @@ def create_default_component_model(component_id: str, name: str) -> Component:
             name,
             package_subcircuit_macro("CustomMacro", ("IN", "OUT"), ()),
         )
+    if component_id == "custom_chip":
+        return CustomChip(name)
     if component_id.startswith("gate_"):
         op = component_id.removeprefix("gate_")
         if op in GATE_OPERATIONS:

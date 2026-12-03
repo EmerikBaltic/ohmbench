@@ -1,0 +1,89 @@
+{
+  "format": "ohmbench_custom_chip",
+  "schema_version": 1,
+  "chip_id": "db107_bridge_4pin",
+  "name": "DB107 Bridge Rectifier",
+  "description": "4-Pin 1A 1000V Full-Wave Bridge Rectifier (1:AC1, 2:AC2, 3:-, 4:+)",
+  "package_style": "dip",
+  "pins": [
+    {"pin_number": 1, "name": "AC1", "side": "left", "order": 0},
+    {"pin_number": 2, "name": "AC2", "side": "left", "order": 1},
+    {"pin_number": 3, "name": "-", "side": "right", "order": 1},
+    {"pin_number": 4, "name": "+", "side": "right", "order": 0}
+  ],
+  "internal_circuit_data": {
+    "format": "circuitsim",
+    "schema_version": 2,
+    "components": [
+      {
+        "type": "chip_pin", "name": "PIN1", "label": "AC1", "show_value": true,
+        "center_px": [-160, -60], "rotation_deg": 180, "flipped_h": false,
+        "parameters": {"pin_number": 1, "pin_order": 0},
+        "settings": {"pin_name": "AC1", "side": "left"}
+      },
+      {
+        "type": "chip_pin", "name": "PIN2", "label": "AC2", "show_value": true,
+        "center_px": [-160, 60], "rotation_deg": 180, "flipped_h": false,
+        "parameters": {"pin_number": 2, "pin_order": 1},
+        "settings": {"pin_name": "AC2", "side": "left"}
+      },
+      {
+        "type": "chip_pin", "name": "PIN3", "label": "-", "show_value": true,
+        "center_px": [160, 60], "rotation_deg": 0, "flipped_h": false,
+        "parameters": {"pin_number": 3, "pin_order": 1},
+        "settings": {"pin_name": "-", "side": "right"}
+      },
+      {
+        "type": "chip_pin", "name": "PIN4", "label": "+", "show_value": true,
+        "center_px": [160, -60], "rotation_deg": 0, "flipped_h": false,
+        "parameters": {"pin_number": 4, "pin_order": 0},
+        "settings": {"pin_name": "+", "side": "right"}
+      },
+      {
+        "type": "diode", "name": "D1", "label": "D1", "show_value": false,
+        "center_px": [0, -80], "rotation_deg": 0, "flipped_h": false,
+        "parameters": {"is_sat": 7.02e-9, "n": 1.8, "rs": 0.034, "bv": 1000.0, "max_current": 1.0, "max_power": 1.0},
+        "settings": {"model_name": "1N4007"}
+      },
+      {
+        "type": "diode", "name": "D2", "label": "D2", "show_value": false,
+        "center_px": [0, -20], "rotation_deg": 0, "flipped_h": false,
+        "parameters": {"is_sat": 7.02e-9, "n": 1.8, "rs": 0.034, "bv": 1000.0, "max_current": 1.0, "max_power": 1.0},
+        "settings": {"model_name": "1N4007"}
+      },
+      {
+        "type": "diode", "name": "D3", "label": "D3", "show_value": false,
+        "center_px": [0, 40], "rotation_deg": 180, "flipped_h": false,
+        "parameters": {"is_sat": 7.02e-9, "n": 1.8, "rs": 0.034, "bv": 1000.0, "max_current": 1.0, "max_power": 1.0},
+        "settings": {"model_name": "1N4007"}
+      },
+      {
+        "type": "diode", "name": "D4", "label": "D4", "show_value": false,
+        "center_px": [0, 100], "rotation_deg": 180, "flipped_h": false,
+        "parameters": {"is_sat": 7.02e-9, "n": 1.8, "rs": 0.034, "bv": 1000.0, "max_current": 1.0, "max_power": 1.0},
+        "settings": {"model_name": "1N4007"}
+      }
+    ],
+    "junctions": [
+      {"id": "J1", "x": -100, "y": -60},
+      {"id": "J2", "x": -100, "y": 60},
+      {"id": "J3", "x": 100, "y": 60},
+      {"id": "J4", "x": 100, "y": -60}
+    ],
+    "wires": [
+      {"id": "W1", "end_a": {"kind": "terminal", "component": "PIN1", "terminal": "p"}, "end_b": {"kind": "junction", "id": "J1"}, "hints": []},
+      {"id": "W2", "end_a": {"kind": "junction", "id": "J1"}, "end_b": {"kind": "terminal", "component": "D1", "terminal": "anode"}, "hints": []},
+      {"id": "W3", "end_a": {"kind": "junction", "id": "J1"}, "end_b": {"kind": "terminal", "component": "D3", "terminal": "cathode"}, "hints": []},
+      {"id": "W4", "end_a": {"kind": "terminal", "component": "PIN2", "terminal": "p"}, "end_b": {"kind": "junction", "id": "J2"}, "hints": []},
+      {"id": "W5", "end_a": {"kind": "junction", "id": "J2"}, "end_b": {"kind": "terminal", "component": "D2", "terminal": "anode"}, "hints": []},
+      {"id": "W6", "end_a": {"kind": "junction", "id": "J2"}, "end_b": {"kind": "terminal", "component": "D4", "terminal": "cathode"}, "hints": []},
+      {"id": "W7", "end_a": {"kind": "terminal", "component": "PIN4", "terminal": "p"}, "end_b": {"kind": "junction", "id": "J4"}, "hints": []},
+      {"id": "W8", "end_a": {"kind": "junction", "id": "J4"}, "end_b": {"kind": "terminal", "component": "D1", "terminal": "cathode"}, "hints": []},
+      {"id": "W9", "end_a": {"kind": "junction", "id": "J4"}, "end_b": {"kind": "terminal", "component": "D2", "terminal": "cathode"}, "hints": []},
+      {"id": "W10", "end_a": {"kind": "terminal", "component": "PIN3", "terminal": "p"}, "end_b": {"kind": "junction", "id": "J3"}, "hints": []},
+      {"id": "W11", "end_a": {"kind": "junction", "id": "J3"}, "end_b": {"kind": "terminal", "component": "D3", "terminal": "anode"}, "hints": []},
+      {"id": "W12", "end_a": {"kind": "junction", "id": "J3"}, "end_b": {"kind": "terminal", "component": "D4", "terminal": "anode"}, "hints": []}
+    ],
+    "view": {"theme": "dark", "zoom": 1.0, "pan": [0.0, 0.0], "simulation_speed": "1x"}
+  }
+}

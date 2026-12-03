@@ -13,6 +13,7 @@ from scipy.linalg import lu_factor, lu_solve
 from circuitsim.components.bjt import BJTBase
 from circuitsim.components.capacitor import Capacitor
 from circuitsim.components.center_tap_transformer import CenterTapTransformer
+from circuitsim.components.chip_pin import ChipPin
 from circuitsim.components.diode import Diode
 from circuitsim.components.function_generator import FunctionGenerator
 from circuitsim.components.ground import Ground
@@ -45,6 +46,7 @@ from circuitsim.components.switch import Switch
 from circuitsim.dialogs.value_parser import format_engineering_value
 from circuitsim.engine.errors import CircuitWarning, SingularMatrixError
 from circuitsim.engine.netlist import Circuit
+from circuitsim.engine.subcircuit_flattener import sync_custom_chip_telemetry
 
 _TAG_RESISTOR = 0
 _TAG_LIGHTBULB = 1
@@ -405,6 +407,8 @@ class MNASolver:
                 tagged.append((comp, _TAG_NET_LABEL))
                 if comp.is_ground_label:
                     grounded_nodes.append(comp.node)
+            elif isinstance(comp, ChipPin):
+                tagged.append((comp, _TAG_NET_LABEL))
             elif isinstance(comp, Potentiometer):
                 tagged.append((comp, _TAG_POTENTIOMETER))
             elif isinstance(comp, DCVoltageSource):
@@ -938,6 +942,7 @@ class MNASolver:
                 comp.loading_error_message = None
                 comp.loading_error_percent = 0.0
 
+        sync_custom_chip_telemetry(self.circuit.components, node_voltages)
         self.sim_time = t_next
         self._transient_step_index += 1
         cond_num = self.compute_condition_number() if (compute_cond and dim > 0) else None
@@ -1268,7 +1273,7 @@ class MNASolver:
 
         # 2. Stamp conductive and companion two-terminal components.
         for comp in self.circuit.flat_components():
-            if isinstance(comp, (Ground, NetLabel)):
+            if isinstance(comp, (Ground, NetLabel, ChipPin)):
                 continue
             if isinstance(comp, (Resistor, RLCMeter, Fuse, Lightbulb, Voltmeter, Ammeter)):
                 if isinstance(comp, (Voltmeter, Ammeter)) and comp.is_ideal:
@@ -2900,6 +2905,7 @@ class MNASolver:
             if isinstance(comp, Voltmeter):
                 self._update_voltmeter_loading(comp)
 
+        sync_custom_chip_telemetry(self.circuit.components, node_voltages)
         warnings = self._collect_gate_runtime_warnings(
             node_voltages, dt=0.0, base_warnings=warnings
         )
@@ -3655,6 +3661,7 @@ class MNASolver:
         for comp in self._bucket_voltmeters:
             self._update_voltmeter_loading(comp)
 
+        sync_custom_chip_telemetry(self.circuit.components, node_voltages)
         self.sim_time = t_next
         self._transient_step_index += 1
         cond_num = self.compute_condition_number() if (compute_cond and dim > 0) else None

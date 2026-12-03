@@ -13,6 +13,7 @@ from circuitsim.components.base import Component
 from circuitsim.components.bjt import BJTBase
 from circuitsim.components.capacitor import Capacitor
 from circuitsim.components.center_tap_transformer import CenterTapTransformer
+from circuitsim.components.chip_pin import ChipPin
 from circuitsim.components.comparator import Comparator
 from circuitsim.components.diode import Diode
 from circuitsim.components.function_generator import FunctionGenerator
@@ -157,7 +158,7 @@ def _is_enabled_external_source(comp: Component) -> bool:
 
 def _component_coupled_groups(comp: Component) -> list[tuple[str, ...]]:
     """Return node groups coupled inside `comp` for connected-subgraph discovery."""
-    if isinstance(comp, Ground) or isinstance(comp, NetLabel):
+    if isinstance(comp, (Ground, NetLabel, ChipPin)):
         return []
     if isinstance(comp, SPDTRelay):
         return [(comp.node_coil_pos, comp.node_coil_neg), (comp.node_com, comp.node_no, comp.node_nc)]
@@ -337,7 +338,7 @@ def measure_rlc_impedance(
         for c in flat
         if c is not flat_meter
         and c.name != flat_meter.name
-        and not isinstance(c, (Ground, NetLabel, RLCMeter))
+        and not isinstance(c, (Ground, NetLabel, ChipPin, RLCMeter))
     ]
 
     # Full graph adjacency (including active sources) to detect attached external sources

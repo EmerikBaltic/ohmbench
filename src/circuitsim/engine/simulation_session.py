@@ -57,6 +57,7 @@ from circuitsim.engine.errors import (
     FloatingNodeError,
     NoGroundError,
     SingularMatrixError,
+    SubcircuitCycleError,
     VoltageSourceLoopError,
     ZeroDelayLoopError,
 )
@@ -630,6 +631,17 @@ class SimulationSession:
                     "set a non-zero propagation delay (t_pd > 0) on at least one gate in the loop"
                 ),
                 component_names=tuple(exc.gates),
+            )
+        if isinstance(exc, SubcircuitCycleError):
+            cyc_str = " -> ".join(exc.cycle) if exc.cycle else "custom chips"
+            return ProblemDiagnostic(
+                code="subcircuit_cycle",
+                severity="error",
+                message=(
+                    f"Custom chip recursion cycle ({cyc_str}): {exc}; "
+                    "remove cyclic custom chip nesting before simulating"
+                ),
+                component_names=tuple(exc.cycle),
             )
         if isinstance(exc, SingularMatrixError):
             return ProblemDiagnostic(

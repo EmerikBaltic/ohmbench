@@ -9,6 +9,8 @@ from circuitsim.components.base import Component
 from circuitsim.components.bjt import BJTBase
 from circuitsim.components.capacitor import Capacitor
 from circuitsim.components.center_tap_transformer import CenterTapTransformer
+from circuitsim.components.chip_pin import ChipPin
+from circuitsim.components.custom_chip import CustomChip
 from circuitsim.components.custom_macro import CustomMacroBlock
 from circuitsim.components.ground import Ground
 from circuitsim.components.inductor import Inductor
@@ -86,6 +88,7 @@ class Circuit:
 
     def __init__(self) -> None:
         self._components: dict[str, Component] = {}
+        self.chip_library: object | None = None
         self.version: int = 0
         self._flat_cache_ver: int = -1
         self._flat_cache: list[Component] = []
@@ -96,15 +99,27 @@ class Circuit:
         return self.version
 
     def flat_components(self) -> list[Component]:
-        """Return components with any ``CustomMacroBlock`` instances recursively flattened."""
+        """Return components with any ``CustomChip`` / ``CustomMacroBlock`` recursively flattened."""
         if self._flat_cache_ver == self.version:
             return self._flat_cache
         raw = list(self._components.values())
-        if not any(isinstance(c, CustomMacroBlock) for c in raw):
+        if not any(isinstance(c, (CustomChip, CustomMacroBlock, ChipPin)) for c in raw):
             flat = raw
+        elif any(isinstance(c, CustomChip) for c in raw):
+            from circuitsim.engine.subcircuit_flattener import (
+                flatten_circuit_for_simulation,
+            )
+
+            flat = list(
+                flatten_circuit_for_simulation(
+                    raw, chip_library=self.chip_library
+                ).components
+            )
         else:
             flat = []
             for comp in raw:
+                if isinstance(comp, ChipPin):
+                    continue
                 if isinstance(comp, CustomMacroBlock):
                     flat.extend(comp.expand_internal_components())
                 else:
@@ -266,7 +281,7 @@ class Circuit:
         # Any other inductor with dcr == 0 also acts as a 0 V DC short branch.
         zeroed_vs_branches: list[tuple[str, str, float]] = []
         for comp in self.flat_components():
-            if comp.name == exclude_component or isinstance(comp, (Ground, Capacitor, NetLabel)):
+            if comp.name == exclude_component or isinstance(comp, (Ground, Capacitor, NetLabel, ChipPin)):
                 continue
             if isinstance(comp, (DCVoltageSource, ACVoltageSource)):
                 zeroed_vs_branches.append((comp.nodes[0], comp.nodes[1], comp.r_internal))
@@ -288,7 +303,7 @@ class Circuit:
 
             for comp in self.flat_components():
                 if comp.name == exclude_component or isinstance(
-                    comp, (Ground, Capacitor, DCVoltageSource, ACVoltageSource, NetLabel)
+                    comp, (Ground, Capacitor, DCVoltageSource, ACVoltageSource, NetLabel, ChipPin)
                 ):
                     continue
                 if isinstance(comp, Ammeter) and getattr(comp, "is_ideal", False):
@@ -514,7 +529,7 @@ class Circuit:
                 adjacency[c_pin].add(CANONICAL_GND)
                 adjacency[CANONICAL_GND].add(c_pin)
                 continue
-            if isinstance(comp, NetLabel):
+            if isinstance(comp, (NetLabel, ChipPin)):
                 continue
             if isinstance(comp, NE555):
                 cgnd = canonical(comp.node_gnd)
@@ -733,7 +748,7 @@ class Circuit:
                     if comp.is_output_pin(pin):
                         driven_seeds.add(canonical(p_node))
                 continue
-            if isinstance(comp, (Oscilloscope, LogicProbe, NetLabel)):
+            if isinstance(comp, (Oscilloscope, LogicProbe, NetLabel, ChipPin)):
                 continue
             if isinstance(comp, NE555):
                 cgnd = canonical(comp.node_gnd)
