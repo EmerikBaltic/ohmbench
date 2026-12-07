@@ -31,3 +31,5 @@ Thumbs.db
 .vscode/
 .idea/
 
+# Local ngspice runtime binaries
+src/circuitsim/resources/ngspice/
