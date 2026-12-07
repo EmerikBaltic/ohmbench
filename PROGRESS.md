@@ -790,6 +790,18 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `GATE Q` | PyInstaller packaging audit (`ohmbench.spec`), Phase Q foreground batches, Qt-free core audit, N1/O2b palette audit & `checkpoint/Q-done` tag | `[x]` | Done (`packaging/ohmbench.spec` updated with all 9 Phase Q `hiddenimports` & verified `circuitsim/resources` bundling; Batch 1: `24 passed in 14.23s`; Batch 2: `48 passed in 16.97s`; Batch 3: `40 passed, 2 failed in 41.20s` — `test_transient_and_reactive` 10/10, `test_g_qol_fixes` 6/6, `test_paint_safety_and_theme_palette` 6/6, `test_j_dso_and_release` 18/20 passed, with 2 pre-existing untouched host wall-clock `screen_widget.grab()` timing misses in `test_l2_65k_decimation_no_hang_and_sec_per_div_speed` [`51.1 ms >= 50 ms`] & `test_o7_60fps_cached_graticule_and_throttled_frame_speed` [`20.51 ms >= 16.0 ms`], zero Phase Q diffs in DSO/scope/themes/worker; Qt-free core audit `0` Qt imports; tagged `checkpoint/Q-done`) |
 | `Q7c` | Fix `test_0a_all_terminal_consumers_share_transform_terminal_position` centroid offset: separate `selection_accent` from `terminal_dot` in `DARK_PALETTE`/`LTSPICE_PALETTE`/`RETRO_CRT_PALETTE`, paint standard terminal dots strictly LAST in upright `ComponentItem._paint_impl` (`_paint_terminal_dots_last`), and share `OSC_TERMINAL_COLORS` cleanly | `[x]` | Done (`27 passed in 23.26s` across `test_terminal_source_of_truth_and_drag`, `test_paint_safety_and_theme_palette`, `test_q_parts_db_and_custom_chips`, `test_p_ui_themes_and_fluidity`; `39 passed in 14.30s` across `test_led_drawing`, `test_drawing_polarity`, `test_led_symbol_and_palette`, `test_led_stray_background_and_bounding_rect`, `test_hitboxes`, `test_ui_flow_bugs`; tag `checkpoint/Q-done` updated) |
 
+## PHASE R QUEUE (CTYPES LIBNGSPICE DRIVER & LTSPICE/PSPICE COMPATIBILITY, FULL-FIDELITY SPICE NETLIST COMPILER & RESULT MAPPER, DUAL-ENGINE SIMULATION SESSION & COMMAND-BAR ENGINE PICKER, VENDOR .SUBCKT PARSER & CUSTOM CHIP IMPORTER + 3 SPICE MACROMODEL CHIPS, PLAIN-ENGLISH SPICE ERROR TRANSLATOR & PYINSTALLER BUNDLING)
+
+| Item | Description | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| `R0` | Create `phase-r-ngspice-subckt-engine` branch, keep local ngspice binaries/`.7z` ignored, add Phase R queue to `PROGRESS.md` & create `tests/test_r_ngspice_and_subckt.py` | `[x]` | Done |
+| `R1` | Qt-free `ctypes` `libngspice` shared library driver (`src/circuitsim/engine/ngspice_driver.py`) with DLL discovery, codemodels, `ngbehavior=ltpsa`, and memory-safe vector extraction | `[ ]` | Pending |
+| `R2` | Full-fidelity Ohmbench -> ngspice netlist compiler & OP/Tran/AC/DC result mapper (`src/circuitsim/engine/ngspice_netlist.py`) | `[ ]` | Pending |
+| `R3` | Dual-engine `SimulationSession` (`auto`/`ohmbench_live`/`ngspice`), windowed DSO burst streaming, AC Bode integration, & Command-Bar Engine Picker | `[ ]` | Pending |
+| `R4` | Vendor `.SUBCKT` parser (`spice_subckt_importer.py`), `ImportSpiceSubcktDialog` (`spice_subckt_dialog.py`), & 3 verified SPICE macromodel chips (`LM358_SPICE`, `LM7805_SPICE`, `IRFZ44N_SPICE`) | `[ ]` | Pending |
+| `R5` | Plain-English SPICE error translator (`ngspice_diagnostics.py`), Problems dock wiring & conditional PyInstaller `ngspice` bundling (`ohmbench.spec`) | `[ ]` | Pending |
+| `GATE R` | Phase R verification batches, Qt-free core audit, `PROGRESS.md` finalization & `checkpoint/R-done` tag | `[ ]` | Pending |
+
 
 
 
