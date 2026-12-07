@@ -9,6 +9,13 @@ PKG_DIR = SRC_DIR / "circuitsim"
 
 block_cipher = None
 
+_ngspice_dir = PKG_DIR / "resources" / "ngspice"
+_ngspice_datas = (
+    [(str(_ngspice_dir), "circuitsim/resources/ngspice")]
+    if _ngspice_dir.exists()
+    else []
+)
+
 a = Analysis(
     [str(PKG_DIR / "main.py")],
     pathex=[str(SRC_DIR)],
@@ -16,6 +23,7 @@ a = Analysis(
     datas=[
         (str(PKG_DIR / "resources"), "circuitsim/resources"),
         (str(PKG_DIR / "templates"), "circuitsim/templates"),
+        *_ngspice_datas,
     ],
     hiddenimports=[
         "scipy.linalg",
@@ -28,11 +36,16 @@ a = Analysis(
         "circuitsim.engine.subcircuit_flattener",
         "circuitsim.engine.subcircuit_extractor",
         "circuitsim.engine.part_verifier",
+        "circuitsim.engine.ngspice_driver",
+        "circuitsim.engine.ngspice_netlist",
+        "circuitsim.engine.ngspice_diagnostics",
         "circuitsim.app.dso_panel",
         "circuitsim.dialogs.part_picker_dialog",
         "circuitsim.dialogs.custom_chip_dialog",
+        "circuitsim.dialogs.spice_subckt_dialog",
         "circuitsim.io.spice_export",
         "circuitsim.io.spice_model_importer",
+        "circuitsim.io.spice_subckt_importer",
         "circuitsim.io.chip_library",
     ],
     hookspath=[],

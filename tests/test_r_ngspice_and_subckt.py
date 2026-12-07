@@ -693,3 +693,139 @@ def test_r4_builtin_spice_macromodel_chips_simulate_real_physics(
             assert vd < 0.2, f"Expected IRFZ44N ON at Vgs={vgs_val}V, got Vd={vd}"
         else:
             assert vd > 11.9, f"Expected IRFZ44N OFF at Vgs={vgs_val}V, got Vd={vd}"
+
+
+def test_r5_spice_error_translator_maps_cryptic_errors_to_plain_english_diagnostics(
+    qapp: QApplication,
+    isolated_user_data_dir: Path,
+) -> None:
+    """R5: Verify plain-English ngspice error translator, live Problems panel wiring, and PyInstaller spec."""
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.components import (
+        Capacitor,
+        ChipPinSpec,
+        CustomChip,
+        CustomChipDefinition,
+        DCVoltageSource,
+        Ground,
+        Resistor,
+    )
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.engine.ngspice_diagnostics import translate_ngspice_errors
+    from circuitsim.engine.simulation_session import SimulationSession, SimulationState
+
+    _ = isolated_user_data_dir
+
+    # Synthetic circuit for node & component mapping context
+    c_ctx = Circuit()
+    c_ctx.add(Ground("GND", "0"))
+    c_ctx.add(DCVoltageSource("V1", "vin", "0", voltage=5.0))
+    c_ctx.add(DCVoltageSource("V2", "vin", "0", voltage=3.3))
+    c_ctx.add(Capacitor("C1", "vin", "n_float", capacitance=100e-9))
+    c_ctx.add(Resistor("R1", "n_float", "vout", resistance=1000.0))
+
+    sp_nodes = {"vin": "vin", "n_float": "n_float", "vout": "vout"}
+    sp_comps = {"v1": "V1", "v2": "V2", "c1": "C1", "r1": "R1", "x_u1": "U1"}
+
+    # 1. Floating node / singular matrix
+    d_float = translate_ngspice_errors(
+        ["Warning: singular matrix:  check nodes n_float and n_float"],
+        spice_to_ohm_node=sp_nodes,
+        spice_to_ohm_component=sp_comps,
+        circuit=c_ctx,
+    )
+    assert d_float and d_float[0].code == "ngspice_floating_node"
+    assert "n_float" in d_float[0].nodes
+    assert "C1" in d_float[0].component_names
+    assert "Ground" in d_float[0].to_problem_diagnostic().message
+
+    # 2. Voltage source loop
+    d_loop = translate_ngspice_errors(
+        ["Warning: singular matrix:  check nodes v1#branch and v2#branch"],
+        spice_to_ohm_node=sp_nodes,
+        spice_to_ohm_component=sp_comps,
+        circuit=c_ctx,
+    )
+    assert d_loop and d_loop[0].code == "ngspice_voltage_loop"
+    assert set(d_loop[0].component_names) >= {"V1", "V2"}
+
+    # 3. Timestep too small
+    d_ts = translate_ngspice_errors(
+        ["doAnalyses: TRAN:  Timestep too small; time = 1.2e-05, timestep = 1.25e-18: trouble with x_u1:d1-instance"],
+        spice_to_ohm_node=sp_nodes,
+        spice_to_ohm_component=sp_comps,
+        circuit=c_ctx,
+    )
+    assert d_ts and d_ts[0].code == "ngspice_timestep_too_small"
+    assert "U1" in d_ts[0].component_names
+
+    # 4. DC operating point convergence failure
+    d_dc = translate_ngspice_errors(
+        ["doAnalyses: Too many iterations without convergence"],
+        spice_to_ohm_node=sp_nodes,
+        spice_to_ohm_component=sp_comps,
+        circuit=c_ctx,
+    )
+    assert d_dc and d_dc[0].code == "ngspice_dc_convergence"
+
+    # 5. Missing subckt / model
+    d_sub = translate_ngspice_errors(
+        ["Error: unknown subckt: x_u1 vin 0 tl072_missing"],
+        spice_to_ohm_node=sp_nodes,
+        spice_to_ohm_component=sp_comps,
+        circuit=c_ctx,
+    )
+    assert d_sub and d_sub[0].code == "ngspice_missing_model"
+    assert "U1" in d_sub[0].component_names
+
+    # 6. End-to-end live ngspice error -> SimulationSession ERROR frame -> ProblemsPanel
+    broken_def = CustomChipDefinition(
+        chip_id="broken_sub_2pin",
+        name="BrokenSub",
+        package_style="dip",
+        pins=(ChipPinSpec(1, "IN", "left", 0), ChipPinSpec(2, "OUT", "right", 0)),
+        backend="spice_subckt",
+        spice_subckt_name="BROKEN_SUB",
+        spice_subckt_text=".SUBCKT BROKEN_SUB IN OUT\nX1 IN OUT MISSING_HELPER\n.ENDS BROKEN_SUB",
+        spice_pin_order=["IN", "OUT"],
+    )
+    c_bad = Circuit()
+    c_bad.add(Ground("GND", "0"))
+    c_bad.add(DCVoltageSource("V1", "vin", "0", voltage=5.0))
+    c_bad.add(CustomChip("U1", broken_def, nodes=("vin", "vout")))
+    c_bad.add(Resistor("RL", "vout", "0", resistance=10_000.0))
+
+    sess = SimulationSession(c_bad, engine_mode="ngspice")
+    err_frame = sess.start()
+    assert err_frame.state == SimulationState.ERROR
+    assert err_frame.diagnostics
+    assert err_frame.diagnostics[0].code in ("ngspice_missing_model", "ngspice_execution_error")
+
+    win = MainWindow()
+    try:
+        win.resize(1024, 768)
+        win.show()
+        win.refresh_diagnostics_display(err_frame.diagnostics)
+        qapp.processEvents()
+        assert win.problems_dock.panel.tree.topLevelItemCount() >= 1
+        top_it = win.problems_dock.panel.tree.topLevelItem(0)
+        assert top_it is not None
+        assert "MISSING_HELPER" in top_it.text(1) or "Subcircuit" in top_it.text(1) or "SPICE" in top_it.text(1)
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._is_closing = True
+        win.close()
+        qapp.processEvents()
+
+    # 7. PyInstaller spec includes Phase R modules & compiles cleanly
+    spec_path = Path("packaging/ohmbench.spec")
+    spec_text = spec_path.read_text(encoding="utf-8")
+    compile(spec_text, str(spec_path), "exec")
+    for mod_name in (
+        "circuitsim.engine.ngspice_driver",
+        "circuitsim.engine.ngspice_netlist",
+        "circuitsim.engine.ngspice_diagnostics",
+        "circuitsim.io.spice_subckt_importer",
+        "circuitsim.dialogs.spice_subckt_dialog",
+    ):
+        assert mod_name in spec_text

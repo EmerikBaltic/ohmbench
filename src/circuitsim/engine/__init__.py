@@ -67,6 +67,10 @@ from circuitsim.engine.rlc_meter import (
     measure_rlc_impedance,
     sweep_rlc_standard_frequencies,
 )
+from circuitsim.engine.ngspice_diagnostics import (
+    DiagnosticItem,
+    translate_ngspice_errors,
+)
 from circuitsim.engine.ngspice_driver import (
     NgspiceDriver,
     NgspiceError,
@@ -107,6 +111,7 @@ __all__ = [
     "CurveFamilyResult",
     "DCSweepResult",
     "DMMReading",
+    "DiagnosticItem",
     "FFTSpectrumResult",
     "FloatingNodeError",
     "IVCurve",
@@ -164,4 +169,5 @@ __all__ = [
     "sweep_rlc_standard_frequencies",
     "trace_transistor_family",
     "trace_two_terminal_iv",
+    "translate_ngspice_errors",
 ]
