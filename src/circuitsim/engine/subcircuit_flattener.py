@@ -33,6 +33,8 @@ def _resolve_chip_definition(
     embedded_chips: Mapping[str, CustomChipDefinition] | None = None,
 ) -> CustomChipDefinition:
     defn = chip.definition
+    if getattr(defn, "backend", "ohmbench") == "spice_subckt" and getattr(defn, "spice_subckt_text", "").strip():
+        return defn
     comps_raw = defn.internal_circuit_data.get("components")
     if isinstance(comps_raw, list) and len(comps_raw) > 0:
         return defn
@@ -70,6 +72,7 @@ def _expand_custom_chip(
     max_depth: int,
     chip_library: Any = None,
     embedded_chips: Mapping[str, CustomChipDefinition] | None = None,
+    preserve_spice_subckts: bool = True,
 ) -> tuple[list[Component], int, int]:
     """Recursively flatten one `CustomChip` into leaf `Component`s."""
     if chip.chip_id in expansion_stack:
@@ -86,6 +89,11 @@ def _expand_custom_chip(
     prefix = f"{parent_prefix}::{chip.name}" if parent_prefix else chip.name
     next_stack = expansion_stack + (chip.chip_id,)
     depth_here = len(next_stack)
+
+    if preserve_spice_subckts and getattr(defn, "backend", "ohmbench") == "spice_subckt":
+        cloned_chip = copy.deepcopy(chip)
+        cloned_chip.definition = copy.deepcopy(defn)
+        return ([cloned_chip], 1, depth_here)
 
     inner_components = _build_internal_netlist_components(
         defn, chip_library=chip_library
@@ -179,6 +187,7 @@ def _expand_custom_chip(
                 max_depth=max_depth,
                 chip_library=chip_library,
                 embedded_chips=embedded_chips,
+                preserve_spice_subckts=preserve_spice_subckts,
             )
             flattened.extend(child_flat)
             sub_count += child_cnt
@@ -197,6 +206,7 @@ def flatten_circuit_for_simulation(
     chip_library: Any = None,
     embedded_chips: Mapping[str, CustomChipDefinition] | None = None,
     max_depth: int = DEFAULT_MAX_SUBCIRCUIT_DEPTH,
+    preserve_spice_subckts: bool = True,
 ) -> FlattenedCircuitResult:
     """Flatten top-level components recursively, returning leaf physics components."""
     raw = list(components)
@@ -227,7 +237,17 @@ def flatten_circuit_for_simulation(
                 max_depth=max_depth,
                 chip_library=chip_library,
                 embedded_chips=embedded_chips,
+                preserve_spice_subckts=preserve_spice_subckts,
             )
+            if (
+                preserve_spice_subckts
+                and len(expanded) == 1
+                and expanded[0] is not comp
+                and isinstance(expanded[0], CustomChip)
+                and getattr(expanded[0].definition, "backend", "ohmbench") == "spice_subckt"
+            ):
+                expanded[0].name = comp.name
+                expanded[0].nodes = tuple(comp.nodes)
             flat.extend(expanded)
             total_chips += cnt
             deepest = max(deepest, d)

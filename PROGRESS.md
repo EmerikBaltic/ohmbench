@@ -796,7 +796,7 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | :--- | :--- | :--- | :--- |
 | `R0` | Create `phase-r-ngspice-subckt-engine` branch, keep local ngspice binaries/`.7z` ignored, add Phase R queue to `PROGRESS.md` & create `tests/test_r_ngspice_and_subckt.py` | `[x]` | Done |
 | `R1` | Qt-free `ctypes` `libngspice` shared library driver (`src/circuitsim/engine/ngspice_driver.py`) with DLL discovery, codemodels, `ngbehavior=ltpsa`, and memory-safe vector extraction | `[x]` | Done (`2 passed in 1.67s` in `tests/test_r_ngspice_and_subckt.py`; live `ngspice 47` OP, `POLY(1)` codemodel, RC transient, AC `-3 dB`, and error-recovery verified) |
-| `R2` | Full-fidelity Ohmbench -> ngspice netlist compiler & OP/Tran/AC/DC result mapper (`src/circuitsim/engine/ngspice_netlist.py`) | `[ ]` | Pending |
+| `R2` | Full-fidelity Ohmbench -> ngspice netlist compiler & OP/Tran/AC/DC result mapper (`src/circuitsim/engine/ngspice_netlist.py`) | `[x]` | Done (`16 passed in 8.55s` across `test_r_ngspice_and_subckt` & `test_q_parts_db_and_custom_chips`; cross-checked `ngspice 47` OP/Tran/AC against `MNASolver` on `BC547B` bias, RC `-3 dB`, and `1N4148` rectifier) |
 | `R3` | Dual-engine `SimulationSession` (`auto`/`ohmbench_live`/`ngspice`), windowed DSO burst streaming, AC Bode integration, & Command-Bar Engine Picker | `[ ]` | Pending |
 | `R4` | Vendor `.SUBCKT` parser (`spice_subckt_importer.py`), `ImportSpiceSubcktDialog` (`spice_subckt_dialog.py`), & 3 verified SPICE macromodel chips (`LM358_SPICE`, `LM7805_SPICE`, `IRFZ44N_SPICE`) | `[ ]` | Pending |
 | `R5` | Plain-English SPICE error translator (`ngspice_diagnostics.py`), Problems dock wiring & conditional PyInstaller `ngspice` bundling (`ohmbench.spec`) | `[ ]` | Pending |

@@ -508,7 +508,7 @@ class Circuit:
                 adjacency[c_out].add(CANONICAL_GND)
                 adjacency[CANONICAL_GND].add(c_out)
                 continue
-            if isinstance(comp, (MCUBlock, DigitalSequentialBlock)):
+            if isinstance(comp, (MCUBlock, DigitalSequentialBlock, CustomChip)):
                 for p_node in comp.nodes:
                     c_pin = canonical(p_node)
                     terminal_degree[p_node] += 2

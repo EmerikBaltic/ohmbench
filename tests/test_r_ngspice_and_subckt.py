@@ -171,3 +171,197 @@ def test_r1_ngspice_driver_discovery_abi_and_live_smoke(
         "op",
     )
     assert float(recovery.vectors["n1"][0]) == pytest.approx(12.0, abs=1e-6)
+
+
+def test_r2_netlist_compiler_covers_all_core_components_and_subckts() -> None:
+    """R2: Verify netlist compilation across core passives, sources, semiconductors, meters, and spice_subckt chips."""
+    from circuitsim.components import (
+        Ammeter,
+        Capacitor,
+        ChipPinSpec,
+        Comparator,
+        CustomChip,
+        CustomChipDefinition,
+        DCVoltageSource,
+        Diode,
+        FunctionGenerator,
+        Ground,
+        Inductor,
+        LED,
+        NPNBJT,
+        NMOS,
+        OpAmp,
+        Potentiometer,
+        Resistor,
+        Transformer,
+        ZenerDiode,
+    )
+    from circuitsim.components.sources import WaveformType
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.engine.ngspice_netlist import compile_circuit_to_ngspice
+
+    c = Circuit()
+    c.add(Ground("GND1", "0"))
+    c.add(DCVoltageSource("V1", "vcc", "0", voltage=12.0))
+    c.add(
+        FunctionGenerator(
+            "FG1",
+            "sig",
+            "0",
+            waveform=WaveformType.SQUARE,
+            frequency=1000.0,
+            amplitude=2.5,
+            dc_offset=2.5,
+            duty_cycle=0.4,
+            output_impedance=50.0,
+        )
+    )
+    c.add(Resistor("R1", "vcc", "mid", resistance=1000.0))
+    c.add(Potentiometer("POT1", "mid", "wiper", "0", resistance=10000.0, alpha=0.25))
+    c.add(Capacitor("C1", "sig", "filt", capacitance=100e-9, initial_voltage=0.5))
+    c.add(Inductor("L1", "filt", "0", inductance=10e-3, dcr=2.0))
+    c.add(Transformer("TX1", "sig", "0", "sec_a", "sec_b", primary_turns=10, secondary_turns=20))
+    c.add(Ammeter("AM1", "sec_a", "load_n", is_ideal=True))
+    c.add(Diode("D1", "load_n", "sec_b", model_name="1N4148"))
+    c.add(ZenerDiode("DZ1", "0", "mid", v_z=5.1))
+    c.add(LED("LED1", "vcc", "led_k"))
+    c.add(Resistor("RL1", "led_k", "0", resistance=470.0))
+    c.add(NPNBJT("Q1", "wiper", "q_c", "0"))
+    c.add(Resistor("RC1", "vcc", "q_c", resistance=2200.0))
+    c.add(NMOS("M1", "wiper", "m_d", "0"))
+    c.add(Resistor("RD1", "vcc", "m_d", resistance=1000.0))
+    c.add(OpAmp("OP1", "wiper", "op_out", "op_out"))
+    c.add(Comparator("CMP1", "wiper", "mid", "cmp_out"))
+
+    subckt_text = (
+        ".SUBCKT TEST_BUF IN OUT\n"
+        "E1 OUT 0 IN 0 1.0\n"
+        ".ENDS TEST_BUF"
+    )
+    sub_def = CustomChipDefinition(
+        chip_id="test_buf",
+        name="TestBuf",
+        package_style="dip",
+        pins=(
+            ChipPinSpec(1, "IN", "left", 0),
+            ChipPinSpec(2, "OUT", "right", 0),
+        ),
+        backend="spice_subckt",
+        spice_subckt_name="TEST_BUF",
+        spice_subckt_text=subckt_text,
+        spice_pin_order=["IN", "OUT"],
+    )
+    c.add(CustomChip("U1", sub_def, nodes=("wiper", "buf_out")))
+    c.add(CustomChip("U2", sub_def, nodes=("buf_out", "buf2_out")))
+
+    compiled = compile_circuit_to_ngspice(c)
+    text = compiled.text
+    assert compiled.has_explicit_ic is True
+    assert "AM1" in compiled.voltage_source_probes
+    assert "POT1" not in text.split("\n")[0]
+    assert "PULSE(" in text
+    assert ".MODEL" in text
+    assert text.count(".SUBCKT TEST_BUF") == 1
+    assert "x_u1" in text.lower()
+    assert "x_u2" in text.lower()
+    # BJT card: Q C B E; MOSFET card: M D G S S
+    q_lines = [ln for ln in compiled.lines if ln.lower().startswith("q1 ")]
+    assert len(q_lines) == 1
+    parts_q = q_lines[0].split()
+    assert parts_q[1] == compiled.ohm_to_spice_node["q_c"]
+    assert parts_q[2] == compiled.ohm_to_spice_node["wiper"]
+    assert parts_q[3] == "0"
+
+
+def test_r2_ngspice_vs_ohmbench_mna_accuracy_cross_check(tmp_path: Path) -> None:
+    """R2: Cross-check ngspice OP/Tran/AC vs Ohmbench MNASolver on BJT bias, RC filter, and 1N4148 rectifier."""
+    import math
+    from circuitsim.components import (
+        ACVoltageSource,
+        Capacitor,
+        DCVoltageSource,
+        Diode,
+        Ground,
+        NPNBJT,
+        Resistor,
+    )
+    from circuitsim.components.part_database import PartDatabase
+    from circuitsim.engine.ac_analysis import compute_bode_metrics, run_ac_sweep
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.engine.ngspice_driver import is_ngspice_available
+    from circuitsim.engine.ngspice_netlist import (
+        run_ngspice_ac,
+        run_ngspice_op,
+        run_ngspice_transient,
+    )
+    from circuitsim.engine.solver import MNASolver
+
+    if not is_ngspice_available():
+        pytest.skip("ngspice shared library not installed in test environment")
+
+    db = PartDatabase(user_dir=tmp_path / "parts")
+    bc547 = db.get_part("BC547B", "npn_bjt")
+    assert bc547 is not None
+
+    # 1. Voltage-divider + BC547B common-emitter bias stage
+    c_bjt = Circuit()
+    c_bjt.add(Ground("GND", "0"))
+    c_bjt.add(DCVoltageSource("VCC", "vcc", "0", voltage=12.0))
+    c_bjt.add(Resistor("R1", "vcc", "vb", resistance=47_000.0))
+    c_bjt.add(Resistor("R2", "vb", "0", resistance=10_000.0))
+    c_bjt.add(Resistor("RC", "vcc", "vc", resistance=2_200.0))
+    c_bjt.add(Resistor("RE", "ve", "0", resistance=470.0))
+    q1 = NPNBJT("Q1", "vb", "vc", "ve")
+    db.apply_part_to_component(q1, bc547)
+    c_bjt.add(q1)
+
+    mna_op = MNASolver(c_bjt).solve_dc()
+    ng_op = run_ngspice_op(c_bjt)
+    for node in ("vb", "vc", "ve"):
+        v_mna = mna_op.node_voltages[node]
+        v_ng = ng_op.node_voltages[node]
+        assert abs(v_ng - v_mna) <= max(0.05 * abs(v_mna), 0.05), (
+            f"Node {node}: ng={v_ng} vs mna={v_mna}"
+        )
+
+    # 2. RC Low-Pass Filter (1k, 100nF => fc = 1591.549 Hz) transient + AC
+    c_rc = Circuit()
+    c_rc.add(Ground("GND", "0"))
+    c_rc.add(DCVoltageSource("V1", "in", "0", voltage=5.0))
+    c_rc.add(Resistor("R1", "in", "out", resistance=1000.0))
+    c_rc.add(Capacitor("C1", "out", "0", capacitance=100e-9))
+
+    ac_mna = run_ac_sweep(c_rc, f_start=10.0, f_stop=100_000.0, points_per_decade=30)
+    ac_ng = run_ngspice_ac(c_rc, f_start_hz=10.0, f_stop_hz=100_000.0, points_per_decade=30)
+    m_mna = compute_bode_metrics(ac_mna.frequencies_hz, ac_mna.node_db["out"], ac_mna.node_phase_deg["out"])
+    m_ng = compute_bode_metrics(ac_ng.frequencies_hz, ac_ng.node_db["out"], ac_ng.node_phase_deg["out"])
+    fc_expected = 1.0 / (2.0 * math.pi * 1000.0 * 100e-9)
+    assert m_ng.f_high_3db_hz is not None
+    assert abs(m_ng.f_high_3db_hz - fc_expected) / fc_expected < 0.02
+    assert abs(m_ng.f_high_3db_hz - (m_mna.f_high_3db_hz or fc_expected)) / fc_expected < 0.02
+
+    # Transient RC step check with AC source / square step
+    c_step = Circuit()
+    c_step.add(Ground("GND", "0"))
+    c_step.add(ACVoltageSource("V1", "in", "0", waveform="square", amplitude=5.0, dc_offset=5.0, frequency=500.0))
+    c_step.add(Resistor("R1", "in", "out", resistance=1000.0))
+    c_step.add(Capacitor("C1", "out", "0", capacitance=100e-9))
+    tr_ng = run_ngspice_transient(c_step, duration_s=5e-4, dt_s=5e-6, resample_uniform=True)
+    assert tr_ng.step_count > 10
+    v_at_tau = float(tr_ng.node_voltages["out"][20])  # t = 100us = tau
+    assert v_at_tau > 5.0
+
+    # 3. 1N4148 half-wave rectifier (1kHz, 5Vpk, 10k load)
+    c_rect = Circuit()
+    c_rect.add(Ground("GND", "0"))
+    c_rect.add(ACVoltageSource("V1", "vin", "0", waveform="sine", amplitude=5.0, frequency=1000.0))
+    c_rect.add(Diode("D1", "vin", "vout", model_name="1N4148"))
+    c_rect.add(Resistor("RL", "vout", "0", resistance=10_000.0))
+
+    solver_r = MNASolver(c_rect)
+    peaks_mna: list[float] = []
+    for _ in range(100):
+        step = solver_r.step_transient(1e-5)
+        peaks_mna.append(step.node_voltages["vout"])
+    tr_rect = run_ngspice_transient(c_rect, duration_s=1e-3, dt_s=1e-5, resample_uniform=True)
+    assert abs(max(tr_rect.node_voltages["vout"]) - max(peaks_mna)) < 0.1
