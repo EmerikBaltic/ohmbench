@@ -365,3 +365,155 @@ def test_r2_ngspice_vs_ohmbench_mna_accuracy_cross_check(tmp_path: Path) -> None
         peaks_mna.append(step.node_voltages["vout"])
     tr_rect = run_ngspice_transient(c_rect, duration_s=1e-3, dt_s=1e-5, resample_uniform=True)
     assert abs(max(tr_rect.node_voltages["vout"]) - max(peaks_mna)) < 0.1
+
+
+def test_r3_dual_engine_routing_auto_elevation_and_ui_selector(
+    qapp: QApplication,
+    isolated_user_data_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R3: Verify auto-elevation on spice_subckt, live DSO SampleBlock streaming, and 1024x768 UI engine selector."""
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.app.settings import AppSettings
+    from circuitsim.components import (
+        ACVoltageSource,
+        Capacitor,
+        ChipPinSpec,
+        CustomChip,
+        CustomChipDefinition,
+        DCVoltageSource,
+        Ground,
+        Resistor,
+    )
+    from circuitsim.engine.errors import CircuitError
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.engine.ngspice_driver import is_ngspice_available
+    from circuitsim.engine.simulation_session import (
+        SimulationSession,
+        SimulationState,
+        SolverEngineMode,
+        circuit_requires_ngspice,
+    )
+    from circuitsim.scope.dso_engine import DSORingBuffer, DSOState, process_dso_capture
+
+    _ = isolated_user_data_dir
+
+    # 1. Standard RC circuit stays in ohmbench_live under "auto"
+    c_rc = Circuit()
+    c_rc.add(Ground("GND", "0"))
+    c_rc.add(DCVoltageSource("V1", "vin", "0", voltage=5.0))
+    c_rc.add(Resistor("R1", "vin", "vout", resistance=1000.0))
+    c_rc.add(Capacitor("C1", "vout", "0", capacitance=100e-9))
+
+    assert circuit_requires_ngspice(c_rc) is False
+    sess_auto = SimulationSession(c_rc, engine_mode=SolverEngineMode.AUTO)
+    assert sess_auto.effective_engine == "ohmbench_live"
+    f_auto = sess_auto.start()
+    assert f_auto.state == SimulationState.RUNNING
+    assert f_auto.active_engine == "ohmbench_live"
+
+    # 2. Circuit with spice_subckt CustomChip auto-elevates to ngspice (and fails cleanly when DLL absent)
+    sub_def = CustomChipDefinition(
+        chip_id="sub_inv",
+        name="SubInv",
+        package_style="dip",
+        pins=(ChipPinSpec(1, "IN", "left", 0), ChipPinSpec(2, "OUT", "right", 0)),
+        backend="spice_subckt",
+        spice_subckt_name="SUB_INV",
+        spice_subckt_text=".SUBCKT SUB_INV IN OUT\nE1 OUT 0 IN 0 -2.0\nR1 IN 0 1Meg\nR2 OUT 0 100k\n.ENDS SUB_INV",
+        spice_pin_order=["IN", "OUT"],
+    )
+    c_sub = Circuit()
+    c_sub.add(Ground("GND", "0"))
+    c_sub.add(DCVoltageSource("V1", "vin", "0", voltage=1.5))
+    c_sub.add(CustomChip("U1", sub_def, nodes=("vin", "vout")))
+    c_sub.add(Resistor("RL", "vout", "0", resistance=10_000.0))
+
+    assert circuit_requires_ngspice(c_sub) is True
+
+    # Missing DLL guard raises actionable diagnostic in ERROR state
+    monkeypatch.setenv("OHMBENCH_NGSPICE_DLL", str(tmp_path / "missing_ngspice.dll"))
+    sess_missing = SimulationSession(c_sub, engine_mode="auto")
+    assert sess_missing.effective_engine == "ngspice_unavailable"
+    f_err = sess_missing.start()
+    assert f_err.state == SimulationState.ERROR
+    assert any(d.code == "ngspice_unavailable" for d in f_err.diagnostics)
+
+    # Restore DLL discovery
+    monkeypatch.delenv("OHMBENCH_NGSPICE_DLL", raising=False)
+    if is_ngspice_available():
+        sess_sub = SimulationSession(c_sub, engine_mode="auto")
+        assert sess_sub.effective_engine == "ngspice"
+        f_sub = sess_sub.start()
+        assert f_sub.state == SimulationState.RUNNING
+        assert f_sub.active_engine == "ngspice"
+        assert f_sub.node_voltages["vout"] == pytest.approx(-3.0, abs=0.05)
+
+        # Explicit ohmbench_live rejects spice_subckt cleanly
+        sess_live = SimulationSession(c_sub, engine_mode="ohmbench_live")
+        f_live_err = sess_live.start()
+        assert f_live_err.state == SimulationState.ERROR
+
+        # Live streaming into DSORingBuffer + process_dso_capture
+        c_sine = Circuit()
+        c_sine.add(Ground("GND", "0"))
+        c_sine.add(ACVoltageSource("V1", "sig", "0", waveform="sine", amplitude=2.5, frequency=1000.0))
+        c_sine.add(Resistor("R1", "sig", "out", resistance=1000.0))
+        c_sine.add(Resistor("R2", "out", "0", resistance=1000.0))
+
+        ring = DSORingBuffer(sec_per_div=5e-4)
+        def _sink(blk) -> None:
+            idx = blk.node_names.index("out")
+            t_arr = blk.timestamps()
+            v_arr = blk.data[:, idx]
+            ring.append_block(t_arr, v_arr, np.zeros_like(v_arr), np.zeros_like(v_arr))
+
+        import numpy as np
+
+        sess_ng = SimulationSession(c_sine, engine_mode="ngspice")
+        sess_ng.attach_scope_sink(_sink)
+        sess_ng.set_timebase(5e-4, points_per_div=100)
+        f_s = sess_ng.start()
+        assert f_s.state == SimulationState.RUNNING
+        for _ in range(15):
+            sess_ng.step_chunk(steps=40, dt=sess_ng.dt)
+        t_snap, c1_snap, c2_snap, ext_snap = ring.snapshot()
+        assert len(t_snap) >= 300
+        dso_state = DSOState()
+        dso_state.running = True
+        dso_state.horizontal.sec_per_div = 5e-4
+        dso_state.trigger.level_v = 0.0
+        dso_frame = process_dso_capture(t_snap, c1_snap, c2_snap, ext_snap, dso_state)
+        assert dso_frame.ch1_measurements.v_pp == pytest.approx(2.5, abs=0.15)
+
+    # 3. MainWindow 1024x768 command-bar engine selector + Solver Engine menu + Settings persistence
+    app_dir = tmp_path / "ui_settings"
+    win = MainWindow(settings=AppSettings(data_dir=app_dir))
+    try:
+        win.resize(1024, 768)
+        win.show()
+        qapp.processEvents()
+
+        assert win.engine_combo.isVisible()
+        assert win.speed_combo.isVisible()
+        assert win.theme_combo.isVisible()
+        assert "Engine:" in win.status_engine.text()
+        assert len(win._engine_actions) == 3
+
+        win.set_solver_engine_mode(SolverEngineMode.NGSPICE)
+        qapp.processEvents()
+        assert win.engine_combo.currentData() == "ngspice"
+        assert win._engine_actions[SolverEngineMode.NGSPICE].isChecked()
+        assert win.settings.get_solver_engine_mode() == "ngspice"
+
+        win.set_solver_engine_mode(SolverEngineMode.AUTO)
+        qapp.processEvents()
+        assert win.engine_combo.currentData() == "auto"
+        assert win._engine_actions[SolverEngineMode.AUTO].isChecked()
+        assert win.settings.get_solver_engine_mode() == "auto"
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._is_closing = True
+        win.close()
+        qapp.processEvents()

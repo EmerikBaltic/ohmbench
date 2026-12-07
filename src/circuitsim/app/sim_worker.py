@@ -165,6 +165,16 @@ class _SessionThreadWorker(QObject):
     def handle_set_speed(self, speed_value: str) -> None:
         self.session.speed = SimulationSpeed(speed_value)
 
+    @Slot(str)
+    def handle_set_engine_mode(self, engine_mode: str) -> None:
+        self.session.set_engine_mode(engine_mode)
+        if self.session.state == SimulationState.RUNNING:
+            self._reset_tick_outbox()
+            frame = self.session.start()
+            self.frame_emitted.emit(frame)
+        elif self.session.state in (SimulationState.PAUSED, SimulationState.STOPPED, SimulationState.ERROR):
+            self.frame_emitted.emit(self.session.build_frame())
+
     @Slot(object, int)
     def handle_set_timebase(self, seconds_per_div: object, points_per_div: int = 100) -> None:
         prev_dt = float(self.session.dt)
@@ -288,6 +298,7 @@ class SimulationWorkerController(QObject):
     _sig_pause = Signal()
     _sig_stop = Signal()
     _sig_speed = Signal(str)
+    _sig_set_engine = Signal(str)
     _sig_set_timebase = Signal(object, int)
     _sig_toggle_switch = Signal(str, int)
     _sig_reset_fuse = Signal(str, int)
@@ -319,6 +330,9 @@ class SimulationWorkerController(QObject):
         )
         self._sig_speed.connect(
             self._worker.handle_set_speed, Qt.ConnectionType.QueuedConnection
+        )
+        self._sig_set_engine.connect(
+            self._worker.handle_set_engine_mode, Qt.ConnectionType.QueuedConnection
         )
         self._sig_set_timebase.connect(
             self._worker.handle_set_timebase, Qt.ConnectionType.QueuedConnection
@@ -422,6 +436,15 @@ class SimulationWorkerController(QObject):
         """Change target simulation speed on the worker thread."""
         self._ensure_thread_running()
         self._sig_speed.emit(speed.value)
+
+    def set_engine_mode(self, mode: str) -> None:
+        """Update solver engine mode (`auto`, `ohmbench_live`, `ngspice`)."""
+        if not self._worker_moved_to_thread and not self._thread.isRunning():
+            self._worker.session.set_engine_mode(mode)
+            return
+        self._ensure_thread_running()
+        self._min_generation += 1
+        self._sig_set_engine.emit(str(mode))
 
     def clear_outbox_blocks(self) -> None:
         """Discard queued stale SampleBlock chunks without resetting simulation state."""

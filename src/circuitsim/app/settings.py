@@ -268,6 +268,25 @@ class AppSettings:
         self.save()
 
     # -------------------------------------------------------------
+    # Solver Engine Mode setting (R3)
+    # -------------------------------------------------------------
+    def get_solver_engine_mode(self) -> str:
+        """Return saved solver engine mode ('auto', 'ohmbench_live', or 'ngspice')."""
+        from circuitsim.engine.simulation_session import resolve_solver_engine_mode
+
+        return resolve_solver_engine_mode(
+            str(self._data.get("solver_engine_mode", "auto"))
+        ).value
+
+    def set_solver_engine_mode(self, mode: str) -> None:
+        """Persist active solver engine mode into atomic JSON settings."""
+        from circuitsim.engine.simulation_session import resolve_solver_engine_mode
+
+        resolved = resolve_solver_engine_mode(mode)
+        self._data["solver_engine_mode"] = resolved.value
+        self.save()
+
+    # -------------------------------------------------------------
     # New meters default mode: Ideal vs Realistic
     # -------------------------------------------------------------
     def get_new_meters_mode(self) -> str:

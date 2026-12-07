@@ -428,6 +428,7 @@ class BenchtopInstrumentsDialog(QDialog):
     def __init__(
         self,
         circuit_provider: Callable[[], Circuit] | None = None,
+        engine_mode_provider: Callable[[], str] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -436,6 +437,7 @@ class BenchtopInstrumentsDialog(QDialog):
         self.resize(780, 580)
 
         self._circuit_provider = circuit_provider
+        self._engine_mode_provider = engine_mode_provider
         self.scope_core = ScopeCore()
         self.latest_transient: TransientResult | None = None
         self.latest_scope_frame: ScopeFrame | None = None
@@ -928,14 +930,41 @@ class BenchtopInstrumentsDialog(QDialog):
         z0_ohm: float = 50.0,
     ) -> ACAnalysisResult:
         """Execute AC Bode + Z_in sweep and render the curves + marker metrics."""
-        self.refresh_nodes(circuit)
-        ac_res = run_ac_sweep(
-            circuit,
-            f_start=f_start,
-            f_stop=f_stop,
-            points_per_decade=points_per_decade,
-            z0_ohm=z0_ohm,
+        from circuitsim.engine.ngspice_driver import is_ngspice_available
+        from circuitsim.engine.ngspice_netlist import run_ngspice_ac
+        from circuitsim.engine.simulation_session import (
+            SolverEngineMode,
+            circuit_requires_ngspice,
+            resolve_solver_engine_mode,
         )
+
+        self.refresh_nodes(circuit)
+        mode = (
+            resolve_solver_engine_mode(self._engine_mode_provider())
+            if self._engine_mode_provider is not None
+            else SolverEngineMode.AUTO
+        )
+        use_ngspice = (
+            mode == SolverEngineMode.NGSPICE
+            or (mode == SolverEngineMode.AUTO and circuit_requires_ngspice(circuit))
+        ) and is_ngspice_available()
+
+        if use_ngspice:
+            ac_res = run_ngspice_ac(
+                circuit,
+                f_start_hz=f_start,
+                f_stop_hz=f_stop,
+                points_per_decade=points_per_decade,
+                z0_ohm=z0_ohm,
+            )
+        else:
+            ac_res = run_ac_sweep(
+                circuit,
+                f_start=f_start,
+                f_stop=f_stop,
+                points_per_decade=points_per_decade,
+                z0_ohm=z0_ohm,
+            )
         self.latest_ac_result = ac_res
         target_node = probe_node or self.bode_node_combo.currentText()
         if target_node and target_node in ac_res.node_phasors:

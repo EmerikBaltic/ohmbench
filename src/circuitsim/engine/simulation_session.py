@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     )
 from circuitsim.components.base import Component, coerce_component_parameter_value
 from circuitsim.components.capacitor import Capacitor
+from circuitsim.components.custom_chip import CustomChip
 from circuitsim.components.function_generator import FunctionGenerator
 from circuitsim.components.led import LED
 from circuitsim.components.lightbulb import Lightbulb
@@ -72,6 +73,40 @@ class SimulationState(str, Enum):
     RUNNING = "running"
     PAUSED = "paused"
     ERROR = "error"
+
+
+class SolverEngineMode(str, Enum):
+    """Execution backend selection for `SimulationSession` and AC sweeps."""
+
+    AUTO = "auto"
+    OHMBENCH_LIVE = "ohmbench_live"
+    NGSPICE = "ngspice"
+
+
+def resolve_solver_engine_mode(value: SolverEngineMode | str | None) -> SolverEngineMode:
+    """Normalize any string or enum value into a valid `SolverEngineMode`."""
+    if isinstance(value, SolverEngineMode):
+        return value
+    raw = str(value or "auto").strip().lower()
+    if raw in ("auto", "hybrid", "auto (hybrid)"):
+        return SolverEngineMode.AUTO
+    if raw in ("ohmbench_live", "live", "mna", "ohmbench"):
+        return SolverEngineMode.OHMBENCH_LIVE
+    if raw in ("ngspice", "spice", "libngspice"):
+        return SolverEngineMode.NGSPICE
+    return SolverEngineMode.AUTO
+
+
+def circuit_requires_ngspice(circuit: Circuit) -> bool:
+    """Return True if `circuit` contains any `spice_subckt` CustomChip macromodel."""
+    try:
+        comps = circuit.flat_components()
+    except Exception:
+        comps = circuit.components
+    for comp in comps:
+        if isinstance(comp, CustomChip) and getattr(comp.definition, "backend", "ohmbench") == "spice_subckt":
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -277,6 +312,8 @@ class SimulationFrame:
     diagnostics: tuple[ProblemDiagnostic, ...] = ()
     overflow: bool = False
     generation: int = 0
+    active_engine: str = "ohmbench_live"
+    engine_label: str = "Live MNA"
 
 
 def format_component_canvas_text(comp: Component) -> str:
@@ -360,6 +397,7 @@ class SimulationSession:
         connectivity: ConnectivityResult | None = None,
         default_dt: float | None = None,
         clock: Callable[[], float] | None = None,
+        engine_mode: SolverEngineMode | str = SolverEngineMode.AUTO,
     ) -> None:
         self._connectivity: ConnectivityResult | None = connectivity
         self.circuit: Circuit = (
@@ -370,6 +408,7 @@ class SimulationSession:
         self.solver: MNASolver = MNASolver(self.circuit)
         self.state: SimulationState = SimulationState.STOPPED
         self.speed: SimulationSpeed = SimulationSpeed.REAL_TIME
+        self._engine_mode: SolverEngineMode = resolve_solver_engine_mode(engine_mode)
         self._clock: Callable[[], float] = clock if clock is not None else time.perf_counter
         self._scope_timebase_s_per_div: float | None = None
         self._scope_points_per_div: int = 100
@@ -385,6 +424,14 @@ class SimulationSession:
         self._active_diagnostics: list[ProblemDiagnostic] = []
         self._latched_warnings: dict[tuple[str, tuple[str, ...]], CircuitWarning] = {}
         self._generation: int = 0
+        self._ngspice_sim_time: float = 0.0
+        self._ngspice_burst_ver: int = -1
+        self._ngspice_burst_dt: float = 0.0
+        self._ngspice_burst_nodes: dict[str, np.ndarray] = {}
+        self._ngspice_burst_len: int = 0
+        self._ngspice_burst_cursor: int = 0
+        self._ngspice_burst_warnings: list[CircuitWarning] = []
+        self._last_compiled_ngspice: Any = None
 
     @classmethod
     def from_schematic(
@@ -420,6 +467,7 @@ class SimulationSession:
         self._dt = self._compute_step_dt()
         self._latched_warnings.clear()
         self.solver.invalidate_lu_cache()
+        self._invalidate_ngspice_cache(reset_clock=True)
         self._active_diagnostics.clear()
 
         if was_running:
@@ -439,6 +487,7 @@ class SimulationSession:
         self._dt = self._compute_step_dt()
         self._latched_warnings.clear()
         self.solver.invalidate_lu_cache()
+        self._invalidate_ngspice_cache(reset_clock=True)
         self._active_diagnostics.clear()
 
         if was_running:
@@ -449,6 +498,109 @@ class SimulationSession:
     @property
     def dt(self) -> float:
         return self._dt
+
+    @property
+    def engine_mode(self) -> SolverEngineMode:
+        return self._engine_mode
+
+    @engine_mode.setter
+    def engine_mode(self, mode: SolverEngineMode | str) -> None:
+        self.set_engine_mode(mode)
+
+    def set_engine_mode(self, mode: SolverEngineMode | str) -> None:
+        resolved = resolve_solver_engine_mode(mode)
+        if resolved != self._engine_mode:
+            self._engine_mode = resolved
+            self._invalidate_ngspice_cache()
+            self._generation += 1
+
+    def _invalidate_ngspice_cache(self, *, reset_clock: bool = False) -> None:
+        self._ngspice_burst_ver = -1
+        self._ngspice_burst_dt = 0.0
+        self._ngspice_burst_nodes.clear()
+        self._ngspice_burst_len = 0
+        self._ngspice_burst_cursor = 0
+        self._ngspice_burst_warnings.clear()
+        if reset_clock:
+            self._ngspice_sim_time = 0.0
+
+    def resolve_effective_engine(self) -> tuple[str, str, list[ProblemDiagnostic]]:
+        """Return `(active_engine, human_label, preflight_diagnostics)` for current circuit."""
+        from circuitsim.engine.ngspice_driver import get_ngspice_info, is_ngspice_available
+
+        req_ng = circuit_requires_ngspice(self.circuit)
+        mode = self._engine_mode
+
+        if mode == SolverEngineMode.OHMBENCH_LIVE:
+            return ("ohmbench_live", "Live MNA", [])
+
+        avail = is_ngspice_available()
+        if mode == SolverEngineMode.AUTO:
+            if req_ng:
+                if avail:
+                    ver = get_ngspice_info().version or "47"
+                    return ("ngspice", f"ngspice {ver} (auto)", [])
+                return (
+                    "ngspice_unavailable",
+                    "ngspice (missing)",
+                    [
+                        ProblemDiagnostic(
+                            code="ngspice_unavailable",
+                            severity="error",
+                            message=(
+                                "This circuit includes a SPICE .SUBCKT Custom Chip that requires ngspice, "
+                                "but ngspice.dll / libngspice was not found."
+                            ),
+                            component_names=tuple(
+                                c.name
+                                for c in self.circuit.components
+                                if isinstance(c, CustomChip)
+                            ),
+                        )
+                    ],
+                )
+            return ("ohmbench_live", "Live MNA", [])
+
+        # Explicit NGSPICE mode
+        if avail:
+            ver = get_ngspice_info().version or "47"
+            return ("ngspice", f"ngspice {ver}", [])
+        if req_ng:
+            return (
+                "ngspice_unavailable",
+                "ngspice (missing)",
+                [
+                    ProblemDiagnostic(
+                        code="ngspice_unavailable",
+                        severity="error",
+                        message=(
+                            "ngspice solver selected for SPICE .SUBCKT circuit, "
+                            "but ngspice.dll / libngspice was not found."
+                        ),
+                    )
+                ],
+            )
+        return (
+            "ohmbench_live",
+            "Live MNA (fallback)",
+            [
+                ProblemDiagnostic(
+                    code="ngspice_fallback",
+                    severity="warning",
+                    message=(
+                        "ngspice shared library was not found; falling back to Ohmbench Live MNA."
+                    ),
+                )
+            ],
+        )
+
+    @property
+    def effective_engine(self) -> str:
+        return self.resolve_effective_engine()[0]
+
+    @property
+    def effective_engine_label(self) -> str:
+        return self.resolve_effective_engine()[1]
 
     @property
     def overflow(self) -> bool:
@@ -537,6 +689,7 @@ class SimulationSession:
         self._dt = self._compute_step_dt()
         if abs(self._dt - prev_dt) > 1e-12 * max(self._dt, 1e-12):
             self.solver.invalidate_lu_cache()
+            self._invalidate_ngspice_cache()
         return self._dt
 
     def _compute_step_dt(self) -> float:
@@ -834,6 +987,99 @@ class SimulationSession:
                 )
         return diags
 
+    def _convert_ngspice_error_to_diagnostics(self, exc: Exception) -> list[ProblemDiagnostic]:
+        stderr_lines = tuple(getattr(exc, "stderr_lines", ()))
+        stdout_lines = tuple(getattr(exc, "stdout_lines", ()))
+        logs = stderr_lines + stdout_lines or (str(exc),)
+        try:
+            from circuitsim.engine.ngspice_diagnostics import translate_ngspice_errors
+
+            sp_to_n = getattr(self._last_compiled_ngspice, "spice_to_ohm_node", None)
+            sp_to_c = getattr(self._last_compiled_ngspice, "spice_to_ohm_component", None)
+            items = translate_ngspice_errors(
+                logs,
+                spice_to_ohm_node=sp_to_n,
+                spice_to_ohm_component=sp_to_c,
+                circuit=self.circuit,
+            )
+            if items:
+                return [it.to_problem_diagnostic() for it in items]
+        except Exception:
+            pass
+        return [
+            ProblemDiagnostic(
+                code="ngspice_error",
+                severity="error",
+                message=f"ngspice simulation failed: {exc}",
+            )
+        ]
+
+    def _ensure_ngspice_burst(self, step_dt: float) -> None:
+        from circuitsim.engine.ngspice_netlist import (
+            compile_circuit_to_ngspice,
+            run_ngspice_transient,
+        )
+
+        ver = int(self.circuit.version)
+        if (
+            self._ngspice_burst_ver == ver
+            and self._ngspice_burst_len > 1
+            and abs(self._ngspice_burst_dt - step_dt) <= 1e-12 * max(step_dt, 1e-12)
+        ):
+            return
+
+        if self._scope_timebase_s_per_div is not None and self._scope_timebase_s_per_div > 0.0:
+            span_s = max(2.0 * 12.0 * self._scope_timebase_s_per_div, 200.0 * step_dt)
+        else:
+            span_s = max(200.0 * step_dt, 0.02)
+        max_span = max(200.0 * step_dt, min(span_s, 10000.0 * step_dt))
+
+        self._last_compiled_ngspice = compile_circuit_to_ngspice(self.circuit)
+        tr = run_ngspice_transient(
+            self.circuit,
+            duration_s=max_span,
+            dt_s=step_dt,
+            max_step_s=step_dt,
+            resample_uniform=True,
+        )
+        self._ngspice_burst_ver = ver
+        self._ngspice_burst_dt = float(step_dt)
+        self._ngspice_burst_nodes = {k: np.asarray(v, dtype=np.float64) for k, v in tr.node_voltages.items()}
+        self._ngspice_burst_len = int(len(tr.times))
+        self._ngspice_burst_cursor = 0
+        self._ngspice_burst_warnings = list(tr.warnings)
+
+    def _ngspice_step_samples(self, steps: int, step_dt: float) -> tuple[float, dict[str, np.ndarray], dict[str, float]]:
+        self._ensure_ngspice_burst(step_dt)
+        n_total = max(1, self._ngspice_burst_len)
+        count = max(1, int(steps))
+        t0 = self._ngspice_sim_time + step_dt
+
+        # Gather contiguous or cyclic indices skipping duplicate t=0 seam when wrapping
+        indices = np.empty(count, dtype=np.int64)
+        cur = self._ngspice_burst_cursor
+        for i in range(count):
+            if n_total > 1 and cur >= n_total:
+                cur = 1
+            elif cur >= n_total:
+                cur = 0
+            indices[i] = cur
+            cur += 1
+        self._ngspice_burst_cursor = cur
+        self._ngspice_sim_time += count * step_dt
+
+        node_cols: dict[str, np.ndarray] = {}
+        last_nv: dict[str, float] = {}
+        for node_name, arr in self._ngspice_burst_nodes.items():
+            sliced = arr[indices]
+            node_cols[node_name] = sliced
+            last_nv[node_name] = float(sliced[-1])
+
+        from circuitsim.engine.subcircuit_flattener import sync_custom_chip_telemetry
+
+        sync_custom_chip_telemetry(list(self.circuit.components), last_nv)
+        return (t0, node_cols, last_nv)
+
     def start(self) -> SimulationFrame:
         """Validate topology, solve initial operating point, and enter `RUNNING` state."""
         if not self.circuit.components:
@@ -844,6 +1090,52 @@ class SimulationSession:
         self._dt = self._compute_step_dt()
         self._latched_warnings.clear()
         self.solver.invalidate_lu_cache()
+
+        active_eng, _eng_label, preflight_diags = self.resolve_effective_engine()
+        if active_eng == "ngspice_unavailable":
+            self.state = SimulationState.ERROR
+            self._active_diagnostics = list(preflight_diags)
+            self.circuit.reset_state()
+            return self.build_frame()
+
+        if active_eng == "ngspice":
+            from circuitsim.engine.ngspice_driver import NgspiceError
+            from circuitsim.engine.ngspice_netlist import (
+                compile_circuit_to_ngspice,
+                run_ngspice_op,
+            )
+
+            try:
+                self._last_compiled_ngspice = compile_circuit_to_ngspice(self.circuit)
+                op_res = run_ngspice_op(self.circuit)
+                self._invalidate_ngspice_cache(reset_clock=(self._ngspice_sim_time == 0.0))
+                t0, node_cols, last_nv = self._ngspice_step_samples(1, self._dt)
+                all_warns = list(op_res.warnings) + list(self._ngspice_burst_warnings)
+                self._active_diagnostics = list(preflight_diags) + self._collect_warnings_diagnostics(all_warns)
+                self.state = SimulationState.RUNNING
+                self._last_overflow = False
+                self._last_speed_ratio = self.speed.multiplier
+                if self._has_scope_sink and node_cols:
+                    from circuitsim.scope.capture import SampleBlock
+
+                    n_names = tuple(node_cols.keys())
+                    arr = np.column_stack([node_cols[k] for k in n_names]).astype(np.float64)
+                    blk = SampleBlock(t0=t0, dt=self._dt, node_names=n_names, data=arr)
+                    for sink in tuple(self._scope_sinks):
+                        handler = getattr(sink, "on_sample_block", None)
+                        if handler is not None:
+                            handler(blk)
+                        else:
+                            sink(blk)
+                return self.build_frame(node_voltages=last_nv)
+            except (CircuitError, NgspiceError, ValueError) as exc:
+                self.state = SimulationState.ERROR
+                if isinstance(exc, CircuitError):
+                    self._active_diagnostics = [self._convert_error_to_diagnostic(exc)]
+                else:
+                    self._active_diagnostics = self._convert_ngspice_error_to_diagnostics(exc)
+                self.circuit.reset_state()
+                return self.build_frame()
 
         try:
             if self.solver.sim_time == 0.0:
@@ -859,13 +1151,13 @@ class SimulationSession:
                     c.cap_current = cap_i
                 # Also advance one tiny step if reactive/AC components exist so meters have samples
                 res_step = self.solver.step_transient(self._dt)
-                self._active_diagnostics = self._collect_warnings_diagnostics(
+                self._active_diagnostics = list(preflight_diags) + self._collect_warnings_diagnostics(
                     list(res.warnings) + list(res_step.warnings)
                 )
                 node_v = res_step.node_voltages
             else:
                 res_step = self.solver.step_transient(self._dt)
-                self._active_diagnostics = self._collect_warnings_diagnostics(
+                self._active_diagnostics = list(preflight_diags) + self._collect_warnings_diagnostics(
                     res_step.warnings
                 )
                 node_v = res_step.node_voltages
@@ -892,6 +1184,7 @@ class SimulationSession:
         """Stop the simulation and reset all meters and reactive states to t = 0."""
         self.state = SimulationState.STOPPED
         self.solver.reset_transient()
+        self._invalidate_ngspice_cache(reset_clock=True)
         self.circuit.reset_state()
         self._last_speed_ratio = 0.0
         self._last_overflow = False
@@ -911,6 +1204,44 @@ class SimulationSession:
             frame = self.start()
             if self.state != SimulationState.RUNNING:
                 return frame
+
+        active_eng, _eng_label, preflight_diags = self.resolve_effective_engine()
+        if active_eng == "ngspice":
+            from circuitsim.engine.ngspice_driver import NgspiceError
+
+            t_wall_start = self._clock()
+            count = max(1, int(max_steps)) if max_steps is not None else max(1, int(round(0.016 * self.speed.multiplier / max(step_dt, 1e-12))))
+            try:
+                t0, node_cols, last_nv = self._ngspice_step_samples(count, step_dt)
+            except (CircuitError, NgspiceError, ValueError) as exc:
+                self.state = SimulationState.ERROR
+                self._last_overflow = False
+                if isinstance(exc, CircuitError):
+                    self._active_diagnostics = [self._convert_error_to_diagnostic(exc)]
+                else:
+                    self._active_diagnostics = self._convert_ngspice_error_to_diagnostics(exc)
+                return self.build_frame()
+
+            if self._has_scope_sink and node_cols:
+                from circuitsim.scope.capture import SampleBlock
+
+                n_names = tuple(node_cols.keys())
+                arr = np.column_stack([node_cols[k] for k in n_names]).astype(np.float64)
+                blk = SampleBlock(t0=t0, dt=step_dt, node_names=n_names, data=arr)
+                for sink in tuple(self._scope_sinks):
+                    handler = getattr(sink, "on_sample_block", None)
+                    if handler is not None:
+                        handler(blk)
+                    else:
+                        sink(blk)
+
+            t_wall_elapsed = max(1e-9, self._clock() - t_wall_start)
+            self._last_speed_ratio = (count * step_dt) / t_wall_elapsed
+            self._last_overflow = False
+            self._active_diagnostics = list(preflight_diags) + self._collect_warnings_diagnostics(
+                self._ngspice_burst_warnings
+            )
+            return self.build_frame(node_voltages=last_nv)
 
         t_wall_start = self._clock()
         last_node_voltages: dict[str, float] = {}
@@ -1015,6 +1346,7 @@ class SimulationSession:
         comp.toggle()
         self.circuit.mark_modified()
         self.solver.invalidate_lu_cache()
+        self._invalidate_ngspice_cache()
         self._generation += 1
         self.solver._be_steps_remaining = max(self.solver._be_steps_remaining, 3)
 
@@ -1022,7 +1354,12 @@ class SimulationSession:
             return self.step_chunk(steps=3)
         if self.state == SimulationState.PAUSED:
             try:
-                dc_res = self.solver.solve_dc()
+                if self.effective_engine == "ngspice":
+                    from circuitsim.engine.ngspice_netlist import run_ngspice_op
+
+                    dc_res = run_ngspice_op(self.circuit)
+                else:
+                    dc_res = self.solver.solve_dc()
                 return self.build_frame(node_voltages=dc_res.node_voltages)
             except Exception:
                 return self.build_frame()
@@ -1036,6 +1373,7 @@ class SimulationSession:
         comp.reset_fuse()
         self.circuit.mark_modified()
         self.solver.invalidate_lu_cache()
+        self._invalidate_ngspice_cache()
         self._generation += 1
         self.solver._be_steps_remaining = max(self.solver._be_steps_remaining, 2)
 
@@ -1043,7 +1381,12 @@ class SimulationSession:
             return self.step_chunk(steps=3)
         if self.state == SimulationState.PAUSED:
             try:
-                dc_res = self.solver.solve_dc()
+                if self.effective_engine == "ngspice":
+                    from circuitsim.engine.ngspice_netlist import run_ngspice_op
+
+                    dc_res = run_ngspice_op(self.circuit)
+                else:
+                    dc_res = self.solver.solve_dc()
                 return self.build_frame(node_voltages=dc_res.node_voltages)
             except Exception:
                 return self.build_frame()
@@ -1090,6 +1433,7 @@ class SimulationSession:
                 self.solver._be_steps_remaining = max(self.solver._be_steps_remaining, 2)
         self.circuit.mark_modified()
         self.solver.invalidate_lu_cache()
+        self._invalidate_ngspice_cache()
         self._generation += 1
         self._dt = self._compute_step_dt()
 
@@ -1097,7 +1441,12 @@ class SimulationSession:
             return self.step_chunk(steps=3)
         if self.state == SimulationState.PAUSED:
             try:
-                dc_res = self.solver.solve_dc()
+                if self.effective_engine == "ngspice":
+                    from circuitsim.engine.ngspice_netlist import run_ngspice_op
+
+                    dc_res = run_ngspice_op(self.circuit)
+                else:
+                    dc_res = self.solver.solve_dc()
                 return self.build_frame(node_voltages=dc_res.node_voltages)
             except Exception:
                 return self.build_frame()
@@ -1185,9 +1534,11 @@ class SimulationSession:
                 output_high=bool(getattr(comp, "output_high", False)),
             )
 
+        active_eng, eng_label, _ = self.resolve_effective_engine()
+        sim_t = self._ngspice_sim_time if active_eng == "ngspice" else self.solver.sim_time
         return SimulationFrame(
             state=self.state,
-            sim_time=self.solver.sim_time,
+            sim_time=sim_t,
             dt=self._dt,
             speed_ratio=self._last_speed_ratio,
             node_voltages=dict(node_voltages) if node_voltages else {},
@@ -1195,4 +1546,6 @@ class SimulationSession:
             diagnostics=tuple(self._active_diagnostics),
             overflow=self._last_overflow,
             generation=self._generation,
+            active_engine=active_eng,
+            engine_label=eng_label,
         )

@@ -682,7 +682,8 @@ def compile_circuit_to_ngspice(
     if model_defs:
         lines.extend(model_defs.values())
     if subckt_blocks:
-        lines.extend(subckt_blocks.values())
+        for sub_txt in subckt_blocks.values():
+            lines.extend(sub_txt.replace("\r\n", "\n").replace("\r", "\n").splitlines())
     lines.append(".end")
 
     spice_to_ohm_nodes = {k: tuple(v) for k, v in spice_to_ohm_lists.items()}

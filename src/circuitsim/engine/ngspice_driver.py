@@ -188,8 +188,8 @@ def _encode_netlist_lines(lines: Sequence[str]) -> tuple[list[bytes], Any]:
     """Normalize and encode a SPICE deck into a null-terminated `char*[]` array."""
     cleaned: list[str] = []
     for raw in lines:
-        s = str(raw).replace("\r", "").replace("\n", " ").rstrip()
-        cleaned.append(s)
+        for part in str(raw).replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+            cleaned.append(part.rstrip())
     if not cleaned:
         cleaned = ["* Ohmbench Netlist", ".end"]
     elif not cleaned[0].lstrip().startswith("*"):
