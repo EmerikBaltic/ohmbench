@@ -20,15 +20,24 @@ from PySide6.QtGui import (
 )
 from PySide6.QtSvg import QSvgRenderer
 
-from circuitsim.app.themes import ThemeMode, get_theme_palette
+from circuitsim.app.themes import ThemeMode, get_theme_palette, resolve_theme_mode
 from circuitsim.canvas.symbol_geometry import (
     DEFAULT_IEC_SYMBOLS_DIR,
     SymbolMetadata,
+    build_custom_chip_metadata,
     build_custom_macro_metadata,
     load_all_iec_metadata,
     polarity_mark_positions,
     prepare_svg_for_theme,
 )
+
+
+OSC_TERMINAL_COLORS: dict[str, str] = {
+    "CH1": "#FACC15",
+    "CH2": "#22D3EE",
+    "EXT_TRIG": "#94A3B8",
+    "GND": "#475569",
+}
 
 
 class SymbolLibrary:
@@ -62,6 +71,10 @@ class SymbolLibrary:
         """Return `SymbolMetadata` for `component_id`."""
         if component_id == "custom_macro":
             return build_custom_macro_metadata("CustomMacro", ("IN", "OUT"))
+        if component_id == "custom_chip":
+            from circuitsim.components.custom_chip import make_empty_chip_definition
+
+            return build_custom_chip_metadata(make_empty_chip_definition("Custom IC"))
         if component_id not in self._metadata:
             raise KeyError(f"Unknown symbol component_id {component_id!r}.")
         return self._metadata[component_id]
@@ -127,6 +140,7 @@ class SymbolLibrary:
         *,
         state: str | None = None,
         stroke_color: str = "#E6EDF3",
+        fill_color: str | None = None,
         polarity_color: str | None = None,
         show_terminals: bool = True,
         terminal_color: str = "#58A6FF",
@@ -148,9 +162,14 @@ class SymbolLibrary:
         w_px, h_px = meta.pixel_size
         target_rect = QRectF(-w_px / 2.0, -h_px / 2.0, float(w_px), float(h_px))
 
+        fill_valid = bool(
+            fill_color and str(fill_color).strip().lower() not in ("", "none", "transparent")
+        )
+        body_brush = QBrush(QColor(str(fill_color))) if fill_valid else Qt.BrushStyle.NoBrush
+
         svg_renderer = (
             None
-            if (component_id == "custom_macro" or prefer_procedural)
+            if (component_id in ("custom_macro", "custom_chip", "chip_pin") or prefer_procedural)
             else self.get_svg_renderer(
                 component_id,
                 state=state,
@@ -169,6 +188,17 @@ class SymbolLibrary:
             and state != "burned_out"
             and not use_procedural_gate
         ):
+            if fill_valid and component_id.startswith("gate_"):
+                painter.save()
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(body_brush)
+                if component_id == "gate_not":
+                    painter.drawRect(QRectF(-16.0, -14.0, 28.0, 28.0))
+                else:
+                    inverting = component_id in {"gate_nand", "gate_nor", "gate_xnor"}
+                    box_w = 32.0 if inverting else 36.0
+                    painter.drawRect(QRectF(-18.0, -28.0, box_w, 56.0))
+                painter.restore()
             svg_renderer.render(painter, target_rect)
             used_svg = True
         elif component_id == "custom_macro":
@@ -177,7 +207,7 @@ class SymbolLibrary:
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
-            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setBrush(body_brush)
             bx = -float(w_px) / 2.0 + 18.0
             by = -float(h_px) / 2.0 + 10.0
             bw = max(44.0, float(w_px) - 36.0)
@@ -188,12 +218,62 @@ class SymbolLibrary:
                 edge_x = bx if tx < 0.0 else (bx + bw)
                 painter.drawLine(QPointF(tx, ty), QPointF(edge_x, ty))
             painter.restore()
+        elif component_id == "custom_chip":
+            painter.save()
+            pen = QPen(QColor(stroke_color), float(pen_width))
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(body_brush)
+            half_w_px = float(w_px) / 2.0
+            half_h_px = float(h_px) / 2.0
+            has_tb = any(abs(t.local_px[1]) >= half_h_px - 1.0 for t in meta.terminals)
+            pad_x = 14.0
+            pad_y = 14.0 if has_tb else 10.0
+            bx = -half_w_px + pad_x
+            by = -half_h_px + pad_y
+            bw = max(40.0, float(w_px) - 2.0 * pad_x)
+            bh = max(32.0, float(h_px) - 2.0 * pad_y)
+            painter.drawRoundedRect(QRectF(bx, by, bw, bh), 3.0, 3.0)
+            # Standard DIP top orientation notch
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            notch_rect = QRectF(-7.0, by - 7.0, 14.0, 14.0)
+            painter.drawArc(notch_rect, 180 * 16, 180 * 16)
+            # Pin leads from outer grid terminals cleanly onto body edges
+            for term in meta.terminals:
+                tx, ty = term.local_px
+                if abs(tx) >= half_w_px - 1.0:
+                    edge_x = bx if tx < 0.0 else (bx + bw)
+                    painter.drawLine(QPointF(tx, ty), QPointF(edge_x, ty))
+                else:
+                    edge_y = by if ty < 0.0 else (by + bh)
+                    painter.drawLine(QPointF(tx, ty), QPointF(tx, edge_y))
+            painter.restore()
+        elif component_id == "chip_pin":
+            painter.save()
+            pen = QPen(QColor(stroke_color), float(pen_width))
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(body_brush)
+            port_poly = QPolygonF(
+                [
+                    QPointF(0.0, 0.0),
+                    QPointF(10.0, -10.0),
+                    QPointF(42.0, -10.0),
+                    QPointF(42.0, 10.0),
+                    QPointF(10.0, 10.0),
+                ]
+            )
+            painter.drawPolygon(port_poly)
+            painter.restore()
         else:
             self._paint_procedural_iec(
                 painter,
                 component_id,
                 state=state,
                 stroke_color=stroke_color,
+                fill_color=str(fill_color) if fill_valid else None,
                 polarity_color=polarity_color,
                 lever_angle_deg=lever_angle_deg,
                 wiper_alpha=wiper_alpha,
@@ -205,16 +285,10 @@ class SymbolLibrary:
         if show_terminals:
             painter.save()
             painter.setPen(Qt.PenStyle.NoPen)
-            osc_term_colors = {
-                "CH1": "#FACC15",
-                "CH2": "#22D3EE",
-                "EXT_TRIG": "#94A3B8",
-                "GND": "#475569",
-            }
             dot_r = 3.5 if component_id == "oscilloscope" else 3.0
             for term in meta.terminals:
                 dot_col = (
-                    osc_term_colors.get(term.name, terminal_color)
+                    OSC_TERMINAL_COLORS.get(term.name, terminal_color)
                     if component_id == "oscilloscope"
                     else terminal_color
                 )
@@ -351,13 +425,14 @@ class SymbolLibrary:
         size: tuple[int, int] = (40, 22),
     ) -> QIcon:
         """Render a crisp 3x HiDPI `QIcon` strictly fitted inside `(size - 6px)` safe bounds."""
-        is_dark = (
-            theme == ThemeMode.DARK
-            if isinstance(theme, ThemeMode)
-            else str(theme).strip().lower() == "dark"
+        theme_pal = get_theme_palette(resolve_theme_mode(theme))
+        stroke_hex = theme_pal.symbol_stroke
+        term_hex = theme_pal.symbol_pin
+        fill_hex = (
+            theme_pal.symbol_fill
+            if str(theme_pal.symbol_fill).strip().lower() not in ("", "none", "transparent")
+            else None
         )
-        stroke_hex = "#E2E8F0" if is_dark else "#0F172A"
-        term_hex = "#38BDF8" if is_dark else "#0284C7"
 
         dpr = 3.0
         w_log = max(16, int(size[0]))
@@ -421,6 +496,7 @@ class SymbolLibrary:
                 component_id,
                 state=state,
                 stroke_color=stroke_hex,
+                fill_color=fill_hex,
                 show_terminals=False,
                 prefer_procedural=True,
                 pen_width=sym_pen_w,
@@ -444,6 +520,85 @@ class SymbolLibrary:
         pixmap.setDevicePixelRatio(dpr)
         return QIcon(pixmap)
 
+    def create_custom_chip_palette_icon(
+        self,
+        defn: object,
+        *,
+        theme: ThemeMode | str = ThemeMode.DARK,
+        size: tuple[int, int] = (40, 22),
+    ) -> QIcon:
+        """Render a crisp 3x HiDPI IC icon strictly inside `>= 3 px` safe margins (O2b)."""
+        theme_pal = get_theme_palette(resolve_theme_mode(theme))
+        stroke_hex = theme_pal.symbol_stroke
+        term_hex = theme_pal.symbol_pin
+        fill_str = str(theme_pal.symbol_fill).strip()
+        fill_valid = fill_str.lower() not in ("", "none", "transparent")
+
+        dpr = 3.0
+        w_log = max(16, int(size[0]))
+        h_log = max(14, int(size[1]))
+        w_px = max(1, round(w_log * dpr))
+        h_px = max(1, round(h_log * dpr))
+
+        img = QImage(w_px, h_px, QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(Qt.GlobalColor.transparent)
+
+        pad_x = 4.2
+        pad_y = 4.0
+        left = pad_x
+        right = float(w_log) - pad_x
+        body_left = left + 4.5
+        body_right = right - 4.5
+        body_rect = QRectF(
+            body_left,
+            pad_y,
+            max(8.0, body_right - body_left),
+            max(6.0, float(h_log) - 2.0 * pad_y),
+        )
+
+        painter = QPainter(img)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.scale(dpr, dpr)
+
+        pen = QPen(QColor(stroke_hex), 1.35)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(QBrush(QColor(fill_str)) if fill_valid else Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(body_rect, 1.5, 1.5)
+
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        cx = body_rect.center().x()
+        painter.drawArc(
+            QRectF(cx - 2.2, body_rect.top() - 2.2, 4.4, 4.4),
+            180 * 16,
+            180 * 16,
+        )
+
+        pins = (
+            list(defn.sorted_pins())
+            if hasattr(defn, "sorted_pins")
+            else list(getattr(defn, "pins", ()))
+        )
+        n_rows = max(2, min(4, (len(pins) + 1) // 2))
+        y0 = body_rect.top() + 2.6
+        y1 = body_rect.bottom() - 2.6
+        for r_idx in range(n_rows):
+            frac = 0.5 if n_rows == 1 else r_idx / float(n_rows - 1)
+            py = y0 + frac * max(0.0, y1 - y0)
+            painter.setPen(pen)
+            painter.drawLine(QPointF(left, py), QPointF(body_left, py))
+            painter.drawLine(QPointF(body_right, py), QPointF(right, py))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(term_hex))
+            painter.drawEllipse(QPointF(left, py), 1.0, 1.0)
+            painter.drawEllipse(QPointF(right, py), 1.0, 1.0)
+
+        painter.end()
+        pm = QPixmap.fromImage(img)
+        pm.setDevicePixelRatio(dpr)
+        return QIcon(pm)
+
     def _paint_procedural_iec(
         self,
         painter: QPainter,
@@ -451,6 +606,7 @@ class SymbolLibrary:
         *,
         state: str | None = None,
         stroke_color: str = "#E6EDF3",
+        fill_color: str | None = None,
         polarity_color: str | None = None,
         lever_angle_deg: float | None = None,
         wiper_alpha: float | None = None,
@@ -458,13 +614,19 @@ class SymbolLibrary:
         flipped_h: bool = False,
         pen_width: float = 2.0,
     ) -> None:
-        """Built-in procedural IEC 60617 symbol drawing (stroke-width `pen_width`, no fill)."""
+        """Built-in procedural IEC 60617 symbol drawing (stroke-width `pen_width`, optional body fill)."""
         painter.save()
         pen = QPen(QColor(stroke_color), float(pen_width))
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
         painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
+        fill_valid = bool(
+            fill_color and str(fill_color).strip().lower() not in ("", "none", "transparent")
+        )
+        body_brush: QBrush | Qt.BrushStyle = (
+            QBrush(QColor(str(fill_color))) if fill_valid else Qt.BrushStyle.NoBrush
+        )
+        painter.setBrush(body_brush)
 
         if component_id == "resistor":
             # IEC rectangular resistor: leads (-40.. -18) and (18..40), box 36x14
@@ -495,6 +657,7 @@ class SymbolLibrary:
 
         elif component_id == "inductor":
             # 4 semi-circular humps from x = -20 to x = +20 (each width 10, radius 5)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawLine(QPointF(-40.0, 0.0), QPointF(-20.0, 0.0))
             path = QPainterPath(QPointF(-20.0, 0.0))
             for i in range(4):
@@ -535,6 +698,7 @@ class SymbolLibrary:
             painter.drawLine(QPointF(-40.0, 0.0), QPointF(-15.0, 0.0))
             painter.drawEllipse(QPointF(0.0, 0.0), 15.0, 15.0)
             painter.drawLine(QPointF(15.0, 0.0), QPointF(40.0, 0.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
             sine = QPainterPath(QPointF(-9.0, 0.0))
             sine.cubicTo(QPointF(-4.5, -10.0), QPointF(0.0, -10.0), QPointF(0.0, 0.0))
             sine.cubicTo(QPointF(0.0, 10.0), QPointF(4.5, 10.0), QPointF(9.0, 0.0))
@@ -620,6 +784,7 @@ class SymbolLibrary:
 
         elif component_id == "led":
             # IEC LED symbol with cathode flat
+            painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawLine(QPointF(-40.0, 0.0), QPointF(-14.0, 0.0))
 
             if state == "burned_out":
@@ -673,6 +838,7 @@ class SymbolLibrary:
             painter.drawLine(QPointF(-40.0, 0.0), QPointF(-10.0, 0.0))
             poly = QPolygonF([QPointF(-10.0, -10.0), QPointF(-10.0, 10.0), QPointF(8.0, 0.0)])
             painter.drawPolygon(poly)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
             z_bar = QPainterPath(QPointF(3.0, -13.0))
             z_bar.lineTo(QPointF(8.0, -10.0))
             z_bar.lineTo(QPointF(8.0, 10.0))
@@ -780,7 +946,7 @@ class SymbolLibrary:
             painter.restore()
 
         elif component_id.startswith("gate_"):
-            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setBrush(body_brush)
             if component_id == "gate_not":
                 body_cx = -2.0
                 painter.drawLine(QPointF(-40.0, 0.0), QPointF(-16.0, 0.0))
@@ -801,6 +967,7 @@ class SymbolLibrary:
                     painter.drawLine(QPointF(18.0, 0.0), QPointF(40.0, 0.0))
 
             painter.save()
+            painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.translate(body_cx, 0.0)
             if rotation_deg:
                 painter.rotate(-float(rotation_deg))
@@ -848,7 +1015,7 @@ class SymbolLibrary:
             painter.restore()
 
         elif component_id == "mcu":
-            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setBrush(body_brush)
             for py in (-20.0, 0.0, 20.0):
                 painter.drawLine(QPointF(-60.0, py), QPointF(-36.0, py))
                 painter.drawLine(QPointF(36.0, py), QPointF(60.0, py))
@@ -863,7 +1030,7 @@ class SymbolLibrary:
             painter.restore()
 
         elif component_id == "ne555":
-            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setBrush(body_brush)
             painter.drawRect(QRectF(-40.0, -44.0, 80.0, 88.0))
             # Left leads: trig (-40), thr (0), reset (+40)
             for py in (-40.0, 0.0, 40.0):
@@ -907,7 +1074,7 @@ class SymbolLibrary:
             painter.restore()
 
         elif component_id == "spdt_relay":
-            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setBrush(body_brush)
             painter.drawRect(QRectF(-44.0, -44.0, 88.0, 88.0))
             # Coil left leads + coil box
             painter.drawLine(QPointF(-60.0, -20.0), QPointF(-34.0, -20.0))
@@ -923,7 +1090,7 @@ class SymbolLibrary:
             painter.drawLine(QPointF(6.0, 0.0), QPointF(26.0, target_y))
 
         elif component_id == "fuse":
-            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setBrush(body_brush)
             painter.drawLine(QPointF(-40.0, 0.0), QPointF(-18.0, 0.0))
             painter.drawLine(QPointF(18.0, 0.0), QPointF(40.0, 0.0))
             if state == "blown":
@@ -944,7 +1111,7 @@ class SymbolLibrary:
                 painter.drawLine(QPointF(-18.0, 0.0), QPointF(18.0, 0.0))
 
         elif component_id in ("d_flipflop", "jk_flipflop", "counter_4bit"):
-            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setBrush(body_brush)
             if component_id == "d_flipflop":
                 painter.drawRect(QRectF(-40.0, -52.0, 80.0, 104.0))
                 for py in (-40.0, 0.0, 40.0):
@@ -976,11 +1143,12 @@ class SymbolLibrary:
             painter.restore()
 
         elif component_id == "seven_seg_display":
-            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setBrush(body_brush)
             painter.drawRect(QRectF(-36.0, -70.0, 76.0, 140.0))
             for py in (-60.0, -20.0, 20.0, 60.0):
                 painter.drawLine(QPointF(-60.0, py), QPointF(-36.0, py))
             # Unpowered bezel outline; live glowing LED bars painted by ComponentItem
+            painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRect(QRectF(-18.0, -34.0, 44.0, 68.0))
 
         elif component_id == "logic_probe":
@@ -1050,7 +1218,7 @@ class SymbolLibrary:
             # Benchtop chassis + right-side OUT / GND leads clear of pin labels
             painter.drawLine(QPointF(48.0, -20.0), QPointF(60.0, -20.0))
             painter.drawLine(QPointF(48.0, 20.0), QPointF(60.0, 20.0))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setBrush(body_brush)
             painter.drawRoundedRect(QRectF(-56.0, -34.0, 104.0, 68.0), 5.0, 5.0)
             painter.save()
             painter.setPen(QPen(QColor("#334155"), 1.2))
@@ -1074,7 +1242,7 @@ class SymbolLibrary:
             # Benchtop RLC/LCR chassis + right-side HI / LO leads clear of pin labels
             painter.drawLine(QPointF(48.0, -20.0), QPointF(60.0, -20.0))
             painter.drawLine(QPointF(48.0, 20.0), QPointF(60.0, 20.0))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setBrush(body_brush)
             painter.drawRoundedRect(QRectF(-56.0, -34.0, 104.0, 68.0), 5.0, 5.0)
             painter.save()
             painter.setPen(QPen(QColor("#334155"), 1.2))
@@ -1106,8 +1274,8 @@ class SymbolLibrary:
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawEllipse(QPointF(-70.0, py), 3.0, 3.0)
                 painter.restore()
-            # Outer transparent frame keeps left [-68, -18] pin labels high-contrast in both themes
-            painter.setBrush(Qt.BrushStyle.NoBrush)
+            # Outer chassis fill follows active theme (keeping inner LCD bay dark)
+            painter.setBrush(body_brush)
             painter.drawRoundedRect(QRectF(-68.0, -52.0, 142.0, 104.0), 5.0, 5.0)
             # Dark miniature LCD & right front-panel knob bay
             painter.save()

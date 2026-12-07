@@ -1,0 +1,71 @@
+{
+  "format": "ohmbench_custom_chip",
+  "schema_version": 1,
+  "chip_id": "half_adder_4pin",
+  "name": "Half Adder",
+  "description": "4-Pin 1-Bit Digital Half Adder (1:A, 2:B, 3:CARRY, 4:SUM)",
+  "package_style": "dip",
+  "pins": [
+    {"pin_number": 1, "name": "A", "side": "left", "order": 0},
+    {"pin_number": 2, "name": "B", "side": "left", "order": 1},
+    {"pin_number": 3, "name": "CARRY", "side": "right", "order": 1},
+    {"pin_number": 4, "name": "SUM", "side": "right", "order": 0}
+  ],
+  "internal_circuit_data": {
+    "format": "circuitsim",
+    "schema_version": 2,
+    "components": [
+      {
+        "type": "chip_pin", "name": "PIN1", "label": "A", "show_value": true,
+        "center_px": [-160, -40], "rotation_deg": 180, "flipped_h": false,
+        "parameters": {"pin_number": 1, "pin_order": 0},
+        "settings": {"pin_name": "A", "side": "left"}
+      },
+      {
+        "type": "chip_pin", "name": "PIN2", "label": "B", "show_value": true,
+        "center_px": [-160, 40], "rotation_deg": 180, "flipped_h": false,
+        "parameters": {"pin_number": 2, "pin_order": 1},
+        "settings": {"pin_name": "B", "side": "left"}
+      },
+      {
+        "type": "chip_pin", "name": "PIN3", "label": "CARRY", "show_value": true,
+        "center_px": [160, 60], "rotation_deg": 0, "flipped_h": false,
+        "parameters": {"pin_number": 3, "pin_order": 1},
+        "settings": {"pin_name": "CARRY", "side": "right"}
+      },
+      {
+        "type": "chip_pin", "name": "PIN4", "label": "SUM", "show_value": true,
+        "center_px": [160, -40], "rotation_deg": 0, "flipped_h": false,
+        "parameters": {"pin_number": 4, "pin_order": 0},
+        "settings": {"pin_name": "SUM", "side": "right"}
+      },
+      {
+        "type": "gate_xor", "name": "G_XOR", "label": "G_XOR", "show_value": false,
+        "center_px": [0, -40], "rotation_deg": 0, "flipped_h": false,
+        "parameters": {"v_oh": 5.0, "v_ol": 0.0, "v_il": 1.5, "v_ih": 3.5, "t_pd": 10e-9},
+        "settings": {"family": "5V_CMOS", "initial_state": false, "supply_mode": "Ideal"}
+      },
+      {
+        "type": "gate_and", "name": "G_AND", "label": "G_AND", "show_value": false,
+        "center_px": [0, 60], "rotation_deg": 0, "flipped_h": false,
+        "parameters": {"v_oh": 5.0, "v_ol": 0.0, "v_il": 1.5, "v_ih": 3.5, "t_pd": 10e-9},
+        "settings": {"family": "5V_CMOS", "initial_state": false, "supply_mode": "Ideal"}
+      }
+    ],
+    "junctions": [
+      {"id": "JA", "x": -100, "y": -40},
+      {"id": "JB", "x": -80, "y": 40}
+    ],
+    "wires": [
+      {"id": "W1", "end_a": {"kind": "terminal", "component": "PIN1", "terminal": "p"}, "end_b": {"kind": "junction", "id": "JA"}, "hints": []},
+      {"id": "W2", "end_a": {"kind": "junction", "id": "JA"}, "end_b": {"kind": "terminal", "component": "G_XOR", "terminal": "a"}, "hints": []},
+      {"id": "W3", "end_a": {"kind": "junction", "id": "JA"}, "end_b": {"kind": "terminal", "component": "G_AND", "terminal": "a"}, "hints": []},
+      {"id": "W4", "end_a": {"kind": "terminal", "component": "PIN2", "terminal": "p"}, "end_b": {"kind": "junction", "id": "JB"}, "hints": []},
+      {"id": "W5", "end_a": {"kind": "junction", "id": "JB"}, "end_b": {"kind": "terminal", "component": "G_XOR", "terminal": "b"}, "hints": []},
+      {"id": "W6", "end_a": {"kind": "junction", "id": "JB"}, "end_b": {"kind": "terminal", "component": "G_AND", "terminal": "b"}, "hints": []},
+      {"id": "W7", "end_a": {"kind": "terminal", "component": "G_XOR", "terminal": "out"}, "end_b": {"kind": "terminal", "component": "PIN4", "terminal": "p"}, "hints": []},
+      {"id": "W8", "end_a": {"kind": "terminal", "component": "G_AND", "terminal": "out"}, "end_b": {"kind": "terminal", "component": "PIN3", "terminal": "p"}, "hints": []}
+    ],
+    "view": {"theme": "dark", "zoom": 1.0, "pan": [0.0, 0.0], "simulation_speed": "1x"}
+  }
+}

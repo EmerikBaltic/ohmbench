@@ -1,0 +1,105 @@
+{
+  "format": "ohmbench_custom_chip",
+  "schema_version": 1,
+  "chip_id": "opamp_gain2_8pin",
+  "name": "Gain x2 Amp",
+  "description": "8-Pin DIP Non-Inverting Gain-of-2 Amplifier (Pin 2:IN, Pin 3:GND, Pin 6:OUT)",
+  "package_style": "dip",
+  "pins": [
+    {"pin_number": 1, "name": "NC1", "side": "left", "order": 0},
+    {"pin_number": 2, "name": "IN", "side": "left", "order": 1},
+    {"pin_number": 3, "name": "GND", "side": "left", "order": 2},
+    {"pin_number": 4, "name": "NC4", "side": "left", "order": 3},
+    {"pin_number": 5, "name": "NC5", "side": "right", "order": 3},
+    {"pin_number": 6, "name": "OUT", "side": "right", "order": 2},
+    {"pin_number": 7, "name": "NC7", "side": "right", "order": 1},
+    {"pin_number": 8, "name": "NC8", "side": "right", "order": 0}
+  ],
+  "internal_circuit_data": {
+    "format": "circuitsim",
+    "schema_version": 2,
+    "components": [
+      {
+        "type": "chip_pin", "name": "PIN1", "label": "NC1", "show_value": true,
+        "center_px": [-180, -120], "rotation_deg": 180, "flipped_h": false,
+        "parameters": {"pin_number": 1, "pin_order": 0},
+        "settings": {"pin_name": "NC1", "side": "left"}
+      },
+      {
+        "type": "chip_pin", "name": "PIN2", "label": "IN", "show_value": true,
+        "center_px": [-180, -20], "rotation_deg": 180, "flipped_h": false,
+        "parameters": {"pin_number": 2, "pin_order": 1},
+        "settings": {"pin_name": "IN", "side": "left"}
+      },
+      {
+        "type": "chip_pin", "name": "PIN3", "label": "GND", "show_value": true,
+        "center_px": [-180, 80], "rotation_deg": 180, "flipped_h": false,
+        "parameters": {"pin_number": 3, "pin_order": 2},
+        "settings": {"pin_name": "GND", "side": "left"}
+      },
+      {
+        "type": "chip_pin", "name": "PIN4", "label": "NC4", "show_value": true,
+        "center_px": [-180, 140], "rotation_deg": 180, "flipped_h": false,
+        "parameters": {"pin_number": 4, "pin_order": 3},
+        "settings": {"pin_name": "NC4", "side": "left"}
+      },
+      {
+        "type": "chip_pin", "name": "PIN5", "label": "NC5", "show_value": true,
+        "center_px": [180, 140], "rotation_deg": 0, "flipped_h": false,
+        "parameters": {"pin_number": 5, "pin_order": 3},
+        "settings": {"pin_name": "NC5", "side": "right"}
+      },
+      {
+        "type": "chip_pin", "name": "PIN6", "label": "OUT", "show_value": true,
+        "center_px": [180, 0], "rotation_deg": 0, "flipped_h": false,
+        "parameters": {"pin_number": 6, "pin_order": 2},
+        "settings": {"pin_name": "OUT", "side": "right"}
+      },
+      {
+        "type": "chip_pin", "name": "PIN7", "label": "NC7", "show_value": true,
+        "center_px": [180, -60], "rotation_deg": 0, "flipped_h": false,
+        "parameters": {"pin_number": 7, "pin_order": 1},
+        "settings": {"pin_name": "NC7", "side": "right"}
+      },
+      {
+        "type": "chip_pin", "name": "PIN8", "label": "NC8", "show_value": true,
+        "center_px": [180, -120], "rotation_deg": 0, "flipped_h": false,
+        "parameters": {"pin_number": 8, "pin_order": 0},
+        "settings": {"pin_name": "NC8", "side": "right"}
+      },
+      {
+        "type": "opamp", "name": "U1", "label": "U1", "show_value": false,
+        "center_px": [0, 0], "rotation_deg": 0, "flipped_h": false,
+        "parameters": {"a_ol": 100000.0, "r_in": 10000000.0, "r_out": 50.0, "v_rail_pos": 15.0, "v_rail_neg": -15.0},
+        "settings": {"model_name": "Ideal Op-Amp"}
+      },
+      {
+        "type": "resistor", "name": "RF", "label": "RF", "show_value": true,
+        "center_px": [0, 80], "rotation_deg": 180, "flipped_h": false,
+        "parameters": {"resistance": 10000.0},
+        "settings": {}
+      },
+      {
+        "type": "resistor", "name": "RG", "label": "RG", "show_value": true,
+        "center_px": [-100, 80], "rotation_deg": 180, "flipped_h": false,
+        "parameters": {"resistance": 10000.0},
+        "settings": {}
+      }
+    ],
+    "junctions": [
+      {"id": "J1", "x": 80, "y": 0},
+      {"id": "J2", "x": -60, "y": 80}
+    ],
+    "wires": [
+      {"id": "W1", "end_a": {"kind": "terminal", "component": "PIN2", "terminal": "p"}, "end_b": {"kind": "terminal", "component": "U1", "terminal": "in_pos"}, "hints": []},
+      {"id": "W2", "end_a": {"kind": "terminal", "component": "U1", "terminal": "out"}, "end_b": {"kind": "junction", "id": "J1"}, "hints": []},
+      {"id": "W3", "end_a": {"kind": "junction", "id": "J1"}, "end_b": {"kind": "terminal", "component": "PIN6", "terminal": "p"}, "hints": []},
+      {"id": "W4", "end_a": {"kind": "junction", "id": "J1"}, "end_b": {"kind": "terminal", "component": "RF", "terminal": "a"}, "hints": []},
+      {"id": "W5", "end_a": {"kind": "terminal", "component": "RF", "terminal": "b"}, "end_b": {"kind": "junction", "id": "J2"}, "hints": []},
+      {"id": "W6", "end_a": {"kind": "junction", "id": "J2"}, "end_b": {"kind": "terminal", "component": "U1", "terminal": "in_neg"}, "hints": []},
+      {"id": "W7", "end_a": {"kind": "junction", "id": "J2"}, "end_b": {"kind": "terminal", "component": "RG", "terminal": "a"}, "hints": []},
+      {"id": "W8", "end_a": {"kind": "terminal", "component": "RG", "terminal": "b"}, "end_b": {"kind": "terminal", "component": "PIN3", "terminal": "p"}, "hints": []}
+    ],
+    "view": {"theme": "dark", "zoom": 1.0, "pan": [0.0, 0.0], "simulation_speed": "1x"}
+  }
+}

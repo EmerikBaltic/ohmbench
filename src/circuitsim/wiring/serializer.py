@@ -52,6 +52,7 @@ from circuitsim.io.circ_serializer import (
     _require_list,
     _require_point,
     _view_from_dict,
+    collect_embedded_custom_chips,
     loads_document as loads_v1_document,
 )
 from circuitsim.wiring.model import (
@@ -67,7 +68,11 @@ from circuitsim.wiring.model import (
     WireGraphError,
     snap_px,
 )
-from circuitsim.wiring.netlist import WiringNetlist, build_circuit
+from circuitsim.wiring.netlist import (
+    WiringNetlist,
+    build_circuit,
+    terminal_names_by_component,
+)
 
 FORMAT_NAME: str = "circuitsim"
 SCHEMA_VERSION_V2: int = 2
@@ -180,6 +185,9 @@ def document_to_dict_v2(doc: CircuitDocumentV2) -> dict[str, Any]:
     }
     if doc.notes:
         out["notes"] = [_note_to_dict(n) for n in doc.notes]
+    embedded_chips = collect_embedded_custom_chips(doc.placed)
+    if embedded_chips:
+        out["custom_chips"] = embedded_chips
     return out
 
 
@@ -198,7 +206,9 @@ def dumps_document_v2(doc: CircuitDocumentV2) -> str:
 # ---------------------------------------------------------------------------
 
 
-def dict_to_document_v2(data: object) -> CircuitDocumentV2:
+def dict_to_document_v2(
+    data: object, *, chip_library: Any = None
+) -> CircuitDocumentV2:
     """Parse a v2 document dictionary into CircuitDocumentV2."""
     if not isinstance(data, dict) or data.get("format") not in ACCEPTED_FORMAT_NAMES:
         raise CircuitFileError(f"This is not an {APP_NAME} file (the 'format' marker is missing).")
@@ -220,7 +230,14 @@ def dict_to_document_v2(data: object) -> CircuitDocumentV2:
     junctions_raw = _require_list(data.get("junctions", []), "The junction list")
     wires_raw = _require_list(data.get("wires", []), "The wire list")
 
-    placed = [_component_from_dict(e, i) for i, e in enumerate(comps_raw)]
+    raw_chips = data.get("custom_chips")
+    embedded_chips = raw_chips if isinstance(raw_chips, dict) else None
+    placed = [
+        _component_from_dict(
+            e, i, embedded_chips=embedded_chips, chip_library=chip_library
+        )
+        for i, e in enumerate(comps_raw)
+    ]
     seen_names: set[str] = set()
     for spec in placed:
         if spec.component.name in seen_names:
@@ -272,12 +289,8 @@ def dict_to_document_v2(data: object) -> CircuitDocumentV2:
     graph = WireGraph(wires=tuple(wires), junctions=tuple(junctions))
     # Validate attachment integrity
     catalog = load_all_iec_metadata(DEFAULT_IEC_SYMBOLS_DIR, include_extensions=True)
-    terminals: dict[str, tuple[str, ...]] = {}
-    for spec in placed:
-        meta = catalog.get(spec.component.component_type)
-        if meta is not None:
-            terminals[spec.component.name] = tuple(t.name for t in meta.terminals)
     try:
+        terminals = terminal_names_by_component([s.component for s in placed], catalog)
         graph.validate(terminals)
     except WireGraphError as exc:
         raise CircuitFileError(str(exc)) from exc

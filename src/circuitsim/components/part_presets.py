@@ -393,15 +393,28 @@ def find_part_preset(component_type: str, part_number: str) -> PartPreset | None
     for preset in get_presets_for_type(component_type):
         if preset.part_number == needle or preset.extra_attrs.get("model_name") == needle:
             return preset
+    from circuitsim.components.part_database import get_default_part_database
+
+    db = get_default_part_database()
+    rec = db.get_part(needle, component_type=component_type or None)
+    if rec is not None:
+        return PartPreset(
+            component_type=rec.component_type,
+            part_number=rec.part_number,
+            description=rec.summary or rec.polarity_or_subtype,
+            parameters=dict(rec.parameters),
+            extra_attrs=dict(rec.extra_attrs),
+        )
     return None
 
 
 def apply_part_preset(component: Any, part_number: str) -> PartPreset:
-    """Apply a built-in jellybean preset directly to `component` and return it."""
-    preset = find_part_preset(getattr(component, "component_type", ""), part_number)
+    """Apply a built-in jellybean preset (or PartDatabase entry) to `component` and return it."""
+    ctype = getattr(component, "component_type", "")
+    preset = find_part_preset(ctype, part_number)
     if preset is None:
         raise ValueError(
-            f"Unknown preset {part_number!r} for component type {getattr(component, 'component_type', '')!r}."
+            f"Unknown preset {part_number!r} for component type {ctype!r}."
         )
 
     param_keys = {p.key for p in component.get_editable_parameters()}
@@ -414,6 +427,29 @@ def apply_part_preset(component: Any, part_number: str) -> PartPreset:
     for attr_k, attr_v in preset.extra_attrs.items():
         if attr_k != "model_name":
             setattr(component, attr_k, attr_v)
+
+    from circuitsim.components.part_database import get_default_part_database
+
+    db = get_default_part_database()
+    db_rec = db.get_part(str(preset.extra_attrs.get("model_name", preset.part_number)), component_type=ctype)
+    if db_rec is None:
+        db_rec = db.get_part(preset.part_number, component_type=ctype)
+    if db_rec is not None:
+        if hasattr(component, "ratings"):
+            component.ratings = dict(db_rec.ratings)
+        if hasattr(component, "set_max_ratings"):
+            vmax = db_rec.vmax_value()
+            imax = db_rec.imax_value()
+            pmax = db_rec.pmax_value()
+            kw: dict[str, float] = {}
+            if pmax and pmax > 0:
+                kw["max_power"] = float(pmax)
+            if vmax and vmax > 0:
+                kw["max_voltage"] = float(vmax)
+            if imax and imax > 0:
+                kw["max_current"] = float(imax)
+            if kw:
+                component.set_max_ratings(**kw)
 
     model_label = str(preset.extra_attrs.get("model_name", preset.part_number))
     if hasattr(component, "model_name"):

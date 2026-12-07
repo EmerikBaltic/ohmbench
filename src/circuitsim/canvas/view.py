@@ -19,9 +19,20 @@ from PySide6.QtGui import (
     QPen,
     QWheelEvent,
 )
-from PySide6.QtWidgets import QApplication, QGraphicsView, QMenu, QToolTip, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QGraphicsView,
+    QHBoxLayout,
+    QMenu,
+    QToolButton,
+    QToolTip,
+    QWidget,
+)
 
 from circuitsim.app.settings import DEFAULT_SHORTCUTS, AppSettings
+from circuitsim.app.themes import ThemeMode, get_theme_palette, resolve_theme_mode
+from circuitsim.app.ui_icons import make_ui_icon
 from circuitsim.canvas.component_item import ComponentItem
 from circuitsim.canvas.probe_hud import ProbeHUDWidget
 from circuitsim.canvas.scene import CircuitScene
@@ -41,6 +52,118 @@ from circuitsim.dialogs.mcu_firmware_dialog import MCUFirmwareDialog
 from circuitsim.dialogs.quick_edit_dialog import QuickValueDialog
 
 MIME_COMPONENT_ID = "application/x-circuitsim-component-id"
+
+
+class FloatingQuickPlaceStrip(QFrame):
+    """Compact translucent quick-place pill (`R C L D V I G` + Search) anchored top-left in viewport."""
+
+    place_requested = Signal(str)
+    search_requested = Signal()
+
+    QUICK_ITEMS: tuple[tuple[str, str, str], ...] = (
+        ("R", "resistor", "Place Resistor (R)"),
+        ("C", "capacitor", "Place Capacitor (C)"),
+        ("L", "inductor", "Place Inductor (L)"),
+        ("D", "led", "Place Diode / LED (D)"),
+        ("V", "dc_voltage", "Place DC Voltage Source (V)"),
+        ("I", "dc_current", "Place DC Current Source (I)"),
+        ("G", "ground", "Place Ground (G)"),
+    )
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("FloatingQuickStrip")
+        self._theme: ThemeMode = ThemeMode.DARK
+        self._active_cid: str = ""
+        self._buttons: dict[str, QToolButton] = {}
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(6, 4, 6, 4)
+        lay.setSpacing(3)
+
+        for short_txt, cid, tip in self.QUICK_ITEMS:
+            btn = QToolButton(self)
+            btn.setObjectName(f"quick_strip_{cid}")
+            btn.setText(short_txt)
+            btn.setToolTip(tip)
+            btn.setCheckable(True)
+            btn.setFixedSize(26, 24)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda _chk=False, comp_id=cid: self.place_requested.emit(comp_id))
+            lay.addWidget(btn)
+            self._buttons[cid] = btn
+
+        self._sep = QFrame(self)
+        self._sep.setFrameShape(QFrame.Shape.VLine)
+        self._sep.setFixedWidth(1)
+        self._sep.setFixedHeight(16)
+        lay.addWidget(self._sep)
+
+        self.search_btn = QToolButton(self)
+        self.search_btn.setObjectName("quick_strip_search")
+        self.search_btn.setToolTip("Quick Place Search (Space)")
+        self.search_btn.setFixedSize(26, 24)
+        self.search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.search_btn.clicked.connect(self.search_requested.emit)
+        lay.addWidget(self.search_btn)
+
+        self.adjustSize()
+        self.set_theme(ThemeMode.DARK)
+
+    @property
+    def buttons(self) -> dict[str, QToolButton]:
+        return self._buttons
+
+    def set_active_component(self, component_id: str) -> None:
+        """Highlight whichever quick-place button matches active placement mode."""
+        self._active_cid = str(component_id or "")
+        for cid, btn in self._buttons.items():
+            blocked = btn.blockSignals(True)
+            try:
+                btn.setChecked(cid == self._active_cid)
+            finally:
+                btn.blockSignals(blocked)
+
+    def set_theme(self, theme: ThemeMode | str) -> None:
+        """Restyle strip translucency, border, and icons for `theme`."""
+        resolved = resolve_theme_mode(theme)
+        self._theme = resolved
+        pal = get_theme_palette(resolved)
+        card_c = QColor(pal.ui_bg_card)
+        bg_rgba = f"rgba({card_c.red()}, {card_c.green()}, {card_c.blue()}, 232)"
+        hover_c = QColor(pal.ui_border)
+        hover_rgba = f"rgba({hover_c.red()}, {hover_c.green()}, {hover_c.blue()}, 215)"
+        checked_fg = "#0B0F14" if pal.is_dark and pal.accent in ("#38BDF8", "#FAB387", "#FABD2F", "#22C55E") else "#FFFFFF"
+        self.setStyleSheet(
+            f"""
+            QFrame#FloatingQuickStrip {{
+                background-color: {bg_rgba};
+                border: 1px solid {pal.ui_border};
+                border-radius: 8px;
+            }}
+            QFrame#FloatingQuickStrip QToolButton {{
+                background-color: transparent;
+                color: {pal.ui_text};
+                border: 1px solid transparent;
+                border-radius: 5px;
+                font-weight: 700;
+                font-size: 9pt;
+                padding: 0px;
+            }}
+            QFrame#FloatingQuickStrip QToolButton:hover {{
+                background-color: {hover_rgba};
+                border: 1px solid {pal.accent};
+            }}
+            QFrame#FloatingQuickStrip QToolButton:checked {{
+                background-color: {pal.selection_accent};
+                border: 1px solid {pal.selection_accent};
+                color: {checked_fg};
+            }}
+            """
+        )
+        self._sep.setStyleSheet(f"background-color: {pal.ui_border}; border: none;")
+        self.search_btn.setIcon(make_ui_icon("search", pal.ui_text, size=14, accent=pal.accent))
+        self.search_btn.setIconSize(QSize(14, 14))
 
 
 class _MinimapOverlay(QWidget):
@@ -191,6 +314,23 @@ class CircuitView(QGraphicsView):
         self._pip_drop_banner.hide()
         self.live_probe_hud_enabled: bool = False
         self.probe_hud: ProbeHUDWidget = ProbeHUDWidget(self.viewport())
+        self.quick_strip: FloatingQuickPlaceStrip = FloatingQuickPlaceStrip(self.viewport())
+        self._quick_strip_enabled: bool = True
+        self.quick_strip.place_requested.connect(self.start_component_placement)
+        self.quick_strip.search_requested.connect(lambda: self.open_quick_place_dialog())
+        self.placement_mode_changed.connect(self.quick_strip.set_active_component)
+        self._reposition_minimap()
+
+    def set_quick_strip_visible(self, visible: bool) -> None:
+        """Show or hide the top-left Floating Canvas Quick-Place Strip."""
+        self._quick_strip_enabled = bool(visible)
+        self.quick_strip.setVisible(self._quick_strip_enabled)
+        self._reposition_minimap()
+
+    def set_theme(self, theme: ThemeMode | str) -> None:
+        """Propagate active theme styling to floating viewport overlays."""
+        if hasattr(self, "quick_strip"):
+            self.quick_strip.set_theme(theme)
 
     def set_live_probe_hud_enabled(self, enabled: bool) -> None:
         """Enable or disable sticky Live Hover-Probe HUD overlay mode."""
@@ -211,6 +351,9 @@ class CircuitView(QGraphicsView):
 
     def _reposition_minimap(self) -> None:
         vp = self.viewport().rect()
+        if hasattr(self, "quick_strip"):
+            self.quick_strip.adjustSize()
+            self.quick_strip.move(12, 12)
         self._minimap.move(
             max(8, vp.width() - self._minimap.width() - 10),
             max(8, vp.height() - self._minimap.height() - 10),
@@ -565,6 +708,8 @@ class CircuitView(QGraphicsView):
             return self.open_function_generator_dialog(item)
         if isinstance(comp, RLCMeter):
             return self.open_rlc_meter_dialog(item)
+        if comp.component_type == "custom_chip":
+            return self._open_chip_editor_for_item(item)
         if not comp.get_editable_parameters() and not isinstance(comp, (Switch, NetLabel)):
             return False
 
@@ -573,11 +718,16 @@ class CircuitView(QGraphicsView):
                 item, parsed_map, show_value=show_val
             )
 
+        win = self.window()
+        part_db = getattr(win, "part_database", None) or getattr(
+            self.circuit_scene, "part_database", None
+        )
         dlg = QuickValueDialog(
             comp,
             on_apply=_on_apply,
             scene=self.circuit_scene,
-            parent=self.window(),
+            part_database=part_db,
+            parent=win,
         )
         dlg.exec()
         if isinstance(comp, Switch):
@@ -614,6 +764,115 @@ class CircuitView(QGraphicsView):
             self.circuit_scene.status_notice.emit(" | ".join(notices))
         return True
 
+    def open_package_selection_dialog(self) -> bool:
+        """Delegate to `MainWindow.package_selection_as_custom_chip()` or run directly."""
+        win = self.window()
+        if win is not None and hasattr(win, "package_selection_as_custom_chip"):
+            return bool(win.package_selection_as_custom_chip())
+        from PySide6.QtWidgets import QDialog, QMessageBox
+        from circuitsim.dialogs.custom_chip_dialog import PackageSelectionAsChipDialog
+        from circuitsim.engine.subcircuit_extractor import (
+            extract_subcircuit_from_selection,
+        )
+
+        sel_names = [
+            it.component.name
+            for it in self.circuit_scene.selectedItems()
+            if isinstance(it, ComponentItem)
+        ]
+        doc = self.circuit_scene.to_document_v2()
+        try:
+            preview_plan = extract_subcircuit_from_selection(
+                doc, sel_names, "CustomSubcircuit"
+            )
+        except ValueError as exc:
+            QMessageBox.warning(win or self, "Cannot Package Selection", str(exc))
+            return False
+        dlg = PackageSelectionAsChipDialog(preview_plan, parent=win or self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return False
+        final_plan = extract_subcircuit_from_selection(
+            doc,
+            sel_names,
+            dlg.chip_name(),
+            package_style=dlg.package_style(),
+            pin_name_overrides=dlg.pin_name_overrides(),
+            description=dlg.description_text(),
+        )
+        self.circuit_scene.package_selection_as_custom_chip(final_plan)
+        return True
+
+    def _open_chip_editor_for_item(self, item: ComponentItem) -> bool:
+        """Open In-Place Chip Edit Mode (if hosted in `MainWindow`) for a `CustomChip`."""
+        from circuitsim.components.custom_chip import CustomChip
+
+        if not isinstance(item.component, CustomChip):
+            return False
+        win = self.window()
+        if win is not None and hasattr(win, "enter_chip_edit_mode"):
+            win.enter_chip_edit_mode(item.component.definition)
+            return True
+        return False
+
+    def _save_embedded_chip_to_library(self, item: ComponentItem) -> bool:
+        """Save an embedded `.circ` `CustomChip` definition to user `CustomChipLibrary`."""
+        from circuitsim.components.custom_chip import CustomChip
+        from circuitsim.io.chip_library import CustomChipLibrary, get_default_chip_library
+
+        if not isinstance(item.component, CustomChip):
+            return False
+        win = self.window()
+        raw_lib = getattr(win, "chip_library", None) or getattr(
+            self.circuit_scene, "chip_library", None
+        )
+        lib = raw_lib if isinstance(raw_lib, CustomChipLibrary) else get_default_chip_library()
+        lib.save_user_chip(item.component.definition)
+        if win is not None and hasattr(win, "palette_widget"):
+            pal_w = getattr(win, "palette_widget", None)
+            if pal_w is not None and hasattr(pal_w, "refresh_custom_chips"):
+                pal_w.refresh_custom_chips()
+        self.circuit_scene.status_notice.emit(
+            f"Saved '{item.component.definition.name}' to My Custom Chips library."
+        )
+        return True
+
+    def open_part_picker_for_item(self, item: ComponentItem) -> bool:
+        """Open `PickPartDialog` locked to `item.component.component_type` and apply undoably."""
+        from circuitsim.components.part_database import (
+            PartDatabase,
+            get_default_part_database,
+        )
+        from circuitsim.dialogs.part_picker_dialog import PickPartDialog
+
+        win = self.window()
+        raw_db = getattr(win, "part_database", None) or getattr(
+            self.circuit_scene, "part_database", None
+        )
+        db = raw_db if isinstance(raw_db, PartDatabase) else get_default_part_database()
+        ctype = item.component.component_type
+        if ctype not in db.supported_component_types():
+            return False
+
+        dlg = PickPartDialog(
+            part_database=db,
+            initial_component_type=ctype,
+            lock_component_type=True,
+            parent=win,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return False
+        rec = dlg.selected_part()
+        if rec is None:
+            return False
+        updates: dict[str, object] = dict(rec.parameters)
+        if rec.extra_attrs:
+            for k, v in rec.extra_attrs.items():
+                if hasattr(item.component, k):
+                    updates[k] = v
+        updates["ratings"] = dict(rec.ratings)
+        updates["model_name"] = str(rec.extra_attrs.get("model_name", rec.part_number))
+        return self.circuit_scene.edit_component_parameters(item, updates)
+
     def open_quick_place_dialog(
         self,
         *,
@@ -627,9 +886,19 @@ class CircuitView(QGraphicsView):
         user_lib = getattr(win, "user_library", None) or getattr(
             self.circuit_scene, "user_library", None
         )
+        part_db = getattr(win, "part_database", None) or getattr(
+            self.circuit_scene, "part_database", None
+        )
+        chip_lib = getattr(win, "chip_library", None) or getattr(
+            self.circuit_scene, "chip_library", None
+        )
+        in_chip_edit = bool(getattr(win, "_chip_edit_stack", None))
         dlg = QuickPlaceDialog(
             self.circuit_scene.symbol_library,
             user_library=user_lib,
+            part_database=part_db,
+            chip_library=chip_lib,
+            include_chip_pin=in_chip_edit,
             parent=win,
         )
         self.quick_place_dialog = dlg
@@ -1089,6 +1358,12 @@ class CircuitView(QGraphicsView):
 
         menu = QMenu(self)
 
+        if len(selected_comps) >= 2:
+            act_pkg_chip = QAction("Package Selection as Custom Chip...", menu)
+            act_pkg_chip.triggered.connect(self.open_package_selection_dialog)
+            menu.addAction(act_pkg_chip)
+            menu.addSeparator()
+
         if len(selected_comps) == 1:
             target_comp = selected_comps[0]
             edit_caption = (
@@ -1101,6 +1376,33 @@ class CircuitView(QGraphicsView):
                 lambda: self.open_quick_edit_for_item(target_comp)
             )
             menu.addAction(act_edit)
+            if target_comp.component.component_type == "custom_chip":
+                act_edit_chip = QAction("Edit Chip Internals...", menu)
+                act_edit_chip.triggered.connect(
+                    lambda: self._open_chip_editor_for_item(target_comp)
+                )
+                menu.addAction(act_edit_chip)
+                act_save_chip = QAction("Save Embedded Chip to My Library", menu)
+                act_save_chip.triggered.connect(
+                    lambda: self._save_embedded_chip_to_library(target_comp)
+                )
+                menu.addAction(act_save_chip)
+            if target_comp.component.component_type in (
+                "diode",
+                "zener_diode",
+                "led",
+                "npn_bjt",
+                "pnp_bjt",
+                "nmos",
+                "pmos",
+                "opamp",
+                "comparator",
+            ):
+                act_pick_part = QAction("Pick Part from Database...", menu)
+                act_pick_part.triggered.connect(
+                    lambda: self.open_part_picker_for_item(target_comp)
+                )
+                menu.addAction(act_pick_part)
             if isinstance(target_comp.component, MCUBlock):
                 act_mcu_fw = QAction("Edit MCU Firmware / Serial Monitor...", menu)
                 act_mcu_fw.triggered.connect(

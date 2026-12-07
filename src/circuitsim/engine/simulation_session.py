@@ -57,6 +57,7 @@ from circuitsim.engine.errors import (
     FloatingNodeError,
     NoGroundError,
     SingularMatrixError,
+    SubcircuitCycleError,
     VoltageSourceLoopError,
     ZeroDelayLoopError,
 )
@@ -418,6 +419,7 @@ class SimulationSession:
         self.solver = MNASolver(self.circuit)
         self._dt = self._compute_step_dt()
         self._latched_warnings.clear()
+        self.solver.invalidate_lu_cache()
         self._active_diagnostics.clear()
 
         if was_running:
@@ -436,6 +438,7 @@ class SimulationSession:
         self.solver = MNASolver(self.circuit)
         self._dt = self._compute_step_dt()
         self._latched_warnings.clear()
+        self.solver.invalidate_lu_cache()
         self._active_diagnostics.clear()
 
         if was_running:
@@ -516,6 +519,7 @@ class SimulationSession:
         points_per_div: int = 100,
     ) -> float:
         """Couple solver dt to the scope timebase without resetting solver state."""
+        prev_dt = float(self._dt)
         if points_per_div < 1:
             raise ValueError(f"points_per_div must be >= 1, got {points_per_div!r}")
         if seconds_per_div is None:
@@ -531,6 +535,8 @@ class SimulationSession:
             self._scope_timebase_s_per_div = cfg.seconds_per_div
             self._scope_points_per_div = cfg.points_per_div
         self._dt = self._compute_step_dt()
+        if abs(self._dt - prev_dt) > 1e-12 * max(self._dt, 1e-12):
+            self.solver.invalidate_lu_cache()
         return self._dt
 
     def _compute_step_dt(self) -> float:
@@ -625,6 +631,17 @@ class SimulationSession:
                     "set a non-zero propagation delay (t_pd > 0) on at least one gate in the loop"
                 ),
                 component_names=tuple(exc.gates),
+            )
+        if isinstance(exc, SubcircuitCycleError):
+            cyc_str = " -> ".join(exc.cycle) if exc.cycle else "custom chips"
+            return ProblemDiagnostic(
+                code="subcircuit_cycle",
+                severity="error",
+                message=(
+                    f"Custom chip recursion cycle ({cyc_str}): {exc}; "
+                    "remove cyclic custom chip nesting before simulating"
+                ),
+                component_names=tuple(exc.cycle),
             )
         if isinstance(exc, SingularMatrixError):
             return ProblemDiagnostic(
@@ -826,6 +843,7 @@ class SimulationSession:
 
         self._dt = self._compute_step_dt()
         self._latched_warnings.clear()
+        self.solver.invalidate_lu_cache()
 
         try:
             if self.solver.sim_time == 0.0:
@@ -996,6 +1014,7 @@ class SimulationSession:
             raise TypeError(f"Component {switch_name!r} is not a Switch, PushButton, or SPDTSwitch.")
         comp.toggle()
         self.circuit.mark_modified()
+        self.solver.invalidate_lu_cache()
         self._generation += 1
         self.solver._be_steps_remaining = max(self.solver._be_steps_remaining, 3)
 
@@ -1016,6 +1035,7 @@ class SimulationSession:
             raise TypeError(f"Component {fuse_name!r} is not a Fuse.")
         comp.reset_fuse()
         self.circuit.mark_modified()
+        self.solver.invalidate_lu_cache()
         self._generation += 1
         self.solver._be_steps_remaining = max(self.solver._be_steps_remaining, 2)
 
@@ -1069,6 +1089,7 @@ class SimulationSession:
                 comp.reset_fuse()
                 self.solver._be_steps_remaining = max(self.solver._be_steps_remaining, 2)
         self.circuit.mark_modified()
+        self.solver.invalidate_lu_cache()
         self._generation += 1
         self._dt = self._compute_step_dt()
 

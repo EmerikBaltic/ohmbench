@@ -10,6 +10,7 @@ import numpy as np
 from circuitsim.components.bjt import BJTBase
 from circuitsim.components.capacitor import Capacitor
 from circuitsim.components.center_tap_transformer import CenterTapTransformer
+from circuitsim.components.chip_pin import ChipPin
 from circuitsim.components.diode import Diode
 from circuitsim.components.ground import Ground
 from circuitsim.components.inductor import Inductor
@@ -147,7 +148,7 @@ def _select_ac_source(
     circuit: Circuit, source_name: str | None
 ) -> DCVoltageSource | ACVoltageSource:
     voltage_sources = [
-        c for c in circuit.components if isinstance(c, (ACVoltageSource, DCVoltageSource))
+        c for c in circuit.flat_components() if isinstance(c, (ACVoltageSource, DCVoltageSource))
     ]
     if not voltage_sources:
         raise CircuitError(
@@ -236,7 +237,7 @@ def run_ac_sweep(
 
     vs_list: list[DCVoltageSource | ACVoltageSource | Ammeter] = [
         c
-        for c in circuit.components
+        for c in circuit.flat_components()
         if isinstance(c, (DCVoltageSource, ACVoltageSource))
         or (isinstance(c, Ammeter) and c.is_ideal)
     ]
@@ -268,7 +269,7 @@ def run_ac_sweep(
             mat_y[idx, idx] += eff_gmin
 
         for comp in circuit.flat_components():
-            if isinstance(comp, (Ground, NetLabel)) or isinstance(comp, DCCurrentSource):
+            if isinstance(comp, (Ground, NetLabel, ChipPin)) or isinstance(comp, DCCurrentSource):
                 continue
             if isinstance(comp, (Resistor, RLCMeter, Fuse, Lightbulb, Voltmeter, Ammeter)):
                 if isinstance(comp, (Voltmeter, Ammeter)) and comp.is_ideal:

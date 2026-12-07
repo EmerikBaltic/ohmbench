@@ -36,6 +36,11 @@ from circuitsim.components.lightbulb import Lightbulb
 from circuitsim.components.logic_gate import LOGIC_FAMILY_PRESETS, LogicGate
 from circuitsim.components.meters import Ammeter, Voltmeter
 from circuitsim.components.net_label import NET_LABEL_PRESETS, NetLabel, normalize_net_label_name
+from circuitsim.components.part_database import (
+    PartDatabase,
+    PartRecord,
+    get_default_part_database,
+)
 from circuitsim.components.part_presets import find_part_preset, get_presets_for_type
 from circuitsim.components.power import Transformer
 from circuitsim.components.push_button import PushButton
@@ -72,6 +77,19 @@ def compute_inductance_from_reactance(xl_ohm: float, f_hz: float) -> float:
     return float(xl_ohm) / (2.0 * math.pi * float(f_hz))
 
 
+_PART_DB_SUPPORTED_TYPES: tuple[str, ...] = (
+    "diode",
+    "zener_diode",
+    "led",
+    "npn_bjt",
+    "pnp_bjt",
+    "nmos",
+    "pmos",
+    "opamp",
+    "comparator",
+)
+
+
 class QuickValueDialog(QDialog):
     """Compact parameter editor opened when double-clicking a schematic component.
 
@@ -91,12 +109,19 @@ class QuickValueDialog(QDialog):
         *,
         on_apply: Callable[[dict[str, float], bool], None] | None = None,
         scene: object | None = None,
+        part_database: object | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.component: Component = component
         self._on_apply = on_apply
         self._scene = scene
+        if isinstance(part_database, PartDatabase):
+            self._part_database: PartDatabase = part_database
+        elif scene is not None and isinstance(getattr(scene, "part_database", None), PartDatabase):
+            self._part_database = getattr(scene, "part_database")
+        else:
+            self._part_database = get_default_part_database()
         self._param_specs: tuple[ComponentParameter, ...] = (
             component.get_editable_parameters()
         )
@@ -159,7 +184,9 @@ class QuickValueDialog(QDialog):
         self.net_label_peer_count_label: QLabel | None = None
         self.net_label_explanation_label: QLabel | None = None
         self.part_preset_combo: QComboBox | None = None
+        self.btn_browse_part_db: QPushButton | None = None
         self._selected_part_preset_number: str | None = None
+        self._selected_part_record: PartRecord | None = None
         self._updating_part_preset: bool = False
         self.gate_family_combo: QComboBox | None = None
         self.gate_initial_combo: QComboBox | None = None
@@ -201,26 +228,38 @@ class QuickValueDialog(QDialog):
         form.setSpacing(8)
 
         part_presets = get_presets_for_type(component.component_type)
-        if part_presets:
-            self.part_preset_combo = QComboBox(self)
-            self.part_preset_combo.setObjectName("part_preset_combo")
-            self.part_preset_combo.addItem("Custom / Manual", None)
-            existing_model = str(getattr(component, "model_name", "") or "").strip()
-            selected_idx = 0
-            for idx, preset in enumerate(part_presets, start=1):
-                self.part_preset_combo.addItem(
-                    f"{preset.part_number} — {preset.description}",
-                    preset.part_number,
+        has_part_db = component.component_type in _PART_DB_SUPPORTED_TYPES
+        if part_presets or has_part_db:
+            lib_row_widget = QWidget(self)
+            lib_row_layout = QHBoxLayout(lib_row_widget)
+            lib_row_layout.setContentsMargins(0, 0, 0, 0)
+            lib_row_layout.setSpacing(6)
+            if part_presets:
+                self.part_preset_combo = QComboBox(lib_row_widget)
+                self.part_preset_combo.setObjectName("part_preset_combo")
+                self.part_preset_combo.addItem("Custom / Manual", None)
+                existing_model = str(getattr(component, "model_name", "") or "").strip()
+                selected_idx = 0
+                for idx, preset in enumerate(part_presets, start=1):
+                    self.part_preset_combo.addItem(
+                        f"{preset.part_number} — {preset.description}",
+                        preset.part_number,
+                    )
+                    alias = str(preset.extra_attrs.get("model_name", "") or "").strip()
+                    if existing_model and existing_model in (preset.part_number, alias):
+                        selected_idx = idx
+                        self._selected_part_preset_number = alias or preset.part_number
+                self.part_preset_combo.setCurrentIndex(selected_idx)
+                self.part_preset_combo.currentIndexChanged.connect(
+                    self._on_part_preset_changed
                 )
-                alias = str(preset.extra_attrs.get("model_name", "") or "").strip()
-                if existing_model and existing_model in (preset.part_number, alias):
-                    selected_idx = idx
-                    self._selected_part_preset_number = alias or preset.part_number
-            self.part_preset_combo.setCurrentIndex(selected_idx)
-            self.part_preset_combo.currentIndexChanged.connect(
-                self._on_part_preset_changed
-            )
-            form.addRow("Part Library:", self.part_preset_combo)
+                lib_row_layout.addWidget(self.part_preset_combo, 1)
+            if has_part_db:
+                self.btn_browse_part_db = QPushButton("Browse Part Database...", lib_row_widget)
+                self.btn_browse_part_db.setObjectName("btn_browse_part_db")
+                self.btn_browse_part_db.clicked.connect(self._on_browse_part_db)
+                lib_row_layout.addWidget(self.btn_browse_part_db)
+            form.addRow("Part Library:", lib_row_widget)
 
         if isinstance(component, (Voltmeter, Ammeter)):
             self.meter_preset_combo = QComboBox(self)
@@ -1355,7 +1394,18 @@ class QuickValueDialog(QDialog):
                 if key == "max_power" and isinstance(self.component, Resistor):
                     parsed_map["power_rating"] = val
 
-        if self.part_preset_combo is not None:
+        if self._selected_part_record is not None:
+            rec = self._selected_part_record
+            if isinstance(self.component, LED) and "color" in rec.extra_attrs:
+                parsed_map["color_name"] = str(
+                    rec.extra_attrs.get("color_name", "Custom")
+                )
+                parsed_map["color"] = str(rec.extra_attrs["color"])
+            parsed_map["ratings"] = dict(rec.ratings)  # type: ignore[assignment]
+            parsed_map["model_name"] = str(
+                rec.extra_attrs.get("model_name", rec.part_number)
+            )  # type: ignore[assignment]
+        elif self.part_preset_combo is not None:
             part_num = self.part_preset_combo.currentData()
             if part_num:
                 preset = find_part_preset(self.component.component_type, str(part_num))
@@ -1365,9 +1415,14 @@ class QuickValueDialog(QDialog):
                             preset.extra_attrs.get("color_name", "Custom")
                         )
                         parsed_map["color"] = str(preset.extra_attrs["color"])
+                    db_match = self._part_database.get_part(
+                        preset.part_number, self.component.component_type
+                    )
+                    if db_match is not None and db_match.ratings:
+                        parsed_map["ratings"] = dict(db_match.ratings)  # type: ignore[assignment]
                     parsed_map["model_name"] = str(
                         preset.extra_attrs.get("model_name", preset.part_number)
-                    )
+                    )  # type: ignore[assignment]
 
         return parsed_map, None
 
@@ -1387,6 +1442,62 @@ class QuickValueDialog(QDialog):
         self._clear_error()
         return snapped
 
+    @staticmethod
+    def _format_part_param(val: float) -> str:
+        return (
+            f"{val:.4g}"
+            if (val != 0.0 and (abs(val) < 1e-12 or abs(val) >= 1e12))
+            else format_engineering_value(val, "", sig_figs=4).strip()
+        )
+
+    def _on_browse_part_db(self) -> None:
+        from circuitsim.dialogs.part_picker_dialog import PickPartDialog
+
+        dlg = PickPartDialog(
+            part_database=self._part_database,
+            initial_component_type=self.component.component_type,
+            lock_component_type=True,
+            parent=self,
+        )
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            rec = dlg.selected_part()
+            if rec is not None:
+                self.apply_part_record(rec)
+
+    def apply_part_record(self, rec: PartRecord) -> None:
+        """Populate dialog fields from a `PartDatabase` `PartRecord`."""
+        self._updating_part_preset = True
+        try:
+            self._selected_part_record = rec
+            self._selected_part_preset_number = str(
+                rec.extra_attrs.get("model_name", rec.part_number)
+            )
+            if self.part_preset_combo is not None:
+                idx = self.part_preset_combo.findData(rec.part_number)
+                self.part_preset_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            if self.led_color_combo is not None and "color_name" in rec.extra_attrs:
+                self.led_color_combo.setCurrentText(str(rec.extra_attrs["color_name"]))
+            for k, val in rec.parameters.items():
+                formatted = self._format_part_param(float(val))
+                if k in self.inputs:
+                    self.inputs[k].setText(formatted)
+                if k in ("max_power", "max_power_w") and self.max_power_edit is not None:
+                    self.max_power_edit.setText(formatted)
+                if k == "max_current" and self.max_current_edit is not None:
+                    self.max_current_edit.setText(formatted)
+            vmax = rec.vmax_value()
+            imax = rec.imax_value()
+            pmax = rec.pmax_value()
+            if pmax > 0.0 and self.max_power_edit is not None and "max_power" not in rec.parameters and "max_power_w" not in rec.parameters:
+                self.max_power_edit.setText(self._format_part_param(pmax))
+            if vmax > 0.0 and self.max_voltage_edit is not None:
+                self.max_voltage_edit.setText(self._format_part_param(vmax))
+            if imax > 0.0 and self.max_current_edit is not None and "max_current" not in rec.parameters:
+                self.max_current_edit.setText(self._format_part_param(imax))
+            self._clear_error()
+        finally:
+            self._updating_part_preset = False
+
     def _on_part_preset_changed(self, _index: int = 0) -> None:
         if self._updating_part_preset or self.part_preset_combo is None:
             return
@@ -1399,17 +1510,14 @@ class QuickValueDialog(QDialog):
             return
         self._updating_part_preset = True
         try:
+            self._selected_part_record = None
             self._selected_part_preset_number = str(
                 preset.extra_attrs.get("model_name", preset.part_number)
             )
             if self.led_color_combo is not None and "color_name" in preset.extra_attrs:
                 self.led_color_combo.setCurrentText(str(preset.extra_attrs["color_name"]))
             for k, val in preset.parameters.items():
-                formatted = (
-                    f"{val:.4g}"
-                    if (val != 0.0 and (abs(val) < 1e-12 or abs(val) >= 1e12))
-                    else format_engineering_value(val, "", sig_figs=4).strip()
-                )
+                formatted = self._format_part_param(float(val))
                 if k in self.inputs:
                     self.inputs[k].setText(formatted)
                 if k in ("max_power", "max_power_w") and self.max_power_edit is not None:

@@ -4,7 +4,14 @@ from circuitsim.components.base import Component, ComponentParameter
 from circuitsim.components.bjt import BJTBase, NPNBJT, PNPBJT
 from circuitsim.components.capacitor import Capacitor
 from circuitsim.components.center_tap_transformer import CenterTapTransformer
+from circuitsim.components.chip_pin import ChipPin
 from circuitsim.components.comparator import Comparator
+from circuitsim.components.custom_chip import (
+    ChipPinSpec,
+    CustomChip,
+    CustomChipDefinition,
+    compute_chip_edit_pin_positions,
+)
 from circuitsim.components.custom_macro import (
     CustomMacroBlock,
     SubcircuitMacroDef,
@@ -64,11 +71,16 @@ __all__ = [
     "BJTBase",
     "Capacitor",
     "CenterTapTransformer",
+    "ChipPin",
+    "ChipPinSpec",
     "Comparator",
     "Component",
     "ComponentParameter",
     "Counter4Bit",
+    "CustomChip",
+    "CustomChipDefinition",
     "CustomMacroBlock",
+    "compute_chip_edit_pin_positions",
     "DCCurrentSource",
     "DCVoltageSource",
     "DFlipFlop",

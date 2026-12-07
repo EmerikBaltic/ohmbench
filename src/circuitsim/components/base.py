@@ -11,7 +11,7 @@ from circuitsim.dialogs.value_parser import (
 )
 
 INT_PARAMETER_KEYS: frozenset[str] = frozenset(
-    ("initial_count", "count", "modulus", "bits", "adc_bits")
+    ("initial_count", "count", "modulus", "bits", "adc_bits", "pin_number", "pin_order")
 )
 
 
@@ -346,6 +346,7 @@ class Component(ABC):
         self.max_power: float = 0.25
         self.max_voltage: float = 50.0
         self.max_current: float = 0.5
+        self.ratings: dict[str, float] = {}
 
     def get_max_ratings(self) -> dict[str, float]:
         """Return max ratings `{max_power, max_voltage, max_current}` for stress checks."""

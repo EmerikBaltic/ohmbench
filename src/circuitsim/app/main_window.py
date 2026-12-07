@@ -7,12 +7,24 @@ import os
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from PySide6.QtCore import QByteArray, QPointF, Qt, QUrl
-from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QKeySequence
+from PySide6.QtCore import QByteArray, QPointF, QSize, Qt, QUrl
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QCloseEvent,
+    QColor,
+    QDesktopServices,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QComboBox,
     QDockWidget,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -22,16 +34,29 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from circuitsim.app.app_icon import get_app_icon_paths, load_app_icon
+from circuitsim.app.inspector_dock import WorkbenchInspectorWidget
 from circuitsim.app.palette_dock import ComponentPaletteWidget
 from circuitsim.app.problems_panel import ProblemsDock
 from circuitsim.app.settings import AppSettings, DEFAULT_SHORTCUTS
 from circuitsim.app.sim_worker import SimulationWorkerController
-from circuitsim.app.themes import ThemeMode, build_stylesheet, get_theme_palette
+from circuitsim.app.ui_icons import make_theme_swatch_icon, make_ui_icon
+from circuitsim.app.themes import (
+    THEME_ORDER,
+    THEME_REGISTRY,
+    ThemeMode,
+    build_stylesheet,
+    get_theme_palette,
+    load_saved_theme,
+    next_theme_mode,
+    resolve_theme_mode,
+    save_saved_theme,
+)
 from circuitsim.app_info import (
     APP_DESCRIPTION,
     APP_NAME,
@@ -167,9 +192,11 @@ class MainWindow(QMainWindow):
     def __init__(
         self,
         *,
-        initial_theme: ThemeMode = ThemeMode.DARK,
+        initial_theme: ThemeMode | str | None = None,
         settings: AppSettings | None = None,
         user_library: object | None = None,
+        restore_saved_theme: bool = False,
+        qsettings: object | None = None,
     ) -> None:
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} — {APP_SUBTITLE}")
@@ -179,8 +206,17 @@ class MainWindow(QMainWindow):
         self.settings: AppSettings = (
             settings if settings is not None else AppSettings()
         )
+        self._qsettings: object | None = qsettings
         set_global_number_format(self.settings.get_number_format())
-        self.theme: ThemeMode = initial_theme
+        if initial_theme is not None:
+            self.theme: ThemeMode = resolve_theme_mode(initial_theme)
+        elif restore_saved_theme or qsettings is not None:
+            fallback_theme = resolve_theme_mode(self.settings.get_theme())
+            self.theme = load_saved_theme(fallback_theme, qsettings=qsettings)
+        else:
+            self.theme = ThemeMode.DARK
+        from circuitsim.components.part_database import PartDatabase
+        from circuitsim.io.chip_library import CustomChipLibrary
         from circuitsim.io.user_library import UserLibraryStore
 
         if isinstance(user_library, UserLibraryStore):
@@ -194,13 +230,86 @@ class MainWindow(QMainWindow):
         else:
             self.user_library = UserLibraryStore()
 
+        if settings is not None and not os.environ.get("OHMBENCH_USER_DATA_DIR", "").strip():
+            self.part_database: PartDatabase = PartDatabase(user_dir=self.settings.data_dir / "parts")
+            self.chip_library: CustomChipLibrary = CustomChipLibrary(user_dir=self.settings.data_dir / "chips")
+        else:
+            self.part_database = PartDatabase()
+            self.chip_library = CustomChipLibrary()
+
         self.symbol_library = SymbolLibrary()
         self.circuit_scene = CircuitScene(
             self.symbol_library, theme=self.theme, settings=self.settings, parent=self
         )
         self.circuit_scene.user_library = self.user_library
+        self.circuit_scene.part_database = self.part_database
+        self.circuit_scene.chip_library = self.chip_library
         self.circuit_view = CircuitView(self.circuit_scene, settings=self.settings)
-        self.setCentralWidget(self.circuit_view)
+
+        self.central_host = QWidget(self)
+        self.central_host.setMinimumWidth(0)
+        central_lay = QVBoxLayout(self.central_host)
+        central_lay.setContentsMargins(0, 0, 0, 0)
+        central_lay.setSpacing(0)
+
+        self.chip_edit_banner = QFrame(self.central_host)
+        self.chip_edit_banner.setObjectName("ChipEditBanner")
+        self.chip_edit_banner.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed
+        )
+        self.chip_edit_banner.setMinimumWidth(0)
+        banner_lay = QHBoxLayout(self.chip_edit_banner)
+        banner_lay.setContentsMargins(8, 5, 8, 5)
+        banner_lay.setSpacing(6)
+
+        self.btn_chip_cancel = QPushButton("← Back (Cancel)", self.chip_edit_banner)
+        self.btn_chip_cancel.setMinimumWidth(0)
+        self.btn_chip_cancel.setToolTip("Discard changes and return to main schematic")
+        self.chip_edit_breadcrumb = QLabel(
+            "Editing: Custom Chip", self.chip_edit_banner
+        )
+        self.chip_edit_breadcrumb.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        self.chip_edit_breadcrumb.setMinimumWidth(0)
+        self.chip_edit_breadcrumb.setStyleSheet("font-weight: 700;")
+        self.chip_edit_breadcrumb.setToolTip(
+            "Wire internal circuitry to Chip Pins below, then click Save & Return."
+        )
+        self.btn_chip_add_pin = QPushButton("+ Pin", self.chip_edit_banner)
+        self.btn_chip_add_pin.setMinimumWidth(0)
+        self.btn_chip_add_pin.setToolTip("Place a new Chip Pin port inside the editor")
+        self.btn_chip_edit_pinout = QPushButton("Pinout...", self.chip_edit_banner)
+        self.btn_chip_edit_pinout.setMinimumWidth(0)
+        self.btn_chip_edit_pinout.setToolTip("Configure package style and pin assignments")
+        self.btn_chip_save_return = QPushButton(
+            "Save & Return", self.chip_edit_banner
+        )
+        self.btn_chip_save_return.setObjectName("BtnChipSaveReturn")
+        self.btn_chip_save_return.setMinimumWidth(0)
+        self.btn_chip_save_return.setToolTip("Save custom chip to library and return (Ctrl+S)")
+        for b in (
+            self.btn_chip_cancel,
+            self.btn_chip_add_pin,
+            self.btn_chip_edit_pinout,
+            self.btn_chip_save_return,
+        ):
+            b.setStyleSheet("padding: 3px 8px;")
+        self.btn_chip_add_pin.clicked.connect(self._add_chip_pin_in_editor)
+        self.btn_chip_edit_pinout.clicked.connect(self._edit_chip_pinout_in_editor)
+        self.btn_chip_save_return.clicked.connect(self.save_and_exit_chip_edit_mode)
+        self.btn_chip_cancel.clicked.connect(self.cancel_chip_edit_mode)
+        banner_lay.addWidget(self.btn_chip_cancel)
+        banner_lay.addWidget(self.chip_edit_breadcrumb, 1)
+        banner_lay.addWidget(self.btn_chip_add_pin)
+        banner_lay.addWidget(self.btn_chip_edit_pinout)
+        banner_lay.addWidget(self.btn_chip_save_return)
+        self.chip_edit_banner.hide()
+
+        central_lay.addWidget(self.chip_edit_banner)
+        central_lay.addWidget(self.circuit_view, 1)
+        self.setCentralWidget(self.central_host)
+        self._chip_edit_stack: list[dict[str, object]] = []
 
         self.sim_controller = SimulationWorkerController(self)
         self._sim_state: SimulationState = SimulationState.STOPPED
@@ -211,6 +320,9 @@ class MainWindow(QMainWindow):
         self._close_cleaned_up: bool = False
         self._user_closed_problems_panel: bool = False
         self._prev_error_count: int = 0
+        self._last_error_count: int = 0
+        self._last_warning_count: int = 0
+        self._cached_net_count: int = 0
         self.instruments_dialog: object | None = None
         self.sweep_dialog: object | None = None
         self.monte_carlo_dialog: object | None = None
@@ -228,7 +340,7 @@ class MainWindow(QMainWindow):
         self.settings.register_shortcuts_listener(self.apply_shortcuts)
         self.apply_shortcuts()
         self.circuit_scene.undo_stack.cleanChanged.connect(self._on_undo_clean_changed)
-        self.apply_theme(self.theme)
+        self.apply_theme(self.theme, persist=False)
         self._update_window_title()
 
     def _on_undo_clean_changed(self, _clean: bool = False) -> None:
@@ -349,6 +461,11 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.act_bom_report)
 
         file_menu.addSeparator()
+        self.act_exit_chip_editor = QAction("Exit Chip Editor", self)
+        self.act_exit_chip_editor.setToolTip("Cancel custom chip edits and return to parent schematic")
+        self.act_exit_chip_editor.setEnabled(False)
+        self.act_exit_chip_editor.triggered.connect(self.cancel_chip_edit_mode)
+        file_menu.addAction(self.act_exit_chip_editor)
         act_exit = QAction("E&xit", self)
         act_exit.setShortcut(QKeySequence.StandardKey.Quit)
         act_exit.triggered.connect(self.close)
@@ -488,6 +605,17 @@ class MainWindow(QMainWindow):
         self.act_create_macro.triggered.connect(self.create_custom_macro_from_scene)
         edit_menu.addAction(self.act_create_macro)
 
+        self.act_package_selection_chip = QAction(
+            "Package Selection as Custom &Chip...", self
+        )
+        self.act_package_selection_chip.setToolTip(
+            "Replace 2+ selected components with a reusable N-pin Custom Chip"
+        )
+        self.act_package_selection_chip.triggered.connect(
+            self.package_selection_as_custom_chip
+        )
+        edit_menu.addAction(self.act_package_selection_chip)
+
         self.act_manage_custom_parts = QAction("Manage &Custom Parts...", self)
         self.act_manage_custom_parts.setToolTip(
             "View, rename, delete, export, or import parts in My Custom Parts"
@@ -504,11 +632,25 @@ class MainWindow(QMainWindow):
         self.act_toggle_grid.toggled.connect(self.circuit_scene.set_show_grid)
         self.view_menu.addAction(self.act_toggle_grid)
 
-        self.act_toggle_theme = QAction("Light &Theme", self)
+        self.act_toggle_theme = QAction("Cycle &Theme", self)
         self.act_toggle_theme.setShortcut(QKeySequence("Ctrl+T"))
-        self.act_toggle_theme.setToolTip("Toggle between Dark and Light themes (Shortcut: Ctrl+T)")
+        self.act_toggle_theme.setToolTip("Cycle visual themes incl. Classic LTspice (Shortcut: Ctrl+T)")
         self.act_toggle_theme.triggered.connect(self.toggle_theme)
         self.view_menu.addAction(self.act_toggle_theme)
+
+        self.theme_menu = self.view_menu.addMenu("Theme &Preset")
+        self._theme_action_group = QActionGroup(self)
+        self._theme_action_group.setExclusive(True)
+        self._theme_actions: dict[ThemeMode, QAction] = {}
+        for mode in THEME_ORDER:
+            pal = THEME_REGISTRY[mode.value]
+            act_t = QAction(pal.display_name, self, checkable=True)
+            act_t.setIcon(make_theme_swatch_icon(pal.canvas_bg, pal.symbol_stroke, pal.accent))
+            act_t.setChecked(mode == self.theme)
+            act_t.triggered.connect(lambda _chk=False, m=mode: self.apply_theme(m))
+            self._theme_action_group.addAction(act_t)
+            self.theme_menu.addAction(act_t)
+            self._theme_actions[mode] = act_t
 
         self.act_voltage_colors = QAction("Voltage &Colors", self, checkable=True)
         self.act_voltage_colors.setChecked(False)
@@ -568,6 +710,14 @@ class MainWindow(QMainWindow):
         self.act_show_minimap.toggled.connect(self.circuit_view.set_minimap_visible)
         self.view_menu.addAction(self.act_show_minimap)
 
+        self.act_show_quick_strip = QAction("Show &Quick-Place Strip", self, checkable=True)
+        self.act_show_quick_strip.setChecked(True)
+        self.act_show_quick_strip.setToolTip(
+            "Show floating R C L D V I G quick-place strip on the schematic canvas"
+        )
+        self.act_show_quick_strip.toggled.connect(self.circuit_view.set_quick_strip_visible)
+        self.view_menu.addAction(self.act_show_quick_strip)
+
         self.act_live_probe_hud = QAction("&Live Probe HUD (or Hold Shift)", self, checkable=True)
         self.act_live_probe_hud.setChecked(False)
         self.act_live_probe_hud.setToolTip(
@@ -602,6 +752,31 @@ class MainWindow(QMainWindow):
             )
             self.place_menu.addAction(act)
             self.place_actions[comp_id] = act
+
+        self.place_menu.addSeparator()
+        self.act_pick_part_db = QAction("Pick Component from &Database...", self)
+        self.act_pick_part_db.setToolTip(
+            "Browse 150+ real-world BJTs, MOSFETs, Diodes, Zeners, LEDs, Op-Amps & Comparators"
+        )
+        self.act_pick_part_db.triggered.connect(self._on_pick_component_from_db)
+        self.place_menu.addAction(self.act_pick_part_db)
+
+        self.act_new_custom_chip = QAction("&New Custom Chip...", self)
+        self.act_new_custom_chip.setToolTip(
+            "Design a reusable N-pin Custom IC and wire its internal subcircuit"
+        )
+        self.act_new_custom_chip.triggered.connect(self.open_new_custom_chip_dialog)
+        self.place_menu.addAction(self.act_new_custom_chip)
+
+        self.act_import_custom_chip = QAction("&Import Custom Chip (.ohmchip.json)...", self)
+        self.act_import_custom_chip.triggered.connect(self._on_import_custom_chip)
+        self.place_menu.addAction(self.act_import_custom_chip)
+
+        self.act_export_custom_chip = QAction("E&xport Custom Chip...", self)
+        self.act_export_custom_chip.triggered.connect(
+            lambda _c=False: self._on_export_custom_chip(None)
+        )
+        self.place_menu.addAction(self.act_export_custom_chip)
 
         self.place_menu.addSeparator()
         self.act_place_note = QAction("Text &Note (T)", self)
@@ -730,47 +905,104 @@ class MainWindow(QMainWindow):
         self.act_about.triggered.connect(self._show_about_dialog)
         help_menu.addAction(self.act_about)
 
-        # Compact Top Toolbar (sized so Speed dropdown is always visible without overflow)
-        main_tb = QToolBar("Main Toolbar", self)
-        main_tb.setMovable(False)
-        main_tb.addAction(self.act_new)
-        main_tb.addAction(self.act_open)
-        main_tb.addAction(self.act_save)
-        main_tb.addSeparator()
-        main_tb.addAction(self.act_undo)
-        main_tb.addAction(self.act_redo)
-        main_tb.addSeparator()
-        main_tb.addAction(self.act_rotate)
-        main_tb.addAction(self.act_flip)
-        main_tb.addAction(self.act_wire_mode)
-        main_tb.addAction(self.act_junction)
-        main_tb.addAction(self.act_delete)
-        main_tb.addSeparator()
-        main_tb.addAction(self.act_run)
-        main_tb.addAction(self.act_pause)
-        main_tb.addAction(self.act_stop)
-        self.btn_run = main_tb.widgetForAction(self.act_run)
-        self.btn_pause = main_tb.widgetForAction(self.act_pause)
-        self.btn_stop = main_tb.widgetForAction(self.act_stop)
-        main_tb.addWidget(QLabel(" Speed:"))
-        self.speed_combo = QComboBox()
+        # Unified Single-Row Grouped Command Bar
+        self.main_tb = QToolBar("Main Toolbar", self)
+        self.main_tb.setObjectName("MainToolbar")
+        self.main_tb.setMovable(False)
+        self.main_tb.setIconSize(QSize(16, 16))
+        self.main_tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        if self.main_tb.layout() is not None:
+            self.main_tb.layout().setSpacing(2)
+
+        # Group 1: File
+        self.main_tb.addAction(self.act_new)
+        self.main_tb.addAction(self.act_open)
+        self.main_tb.addAction(self.act_save)
+        self.main_tb.addSeparator()
+
+        # Group 2: Edit & Wiring
+        self.main_tb.addAction(self.act_undo)
+        self.main_tb.addAction(self.act_redo)
+        self.main_tb.addSeparator()
+        self.main_tb.addAction(self.act_rotate)
+        self.main_tb.addAction(self.act_flip)
+        self.main_tb.addAction(self.act_wire_mode)
+        self.main_tb.addAction(self.act_junction)
+        self.main_tb.addAction(self.act_delete)
+        self.main_tb.addSeparator()
+
+        # Group 3: Hero Simulation Transport Pill
+        self.sim_transport_pill = QFrame(self.main_tb)
+        self.sim_transport_pill.setObjectName("SimTransportPill")
+        pill_layout = QHBoxLayout(self.sim_transport_pill)
+        pill_layout.setContentsMargins(4, 2, 4, 2)
+        pill_layout.setSpacing(3)
+
+        self.btn_run = QToolButton(self.sim_transport_pill)
+        self.btn_run.setObjectName("HeroRunButton")
+        self.btn_run.setDefaultAction(self.act_run)
+        self.btn_run.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.btn_run.setAutoRaise(True)
+        self.btn_run.setIconSize(QSize(14, 14))
+
+        self.btn_pause = QToolButton(self.sim_transport_pill)
+        self.btn_pause.setObjectName("HeroPauseButton")
+        self.btn_pause.setDefaultAction(self.act_pause)
+        self.btn_pause.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.btn_pause.setAutoRaise(True)
+        self.btn_pause.setFixedSize(28, 26)
+        self.btn_pause.setIconSize(QSize(14, 14))
+
+        self.btn_stop = QToolButton(self.sim_transport_pill)
+        self.btn_stop.setObjectName("HeroStopButton")
+        self.btn_stop.setDefaultAction(self.act_stop)
+        self.btn_stop.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.btn_stop.setAutoRaise(True)
+        self.btn_stop.setFixedSize(28, 26)
+        self.btn_stop.setIconSize(QSize(14, 14))
+
+        self.speed_combo = QComboBox(self.sim_transport_pill)
         self.speed_combo.setToolTip("Select simulation speed relative to real time")
         self.speed_combo.addItem("1x Real-Time", SimulationSpeed.REAL_TIME.value)
         self.speed_combo.addItem("0.1x Slow", SimulationSpeed.SLOW_MOTION.value)
         self.speed_combo.addItem("10x Fast", SimulationSpeed.FAST.value)
-        self.speed_combo.setMinimumWidth(115)
+        self.speed_combo.setMinimumWidth(94)
+        self.speed_combo.setMaximumWidth(114)
         self.speed_combo.currentIndexChanged.connect(self._on_speed_combo_changed)
-        main_tb.addWidget(self.speed_combo)
-        main_tb.addSeparator()
-        main_tb.addAction(self.act_toggle_theme)
-        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, main_tb)
 
-        self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
-        self.place_tb = QToolBar("Quick Place", self)
-        self.place_tb.setMovable(False)
-        for cid in ("resistor", "capacitor", "inductor", "led", "dc_voltage", "dc_current", "ground"):
-            self.place_tb.addAction(self.place_actions[cid])
-        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.place_tb)
+        pill_layout.addWidget(self.btn_run)
+        pill_layout.addWidget(self.btn_pause)
+        pill_layout.addWidget(self.btn_stop)
+        pill_layout.addWidget(self.speed_combo)
+        self.main_tb.addWidget(self.sim_transport_pill)
+
+        # Group 4: Expanding Spacer & Right Utilities / Theme Picker
+        tb_spacer = QWidget(self.main_tb)
+        tb_spacer.setMinimumWidth(0)
+        tb_spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.main_tb.addWidget(tb_spacer)
+
+        self.main_tb.addAction(self.act_live_probe_hud)
+        self.main_tb.addAction(self.act_calculators)
+
+        self.theme_combo = QComboBox(self.main_tb)
+        self.theme_combo.setObjectName("ThemePickerCombo")
+        self.theme_combo.setToolTip("Choose workbench & schematic color theme (Cycle: Ctrl+T)")
+        self.theme_combo.setIconSize(QSize(14, 14))
+        for mode in THEME_ORDER:
+            pal = THEME_REGISTRY[mode.value]
+            self.theme_combo.addItem(
+                make_theme_swatch_icon(pal.canvas_bg, pal.symbol_stroke, pal.accent),
+                pal.display_name,
+                mode.value,
+            )
+        self.theme_combo.setMinimumWidth(120)
+        self.theme_combo.setMaximumWidth(144)
+        self.theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
+        self.main_tb.addWidget(self.theme_combo)
+
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.main_tb)
+        self._refresh_toolbar_icons()
 
     def _build_docks(self) -> None:
         self.setDockOptions(
@@ -785,6 +1017,7 @@ class MainWindow(QMainWindow):
             self.symbol_library,
             theme=self.theme,
             user_library=self.user_library,
+            chip_library=self.chip_library,
             parent=self.palette_dock,
         )
         self.palette_dock.setWidget(self.palette_widget)
@@ -793,7 +1026,7 @@ class MainWindow(QMainWindow):
             Qt.DockWidgetArea.LeftDockWidgetArea, self.palette_dock
         )
 
-        # 2. Right Dock: Properties / Info Panel
+        # 2. Right Dock: Smart Workbench Overview & Properties Inspector (Zero QSlider - G2)
         self.info_dock = QDockWidget("Properties / Info Panel", self)
         self.info_dock.setFixedWidth(280)
 
@@ -806,19 +1039,38 @@ class MainWindow(QMainWindow):
             Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
 
-        info_container = QWidget()
-        info_layout = QVBoxLayout(info_container)
-        info_layout.setContentsMargins(10, 10, 10, 10)
-        self.info_label = QLabel(self.get_shortcuts_help_text())
+        self.inspector_widget = WorkbenchInspectorWidget(self.info_scroll)
+        self.inspector_widget.set_shortcuts_text(self.get_shortcuts_help_text())
+        self.inspector_widget.set_theme(self.theme)
+        self.inspector_widget.open_problems_requested.connect(self._show_problems_panel)
+        self.inspector_widget.quick_place_requested.connect(
+            lambda: self.circuit_view.open_quick_place_dialog()
+        )
+        self.inspector_widget.bom_requested.connect(self.show_bom_dialog)
+        self.inspector_widget.calculators_requested.connect(self.show_calculators_dialog)
+        self.inspector_widget.report_requested.connect(self._on_export_report)
+        self.inspector_widget.edit_requested.connect(self._edit_selected_component)
+        self.inspector_widget.rotate_requested.connect(self._rotate_selected)
+        self.inspector_widget.flip_requested.connect(self._flip_selected)
+        self.inspector_widget.edit_chip_internals_requested.connect(
+            self._on_edit_selected_chip_internals
+        )
+        self.inspector_widget.grid_visible_toggled.connect(
+            self.act_toggle_grid.setChecked
+        )
+        self.inspector_widget.parameter_edited.connect(
+            self._on_inspector_parameter_edited
+        )
+        self.inspector_widget.pick_part_requested.connect(
+            self._on_inspector_pick_part
+        )
+
+        # Compatibility mirror label kept strictly in sync (hidden visually)
+        self.info_label = QLabel(self.get_shortcuts_help_text(), self.info_dock)
         self.info_label.setWordWrap(True)
-        self.info_label.setAlignment(
-            Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft
-        )
-        self.info_label.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
-        )
-        info_layout.addWidget(self.info_label)
-        self.info_scroll.setWidget(info_container)
+        self.info_label.hide()
+
+        self.info_scroll.setWidget(self.inspector_widget)
         self.info_dock.setWidget(self.info_scroll)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.info_dock)
 
@@ -851,16 +1103,35 @@ class MainWindow(QMainWindow):
         sb = self.statusBar()
         sb.setSizeGripEnabled(False)
         sb.setFixedHeight(26)
+
+        # Zone 1: State indicator, sim clock & active tool
         self.status_state_indicator = QLabel("■ Stopped")
+        self.status_sim_time = QLabel("t = 0 s")
+        self.status_sim_time.setObjectName("StatusSimTime")
+        self.status_tool_hint = QLabel("Select")
+        self.status_tool_hint.setObjectName("StatusToolHint")
+
+        # Zone 2: Cursor grid & pixel coordinates
         self.status_coords = QLabel("Grid: (0, 0) | Pos: (0, 0) px")
-        self.status_sim = QLabel("Sim: Stopped (t = 0 s)")
-        self.status_counts = QLabel("Components: 0 | Wires: 0")
-        self.status_zoom = QLabel("Zoom: 100%")
+
+        # Zone 3: Counts, clickable zoom-to-fit button, and diagnostics pill
+        self.status_counts = QLabel("0 parts · 0 wires")
+        self.status_zoom = QPushButton("Zoom: 100%")
+        self.status_zoom.setObjectName("StatusZoomButton")
+        self.status_zoom.setFlat(True)
+        self.status_zoom.setFixedHeight(20)
+        self.status_zoom.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.status_zoom.setToolTip("Click to Zoom to Fit (Ctrl+0)")
+        self.status_zoom.clicked.connect(lambda: self.circuit_view.zoom_to_fit())
         self.status_warnings = _StatusWarningsLabel("Ready")
 
+        # Hidden unparented compatibility mirror so status bar never duplicates "Sim: Stopped"
+        self.status_sim = QLabel("Sim: Stopped (t = 0 s)")
+
         sb.addWidget(self.status_state_indicator)
+        sb.addWidget(self.status_sim_time)
+        sb.addWidget(self.status_tool_hint)
         sb.addWidget(self.status_coords)
-        sb.addPermanentWidget(self.status_sim)
         sb.addPermanentWidget(self.status_counts)
         sb.addPermanentWidget(self.status_zoom)
         sb.addPermanentWidget(self.status_warnings)
@@ -868,6 +1139,24 @@ class MainWindow(QMainWindow):
     def _connect_signals(self) -> None:
         self.palette_widget.component_activated.connect(
             self._place_component_at_view_center
+        )
+        self.palette_widget.new_custom_chip_requested.connect(
+            self.open_new_custom_chip_dialog
+        )
+        self.palette_widget.edit_custom_chip_requested.connect(
+            self._on_edit_custom_chip_by_id
+        )
+        self.palette_widget.duplicate_custom_chip_requested.connect(
+            self._on_duplicate_custom_chip
+        )
+        self.palette_widget.export_custom_chip_requested.connect(
+            self._on_export_custom_chip
+        )
+        self.palette_widget.import_custom_chip_requested.connect(
+            self._on_import_custom_chip
+        )
+        self.palette_widget.delete_custom_chip_requested.connect(
+            self._on_delete_custom_chip
         )
         self.circuit_view.cursor_grid_moved.connect(self._on_cursor_moved)
         self.circuit_view.zoom_changed.connect(self._on_zoom_changed)
@@ -947,7 +1236,7 @@ class MainWindow(QMainWindow):
         self.act_stop.setIconText(ui.stop_icon_text)
         self.act_stop.setToolTip(ui.stop_tooltip)
 
-        is_dark = self.theme == ThemeMode.DARK
+        is_dark = get_theme_palette(self.theme).is_dark
         green_fg = "#3FB950" if is_dark else "#1A7F37"
         amber_fg = "#D29922" if is_dark else "#9A6700"
         red_fg = "#FF6B6B" if is_dark else "#CF222E"
@@ -957,23 +1246,53 @@ class MainWindow(QMainWindow):
             if ui.run_visual_role == "active_green":
                 self.btn_run.setStyleSheet(
                     f"background-color: rgba(46, 160, 67, 0.22); "
-                    f"border: 2px solid {green_fg}; color: {green_fg}; font-weight: 700;"
+                    f"border: 1.5px solid {green_fg}; border-radius: 5px; "
+                    f"color: {green_fg}; font-weight: 700; padding: 2px 7px;"
                 )
             elif ui.run_visual_role == "error_red":
                 self.btn_run.setStyleSheet(
-                    f"border: 2px solid {red_fg}; color: {red_fg}; font-weight: 700;"
+                    f"background-color: rgba(248, 81, 73, 0.14); "
+                    f"border: 1.5px solid {red_fg}; border-radius: 5px; "
+                    f"color: {red_fg}; font-weight: 700; padding: 2px 7px;"
                 )
             else:
-                self.btn_run.setStyleSheet("")
+                self.btn_run.setStyleSheet(
+                    f"border-radius: 5px; color: {green_fg}; font-weight: 600; padding: 2px 7px;"
+                )
+            self.act_run.setIcon(
+                make_ui_icon(
+                    "run",
+                    red_fg if ui.run_visual_role == "error_red" else green_fg,
+                    size=16,
+                )
+            )
 
         if self.btn_pause is not None:
             if ui.pause_visual_role == "active_amber":
                 self.btn_pause.setStyleSheet(
                     f"background-color: rgba(210, 153, 34, 0.22); "
-                    f"border: 2px solid {amber_fg}; color: {amber_fg}; font-weight: 700;"
+                    f"border: 1.5px solid {amber_fg}; border-radius: 5px; "
+                    f"color: {amber_fg}; font-weight: 700; padding: 2px 7px;"
                 )
             else:
-                self.btn_pause.setStyleSheet("")
+                self.btn_pause.setStyleSheet("border-radius: 5px; padding: 2px 7px;")
+            self.act_pause.setIcon(
+                make_ui_icon(
+                    "pause",
+                    amber_fg if ui.pause_visual_role == "active_amber" else muted_fg,
+                    size=16,
+                )
+            )
+
+        if self.btn_stop is not None:
+            self.btn_stop.setStyleSheet("border-radius: 5px; padding: 2px 7px;")
+            self.act_stop.setIcon(
+                make_ui_icon(
+                    "stop",
+                    red_fg if ui.stop_enabled else muted_fg,
+                    size=16,
+                )
+            )
 
         self.status_state_indicator.setText(ui.status_indicator_text)
         if ui.status_indicator_role == "running":
@@ -993,12 +1312,17 @@ class MainWindow(QMainWindow):
                 f"color: {muted_fg}; font-weight: 600; padding: 0 6px;"
             )
 
+        if hasattr(self, "inspector_widget"):
+            self._refresh_inspector_overview()
+
         return ui
 
     def stop_simulation(self) -> None:
         """Stop simulation and reset meters/states back to t = 0."""
         self._user_closed_problems_panel = False
         self._prev_error_count = 0
+        self._last_error_count = 0
+        self._last_warning_count = 0
         self.sim_controller.stop()
         self.circuit_scene.clear_diagnostics()
         for item in self.circuit_scene.placed_items:
@@ -1006,7 +1330,9 @@ class MainWindow(QMainWindow):
         self._sim_state = SimulationState.STOPPED
         self._apply_transport_controls_ui(SimulationState.STOPPED)
         self.status_sim.setText("Sim: Stopped (t = 0 s)")
+        self.status_sim_time.setText("t = 0 s")
         self._refresh_warnings_display()
+        self._refresh_inspector_overview()
 
     # ------------------------------------------------------------------
     # File handling: New / Open / Save / Save As (.circ)
@@ -1103,7 +1429,7 @@ class MainWindow(QMainWindow):
         self.stop_simulation()
         self._cleanup_orphan_instrument_uis(clear_all=True)
         if doc.view.theme != self.theme.value:
-            self.apply_theme(ThemeMode(doc.view.theme))
+            self.apply_theme(resolve_theme_mode(doc.view.theme))
         idx = self.speed_combo.findData(doc.view.simulation_speed)
         if idx >= 0:
             self.speed_combo.setCurrentIndex(idx)
@@ -1134,6 +1460,8 @@ class MainWindow(QMainWindow):
         return True
 
     def _on_save_circuit(self) -> bool:
+        if getattr(self, "_chip_edit_stack", None):
+            return self.save_and_exit_chip_edit_mode() is not None
         if self._current_path is None:
             return self._on_save_circuit_as()
         return self.save_to_path(self._current_path)
@@ -1159,7 +1487,7 @@ class MainWindow(QMainWindow):
                 self, "Export as PNG", "Circuit is empty. Nothing to export."
             )
             return
-        dlg = ExportOptionsDialog(self._theme, self)
+        dlg = ExportOptionsDialog(self.theme, self)
         if dlg.exec() != ExportOptionsDialog.DialogCode.Accepted:
             return
         theme_mode = dlg.selected_theme_mode()
@@ -1190,7 +1518,7 @@ class MainWindow(QMainWindow):
                 self, "Export as SVG", "Circuit is empty. Nothing to export."
             )
             return
-        dlg = ExportOptionsDialog(self._theme, self)
+        dlg = ExportOptionsDialog(self.theme, self)
         if dlg.exec() != ExportOptionsDialog.DialogCode.Accepted:
             return
         theme_mode = dlg.selected_theme_mode()
@@ -1324,6 +1652,9 @@ class MainWindow(QMainWindow):
                 key_hint = sc.get(act_key, "")
                 act.setIconText(key_hint or cid[0].upper())
                 act.setToolTip(f"Place {cid} (Canvas key: {key_hint or 'None'})")
+        help_txt = self.get_shortcuts_help_text()
+        if hasattr(self, "inspector_widget"):
+            self.inspector_widget.set_shortcuts_text(help_txt)
         if (
             hasattr(self, "info_label")
             and hasattr(self, "circuit_scene")
@@ -1332,7 +1663,7 @@ class MainWindow(QMainWindow):
                 for it in self.circuit_scene.selectedItems()
             )
         ):
-            self.info_label.setText(self.get_shortcuts_help_text())
+            self.info_label.setText(help_txt)
 
     def get_shortcuts_help_text(self) -> str:
         """Return empty-selection help text synced to the user's configured shortcuts."""
@@ -1454,7 +1785,7 @@ class MainWindow(QMainWindow):
         self.stop_simulation()
         self._cleanup_orphan_instrument_uis(clear_all=True)
         if doc.view.theme != self.theme.value:
-            self.apply_theme(ThemeMode(doc.view.theme))
+            self.apply_theme(resolve_theme_mode(doc.view.theme))
         idx = self.speed_combo.findData(doc.view.simulation_speed)
         if idx >= 0:
             self.speed_combo.setCurrentIndex(idx)
@@ -1648,6 +1979,10 @@ class MainWindow(QMainWindow):
 
         try:
             conn_res = self.circuit_scene.extract_connectivity_result()
+            nets = {n for n in conn_res.wire_to_node.values() if n}
+            for cmap in conn_res.component_nodes.values():
+                nets.update(n for n in cmap.values() if n)
+            self._cached_net_count = len(nets)
             near_misses = self.circuit_scene.compute_unattached_near_miss_pins()
             nv = (
                 self.circuit_scene.latest_node_voltages
@@ -1669,6 +2004,8 @@ class MainWindow(QMainWindow):
             pass
 
         errors = [d for d in combined if getattr(d, "severity", "") == "error"]
+        self._last_error_count = len(errors)
+        self._last_warning_count = max(0, len(combined) - len(errors))
         if combined:
             n_prob = len(combined)
             prob_str = "1 problem" if n_prob == 1 else f"{n_prob} problems"
@@ -1696,6 +2033,7 @@ class MainWindow(QMainWindow):
                 if hasattr(self, "action_view_problems"):
                     self.action_view_problems.setChecked(True)
         self._prev_error_count = curr_error_count
+        self._refresh_inspector_overview()
 
     def _on_simulation_frame(self, frame: SimulationFrame) -> None:
         self._sim_state = frame.state
@@ -1719,14 +2057,18 @@ class MainWindow(QMainWindow):
             self.status_sim.setText(
                 f"Sim: Running | t = {t_str} | dt = {dt_str} | Speed: {frame.speed_ratio:.2f}x"
             )
+            self.status_sim_time.setText(f"t = {t_str} · {frame.speed_ratio:.2f}x")
         elif frame.state == SimulationState.PAUSED:
             self.status_sim.setText(
                 f"Sim: Paused | t = {t_str} | dt = {dt_str}"
             )
+            self.status_sim_time.setText(f"t = {t_str}")
         elif frame.state == SimulationState.ERROR:
             self.status_sim.setText("Sim: Stopped (Topology Error)")
+            self.status_sim_time.setText("Topology Error")
         else:
             self.status_sim.setText("Sim: Stopped (t = 0 s)")
+            self.status_sim_time.setText("t = 0 s")
 
         self.refresh_diagnostics_display(frame.diagnostics)
         if self.instruments_dialog is not None:
@@ -2215,21 +2557,92 @@ class MainWindow(QMainWindow):
     # Theme & UI Updates
     # ------------------------------------------------------------------
 
-    def apply_theme(self, theme: ThemeMode) -> None:
-        """Apply `theme` ('dark' or 'light') across window, palette, and canvas."""
-        self.theme = theme
-        palette = get_theme_palette(theme)
-        self.setStyleSheet(build_stylesheet(palette))
-        self.circuit_scene.set_theme(theme)
-        self.palette_widget.set_theme(theme)
-        if hasattr(self, "problems_dock"):
-            self.problems_dock.panel.set_theme(theme)
+    def _on_theme_combo_changed(self, _index: int) -> None:
+        if not hasattr(self, "theme_combo"):
+            return
+        theme_id = str(self.theme_combo.currentData() or ThemeMode.DARK.value)
+        self.apply_theme(resolve_theme_mode(theme_id))
 
-        if theme == ThemeMode.DARK:
-            self.act_toggle_theme.setText("Light &Theme")
-        else:
-            self.act_toggle_theme.setText("Dark &Theme")
+    def set_theme(self, theme: ThemeMode | str) -> None:
+        """Convenience alias for `apply_theme(theme)`."""
+        self.apply_theme(theme)
+
+    def _refresh_toolbar_icons(self) -> None:
+        """Refresh monochrome vector action icons to match the active theme palette."""
+        theme_pal = get_theme_palette(self.theme)
+        fg = theme_pal.symbol_stroke
+        accent = theme_pal.accent
+        icon_map = (
+            (self.act_new, "new", fg),
+            (self.act_open, "open", fg),
+            (self.act_save, "save", fg),
+            (self.act_undo, "undo", fg),
+            (self.act_redo, "redo", fg),
+            (self.act_rotate, "rotate", fg),
+            (self.act_flip, "flip", fg),
+            (self.act_wire_mode, "wire", accent),
+            (self.act_junction, "junction", fg),
+            (self.act_delete, "delete", fg),
+            (self.act_live_probe_hud, "probe", accent),
+            (self.act_calculators, "calculators", fg),
+            (self.act_auto_bom, "bom", fg),
+            (self.act_zoom_fit, "zoom_fit", fg),
+            (self.act_toggle_theme, "theme", accent),
+            (self.act_report_issue, "report", fg),
+        )
+        for act, name, color in icon_map:
+            if act is not None:
+                act.setIcon(make_ui_icon(name, color, size=18))
+
+    def apply_theme(self, theme: ThemeMode | str, *, persist: bool = True) -> None:
+        """Apply any supported `ThemeMode` across window chrome, palette icons, and canvas."""
+        resolved = resolve_theme_mode(theme)
+        self.theme = resolved
+        palette = get_theme_palette(resolved)
+        self.setStyleSheet(build_stylesheet(palette))
+        self.circuit_scene.set_theme(resolved)
+        self.circuit_view.set_theme(resolved)
+        self.palette_widget.set_theme(resolved)
+        if hasattr(self, "problems_dock"):
+            self.problems_dock.panel.set_theme(resolved)
+        if hasattr(self, "inspector_widget"):
+            self.inspector_widget.set_theme(resolved)
+        self._refresh_toolbar_icons()
+        if hasattr(self, "status_sim_time"):
+            self.status_sim_time.setStyleSheet(
+                f"color: {palette.ui_text_muted}; padding: 0 6px; font-size: 9pt;"
+            )
+        if hasattr(self, "status_tool_hint"):
+            self.status_tool_hint.setStyleSheet(
+                f"color: {palette.accent}; font-weight: 600; padding: 0 6px; font-size: 9pt;"
+            )
+        if hasattr(self, "status_zoom"):
+            self.status_zoom.setStyleSheet(
+                f"QPushButton#StatusZoomButton {{ background: transparent; border: 1px solid transparent; "
+                f"border-radius: 4px; color: {palette.accent}; font-weight: 600; font-size: 9pt; padding: 1px 6px; }}"
+                f"QPushButton#StatusZoomButton:hover {{ background-color: {palette.ui_bg_card}; "
+                f"border-color: {palette.ui_border}; }}"
+            )
+
+        if hasattr(self, "theme_combo"):
+            t_idx = self.theme_combo.findData(resolved.value)
+            if t_idx >= 0 and self.theme_combo.currentIndex() != t_idx:
+                blocked = self.theme_combo.blockSignals(True)
+                try:
+                    self.theme_combo.setCurrentIndex(t_idx)
+                finally:
+                    self.theme_combo.blockSignals(blocked)
+
+        if hasattr(self, "_theme_actions"):
+            act_m = self._theme_actions.get(resolved)
+            if act_m is not None and not act_m.isChecked():
+                act_m.setChecked(True)
+
+        self.act_toggle_theme.setText(f"Cycle &Theme ({palette.display_name})")
         self.act_toggle_theme.setIconText("Theme")
+
+        if persist:
+            save_saved_theme(resolved, qsettings=self._qsettings)
 
         self._apply_transport_controls_ui(
             self._sim_state, error_reason=self._last_error_reason
@@ -2237,11 +2650,8 @@ class MainWindow(QMainWindow):
         self._refresh_warnings_display()
 
     def toggle_theme(self) -> None:
-        """Toggle between Dark and Light themes."""
-        next_theme = (
-            ThemeMode.LIGHT if self.theme == ThemeMode.DARK else ThemeMode.DARK
-        )
-        self.apply_theme(next_theme)
+        """Cycle cleanly through all 6 community themes."""
+        self.apply_theme(next_theme_mode(self.theme))
 
     def _reload_custom_svgs(self) -> None:
         self.symbol_library.clear_cache()
@@ -2288,11 +2698,16 @@ class MainWindow(QMainWindow):
 
     def _on_placement_mode_changed(self, component_id: str) -> None:
         if component_id:
+            if hasattr(self, "status_tool_hint"):
+                self.status_tool_hint.setText(f"Place: {component_id}")
             self.statusBar().showMessage(
                 f"Place {component_id} - click canvas to place, Ctrl+R to rotate, Esc to cancel"
             )
-        elif not self.circuit_view.wire_mode_enabled:
-            self.statusBar().clearMessage()
+        else:
+            if hasattr(self, "status_tool_hint") and not self.circuit_view.wire_mode_enabled:
+                self.status_tool_hint.setText("Select")
+            if not self.circuit_view.wire_mode_enabled:
+                self.statusBar().clearMessage()
 
     def _on_wire_mode_changed(self, enabled: bool) -> None:
         if self.act_wire_mode.isChecked() != enabled:
@@ -2302,10 +2717,15 @@ class MainWindow(QMainWindow):
             finally:
                 self.act_wire_mode.blockSignals(blocked)
         if enabled:
+            if hasattr(self, "status_tool_hint"):
+                self.status_tool_hint.setText("Wire")
             self.statusBar().showMessage(
                 "Wire mode - click a terminal to start, Esc to leave"
             )
         else:
+            if hasattr(self, "status_tool_hint"):
+                cid = self.circuit_view.placing_component_type
+                self.status_tool_hint.setText(f"Place: {cid}" if cid else "Select")
             self.statusBar().clearMessage()
 
     def _on_scene_status_notice(self, message: str) -> None:
@@ -2340,10 +2760,137 @@ class MainWindow(QMainWindow):
             finally:
                 self._refreshing_rlc = False
 
+    def _show_problems_panel(self) -> None:
+        self._toggle_problems_panel(True)
+        if hasattr(self, "problems_dock"):
+            self.problems_dock.raise_()
+
+    def _edit_selected_component(self) -> None:
+        selected = [
+            it
+            for it in self.circuit_scene.selectedItems()
+            if isinstance(it, ComponentItem)
+        ]
+        if selected:
+            self.circuit_view.open_quick_edit_for_item(selected[0])
+
+    def _refresh_inspector_overview(self, *, recompute_nets: bool = False) -> None:
+        if not hasattr(self, "inspector_widget"):
+            return
+        if recompute_nets:
+            try:
+                conn_res = self.circuit_scene.extract_connectivity_result()
+                nets = {n for n in conn_res.wire_to_node.values() if n}
+                for cmap in conn_res.component_nodes.values():
+                    nets.update(n for n in cmap.values() if n)
+                self._cached_net_count = len(nets)
+            except Exception:
+                pass
+
+        state_map = {
+            SimulationState.RUNNING: ("Running", "running"),
+            SimulationState.PAUSED: ("Paused", "paused"),
+            SimulationState.ERROR: ("Error", "error"),
+            SimulationState.STOPPED: ("Stopped", "stopped"),
+        }
+        sim_label, sim_role = state_map.get(self._sim_state, ("Stopped", "stopped"))
+        c_name = self._current_path.name if self._current_path is not None else "Untitled"
+        t_meta = THEME_REGISTRY.get(self.theme)
+        self.inspector_widget.update_overview(
+            component_count=len(self.circuit_scene.placed_items),
+            wire_count=len(self.circuit_scene.placed_wires),
+            net_count=self._cached_net_count,
+            sim_state_label=sim_label,
+            sim_state_role=sim_role,
+            error_count=self._last_error_count,
+            warning_count=self._last_warning_count,
+            circuit_name=c_name,
+            theme_name=t_meta.display_name if t_meta else self.theme.value,
+            grid_visible=bool(self.act_toggle_grid.isChecked()),
+        )
+
+    def _on_inspector_parameter_edited(self, key: str, value: float) -> None:
+        from circuitsim.canvas.commands import EditComponentParametersCommand
+
+        sel = [
+            it
+            for it in self.circuit_scene.selectedItems()
+            if isinstance(it, ComponentItem)
+        ]
+        if len(sel) != 1:
+            return
+        item = sel[0]
+        comp = item.component
+        param_keys = {p.key for p in comp.get_editable_parameters()}
+        if key not in param_keys:
+            return
+        old_val = comp.get_parameter_value(key)
+        if abs(float(old_val) - float(value)) < 1e-18:
+            return
+        cmd = EditComponentParametersCommand(
+            self.circuit_scene,
+            item,
+            {key: float(old_val)},
+            {key: float(value)},
+        )
+        self.circuit_scene.undo_stack.push(cmd)
+        self._update_info_panel(item)
+
+    def _on_inspector_pick_part(self) -> None:
+        from PySide6.QtWidgets import QDialog
+        from circuitsim.canvas.commands import EditComponentParametersCommand
+        from circuitsim.components.part_database import PartDatabase
+        from circuitsim.dialogs.part_picker_dialog import PickPartDialog
+
+        sel = [
+            it
+            for it in self.circuit_scene.selectedItems()
+            if isinstance(it, ComponentItem)
+        ]
+        if len(sel) != 1:
+            return
+        item = sel[0]
+        comp = item.component
+        dlg = PickPartDialog(
+            part_database=self.part_database,
+            initial_component_type=comp.component_type,
+            lock_component_type=True,
+            parent=self,
+        )
+        if hasattr(comp, "model_name") and getattr(comp, "model_name", ""):
+            dlg.select_part(str(getattr(comp, "model_name")), comp.component_type)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        rec = dlg.selected_part()
+        if rec is None:
+            return
+        param_keys = {p.key for p in comp.get_editable_parameters()}
+        old_params: dict[str, object] = {
+            k: comp.get_parameter_value(k) for k in param_keys
+        }
+        if hasattr(comp, "model_name"):
+            old_params["model_name"] = str(getattr(comp, "model_name", ""))
+        PartDatabase.apply_part_to_component(comp, rec)
+        new_params: dict[str, object] = {
+            k: comp.get_parameter_value(k) for k in param_keys
+        }
+        if hasattr(comp, "model_name"):
+            new_params["model_name"] = str(getattr(comp, "model_name", ""))
+        cmd = EditComponentParametersCommand(
+            self.circuit_scene,
+            item,
+            old_params,  # type: ignore[arg-type]
+            new_params,  # type: ignore[arg-type]
+        )
+        self.circuit_scene.undo_stack.push(cmd)
+        PartDatabase.apply_part_to_component(comp, rec)
+        self._update_info_panel(item)
+
     def _update_status_counts(self) -> None:
         n_comp = len(self.circuit_scene.placed_items)
         n_wire = len(self.circuit_scene.placed_wires)
-        self.status_counts.setText(f"Components: {n_comp} | Wires: {n_wire}")
+        self.status_counts.setText(f"{n_comp} parts · {n_wire} wires")
+        self._refresh_inspector_overview(recompute_nets=True)
 
     def _refresh_warnings_display(self) -> None:
         if self.symbol_library.warnings:
@@ -2355,7 +2902,12 @@ class MainWindow(QMainWindow):
     def _update_info_panel(self, item: ComponentItem | None) -> None:
         self._update_status_counts()
         if item is None:
-            self.info_label.setText(self.get_shortcuts_help_text())
+            help_txt = self.get_shortcuts_help_text()
+            self.info_label.setText(help_txt)
+            if hasattr(self, "inspector_widget"):
+                self.inspector_widget.set_shortcuts_text(help_txt)
+                self.inspector_widget.show_overview()
+                self._refresh_inspector_overview(recompute_nets=True)
             return
 
         comp = item.component
@@ -2372,6 +2924,10 @@ class MainWindow(QMainWindow):
             f"  • {t_name}: ({int(pos[0])}, {int(pos[1])}) px  →  Node {node_map.get(t_name, '?')}"
             for t_name, pos in terms.items()
         )
+        term_rows = [
+            f"• {t_name}: ({int(pos[0])}, {int(pos[1])}) px → Node {node_map.get(t_name, '?')}"
+            for t_name, pos in terms.items()
+        ]
         svg_path = meta.svg_path_for_state(item.symbol_state)
         source_kind = (
             f"Custom SVG ({svg_path.name})"
@@ -2382,36 +2938,54 @@ class MainWindow(QMainWindow):
         v_live = format_engineering_value(comp.voltage, "V")
         i_live = format_engineering_value(comp.current, "A")
         p_live = format_engineering_value(comp.power, "W")
-        extra_live = ""
+        extra_notes: list[str] = []
         if isinstance(comp, Lightbulb):
-            extra_live = f"\n  • Brightness: {comp.brightness_percent:.1f}%"
+            note = f"Brightness: {comp.brightness_percent:.1f}%"
             if comp.is_over_bright:
-                extra_live += " (OVER-BRIGHT!)"
+                note += " (OVER-BRIGHT!)"
+            extra_notes.append(note)
         elif comp.component_type in ("transformer", "center_tap_transformer"):
-            extra_live = "\n  • Info: Transformers block steady DC; use an AC Voltage Source to transform voltage."
+            extra_notes.append(
+                "Info: Transformers block steady DC; use an AC Voltage Source to transform voltage."
+            )
         elif comp.component_type == "push_button":
-            extra_live = "\n  • Info: Hold mouse button on canvas (or Space/double-click) to press momentary contact."
+            extra_notes.append(
+                "Info: Hold mouse button on canvas (or Space/double-click) to press momentary contact."
+            )
         elif comp.component_type == "spdt_switch":
-            extra_live = "\n  • Info: Click on canvas to flip common pole COM between throw A and throw B."
+            extra_notes.append(
+                "Info: Click on canvas to flip common pole COM between throw A and throw B."
+            )
         elif comp.component_type == "seven_seg_display":
-            extra_live = "\n  • Pinout: 4-bit Hex/BCD inputs: D0(1), D1(2), D2(4), D3(8) — no GND pin needed"
+            extra_notes.append(
+                "Pinout: 4-bit Hex/BCD inputs: D0(1), D1(2), D2(4), D3(8) — no GND pin needed"
+            )
         elif comp.component_type == "net_label":
             net_nm = getattr(comp, "net_name", "VCC")
-            extra_live = (
-                f"\n  • Virtual Wire: Connects all Net Labels named '{net_nm}' "
+            extra_notes.append(
+                f"Virtual Wire: Connects all Net Labels named '{net_nm}' "
                 "(case-insensitive) with 0 Ω — no physical wire needed. Double-click to rename."
             )
         elif comp.component_type == "rlc_meter":
             meas = getattr(comp, "last_measurement", None)
             if meas is not None:
-                extra_live = (
-                    f"\n  • LCR Reading: {getattr(meas, 'primary_label', '')}: "
+                extra_notes.append(
+                    f"LCR Reading: {getattr(meas, 'primary_label', '')}: "
                     f"{getattr(meas, 'primary_value_text', '')} ({getattr(meas, 'secondary_text', '')})"
                 )
             else:
-                extra_live = "\n  • Info: Double-click LCR meter to measure impedance R / L / C / |Z|."
+                extra_notes.append(
+                    "Info: Double-click LCR meter to measure impedance R / L / C / |Z|."
+                )
+        if comp.component_type == "custom_chip" and hasattr(comp, "definition"):
+            defn = comp.definition  # type: ignore[attr-defined]
+            extra_notes.append(f"Package: {defn.package_style.upper()} · {len(defn.pins)} pins")
+            if defn.description:
+                extra_notes.append(defn.description)
         if item.diagnostic_message:
-            extra_live += f"\n  • Diagnostic: {item.diagnostic_message}"
+            extra_notes.append(f"Diagnostic: {item.diagnostic_message}")
+
+        extra_live = "".join(f"\n  • {note}" for note in extra_notes)
 
         stress_banner = ""
         if item.stress_level == "overload" and item.stress_reason:
@@ -2435,6 +3009,578 @@ class MainWindow(QMainWindow):
             f"Terminals & Nets:\n{term_lines}\n\n"
             f"(Double-click {comp.name} on canvas to edit values)"
         )
+        if hasattr(self, "inspector_widget"):
+            if comp.component_type == "custom_chip" and hasattr(comp, "definition"):
+                comp_icon = self.symbol_library.create_custom_chip_palette_icon(
+                    comp.definition, theme=self.theme, size=(40, 22)  # type: ignore[attr-defined]
+                )
+            else:
+                comp_icon = self.symbol_library.create_palette_icon(
+                    meta.component_id, theme=self.theme, size=(40, 22)
+                )
+            self.inspector_widget.update_component(
+                item,
+                value_summary=val_str,
+                v_text=v_live,
+                i_text=i_live,
+                p_text=p_live,
+                extra_notes=extra_notes,
+                terminal_rows=term_rows,
+                source_kind=source_kind,
+                icon=comp_icon,
+            )
+
+    def _on_pick_component_from_db(self) -> None:
+        from PySide6.QtWidgets import QDialog
+        from circuitsim.dialogs.part_picker_dialog import PickPartDialog
+
+        dlg = PickPartDialog(part_database=self.part_database, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            rec = dlg.selected_part()
+            if rec is not None:
+                token = f"partdb:{rec.component_type}:{rec.part_number}"
+                self.circuit_view.start_component_placement(token)
+
+    def _update_chip_edit_banner(self, defn: object) -> None:
+        name = str(getattr(defn, "name", "Custom IC"))
+        pins = getattr(defn, "pins", ())
+        self.chip_edit_breadcrumb.setText(f"Editing: {name} ({len(pins)}p)")
+        self.chip_edit_breadcrumb.setToolTip(
+            f"Editing Custom Chip: {name} ({len(pins)} pins). "
+            "Wire internal circuitry to Chip Pins below, then click Save & Return."
+        )
+        tp = get_theme_palette(self.theme)
+        self.chip_edit_banner.setStyleSheet(
+            f"QFrame#ChipEditBanner {{ background-color: {tp.panel_bg}; "
+            f"border-bottom: 2px solid {tp.accent}; }}"
+        )
+        self.btn_chip_save_return.setStyleSheet(
+            f"background-color: {tp.accent}; color: #FFFFFF; font-weight: 700; "
+            f"border: 1px solid {tp.accent}; border-radius: 4px; padding: 3px 8px;"
+        )
+
+    def open_new_custom_chip_dialog(self) -> None:
+        """Open `NewCustomChipDialog` and enter In-Place Chip Edit Mode on accept."""
+        from PySide6.QtWidgets import QDialog
+        from circuitsim.dialogs.custom_chip_dialog import NewCustomChipDialog
+
+        dlg = NewCustomChipDialog(theme=self.theme, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.enter_chip_edit_mode(dlg.build_definition())
+
+    def enter_chip_edit_mode(self, definition: object) -> None:
+        """Snapshot the active schematic and open `definition` internals in-place."""
+        import copy
+        from circuitsim.components.chip_pin import ChipPin
+        from circuitsim.components.custom_chip import (
+            CustomChipDefinition,
+            compute_chip_edit_pin_positions,
+        )
+        from circuitsim.wiring.serializer import dict_to_document_v2
+
+        if not isinstance(definition, CustomChipDefinition):
+            return
+        self.stop_simulation()
+        self._cleanup_orphan_instrument_uis(clear_all=True)
+
+        snapshot = {
+            "doc": self.circuit_scene.to_document_v2(self._current_view_state()),
+            "path": self._current_path,
+            "is_clean": self.circuit_scene.undo_stack.isClean(),
+            "switch_mod": self._switch_modified,
+            "chip_def": copy.deepcopy(definition),
+        }
+        self._chip_edit_stack.append(snapshot)
+        self.palette_widget.set_chip_edit_mode(True)
+        if hasattr(self, "act_exit_chip_editor"):
+            self.act_exit_chip_editor.setEnabled(True)
+
+        internal_data = definition.internal_circuit_data
+        has_comps = isinstance(internal_data, dict) and bool(internal_data.get("components"))
+        if has_comps:
+            sub_doc = dict_to_document_v2(internal_data, chip_library=self.chip_library)
+            self.circuit_scene.load_document(sub_doc)
+        else:
+            self.circuit_scene.clear_schematic()
+            pins = definition.sorted_pins()
+            n_left = sum(1 for p in pins if p.side == "left")
+            n_right = sum(1 for p in pins if p.side == "right")
+            n_rows = max(n_left, n_right, 1)
+            y_top = round(-((n_rows - 1) * 40.0) / 2.0 / 20.0) * 20.0
+            positions = compute_chip_edit_pin_positions(
+                pins,
+                definition.package_style,
+                x_left=-220.0,
+                x_right=220.0,
+                y_top=y_top,
+                y_step=40.0,
+            )
+            for p in pins:
+                gx, gy, rot = positions.get(p.pin_number, (-220.0, 0.0, 180))
+                it = self.circuit_scene.place_new_component(
+                    "chip_pin", QPointF(gx, gy), rotation_deg=rot
+                )
+                if it is not None and isinstance(it.component, ChipPin):
+                    it.component.pin_number = p.pin_number
+                    it.component.pin_name = p.name
+                    it.component.side = p.side
+                    it.component.pin_order = p.order
+                    it.component.label = p.name
+                    it.update()
+        self.circuit_scene.undo_stack.setClean()
+        self._update_chip_edit_banner(definition)
+        self.chip_edit_banner.show()
+        self.statusBar().showMessage(
+            f"Editing Custom Chip: {definition.name}", 4000
+        )
+
+    def _add_chip_pin_in_editor(self) -> None:
+        from circuitsim.components.chip_pin import ChipPin
+
+        used_nums = {
+            int(it.component.pin_number)
+            for it in self.circuit_scene.placed_items
+            if isinstance(it.component, ChipPin)
+        }
+        next_num = 1
+        while next_num in used_nums:
+            next_num += 1
+        fx, fy = self.circuit_scene._find_nearest_free_grid_pos("chip_pin", -220.0, 0.0, 0)
+        it = self.circuit_scene.place_new_component("chip_pin", QPointF(fx, fy), rotation_deg=180)
+        if it is not None and isinstance(it.component, ChipPin):
+            it.component.pin_number = next_num
+            it.component.pin_name = f"P{next_num}"
+            it.component.label = it.component.pin_name
+            it.update()
+
+    def apply_chip_pinout_update(
+        self,
+        new_def: object,
+        *,
+        reposition_wired: bool = False,
+    ) -> None:
+        """Synchronize active Chip Edit canvas pins cleanly with `new_def`."""
+        import copy
+        from circuitsim.components.chip_pin import ChipPin
+        from circuitsim.components.custom_chip import (
+            CustomChipDefinition,
+            compute_chip_edit_pin_positions,
+        )
+        from circuitsim.wiring.model import TerminalRef
+
+        if not self._chip_edit_stack or not isinstance(new_def, CustomChipDefinition):
+            return
+
+        self._chip_edit_stack[-1]["chip_def"] = copy.deepcopy(new_def)
+        keep_nums = {int(p.pin_number) for p in new_def.pins}
+
+        # 1. Remove deleted ChipPins (and detach any connected wires cleanly)
+        removed_items = [
+            it
+            for it in list(self.circuit_scene.placed_items)
+            if isinstance(it.component, ChipPin)
+            and int(it.component.pin_number) not in keep_nums
+        ]
+        if removed_items:
+            self.circuit_scene.clearSelection()
+            for it in removed_items:
+                it.setSelected(True)
+            self.circuit_scene.delete_selected(detach_unselected_wires=True)
+            self.circuit_scene.clearSelection()
+
+        # 2. Identify remaining pins & wired pins
+        wired_comp_names: set[str] = set()
+        for w in self.circuit_scene.wire_graph.wires:
+            if isinstance(w.end_a, TerminalRef):
+                wired_comp_names.add(w.end_a.component)
+            if isinstance(w.end_b, TerminalRef):
+                wired_comp_names.add(w.end_b.component)
+
+        internal_items = [
+            it for it in self.circuit_scene.placed_items
+            if not isinstance(it.component, ChipPin)
+        ]
+        remaining_pins = [
+            it for it in self.circuit_scene.placed_items
+            if isinstance(it.component, ChipPin)
+        ]
+
+        x_left = -220.0
+        x_right = 220.0
+        y_top = 0.0
+        if internal_items:
+            min_ix = min(it.pos().x() for it in internal_items)
+            max_ix = max(it.pos().x() for it in internal_items)
+            min_iy = min(it.pos().y() for it in internal_items)
+            x_left = min(-220.0, round((min_ix - 120.0) / 20.0) * 20.0)
+            x_right = max(220.0, round((max_ix + 120.0) / 20.0) * 20.0)
+            y_top = round(min_iy / 20.0) * 20.0
+        if not reposition_wired and remaining_pins:
+            kept_wired = [it for it in remaining_pins if it.component.name in wired_comp_names]
+            kept_left = [
+                it.pos().x() for it in kept_wired if getattr(it.component, "side", "left") == "left"
+            ]
+            kept_right = [
+                it.pos().x() for it in kept_wired if getattr(it.component, "side", "left") == "right"
+            ]
+            if kept_left:
+                x_left = min(x_left, round(min(kept_left) / 20.0) * 20.0)
+            if kept_right:
+                x_right = max(x_right, round(max(kept_right) / 20.0) * 20.0)
+            if kept_wired and not internal_items:
+                y_top = round(min(it.pos().y() for it in kept_wired) / 20.0) * 20.0
+        elif not internal_items:
+            n_left = sum(1 for p in new_def.pins if p.side == "left")
+            n_right = sum(1 for p in new_def.pins if p.side == "right")
+            n_rows = max(n_left, n_right, 1)
+            y_top = round(-((n_rows - 1) * 40.0) / 2.0 / 20.0) * 20.0
+
+        positions = compute_chip_edit_pin_positions(
+            new_def.sorted_pins(),
+            new_def.package_style,
+            x_left=x_left,
+            x_right=x_right,
+            y_top=y_top,
+            y_step=40.0,
+        )
+
+        # Track occupied kept-wired pin positions so unwired/new pins never collide with them
+        occupied: list[tuple[float, float]] = []
+        if not reposition_wired:
+            for it in remaining_pins:
+                if it.component.name in wired_comp_names:
+                    occupied.append((float(it.pos().x()), float(it.pos().y())))
+
+        def _free_slot(gx: float, gy: float, side: str) -> tuple[float, float]:
+            cx, cy = gx, gy
+            for _ in range(80):
+                if not any(abs(cx - ox) < 60.0 and abs(cy - oy) < 40.0 for ox, oy in occupied):
+                    return (cx, cy)
+                if side in ("top", "bottom"):
+                    cx += 80.0
+                else:
+                    cy += 40.0
+            return (cx, cy)
+
+        by_num = {
+            int(it.component.pin_number): it
+            for it in remaining_pins
+            if isinstance(it.component, ChipPin)
+        }
+        moved_wired_names: set[str] = set()
+
+        for spec in new_def.sorted_pins():
+            gx, gy, rot = positions.get(spec.pin_number, (x_left, y_top, 180))
+            existing = by_num.get(spec.pin_number)
+            if existing is not None and isinstance(existing.component, ChipPin):
+                existing.component.pin_name = spec.name
+                existing.component.side = spec.side
+                existing.component.pin_order = spec.order
+                existing.component.label = spec.name
+                existing.set_rotation_deg(rot)
+                is_wired = existing.component.name in wired_comp_names
+                if (not is_wired) or reposition_wired:
+                    tx, ty = _free_slot(gx, gy, spec.side)
+                    existing.setPos(QPointF(tx, ty))
+                    occupied.append((tx, ty))
+                    if is_wired:
+                        moved_wired_names.add(existing.component.name)
+                existing.update()
+            else:
+                tx, ty = _free_slot(gx, gy, spec.side)
+                placed = self.circuit_scene.place_new_component(
+                    "chip_pin", QPointF(tx, ty), rotation_deg=rot
+                )
+                if placed is not None and isinstance(placed.component, ChipPin):
+                    placed.component.pin_number = spec.pin_number
+                    placed.component.pin_name = spec.name
+                    placed.component.side = spec.side
+                    placed.component.pin_order = spec.order
+                    placed.component.label = spec.name
+                    placed.update()
+                    occupied.append((float(placed.pos().x()), float(placed.pos().y())))
+
+        if moved_wired_names:
+            new_graph = self.circuit_scene._update_graph_for_transformed_components(
+                self.circuit_scene.wire_graph,
+                moved_wired_names,
+            )
+            self.circuit_scene.set_wire_graph(new_graph)
+
+        self._update_chip_edit_banner(new_def)
+        self.circuit_view.zoom_to_fit()
+
+    def _edit_chip_pinout_in_editor(self) -> None:
+        from PySide6.QtWidgets import QDialog
+        from circuitsim.components.chip_pin import ChipPin
+        from circuitsim.components.custom_chip import ChipPinSpec, CustomChipDefinition
+        from circuitsim.dialogs.custom_chip_dialog import NewCustomChipDialog
+
+        if not self._chip_edit_stack:
+            return
+        cur_def = self._chip_edit_stack[-1]["chip_def"]
+        assert isinstance(cur_def, CustomChipDefinition)
+        pin_items = [
+            it for it in self.circuit_scene.placed_items if isinstance(it.component, ChipPin)
+        ]
+        if pin_items:
+            cur_pins = tuple(
+                ChipPinSpec(
+                    pin_number=it.component.pin_number,  # type: ignore[attr-defined]
+                    name=it.component.pin_name,  # type: ignore[attr-defined]
+                    side=it.component.side,  # type: ignore[attr-defined]
+                    order=it.component.pin_order,  # type: ignore[attr-defined]
+                )
+                for it in sorted(pin_items, key=lambda x: x.component.pin_number)  # type: ignore[attr-defined]
+            )
+            cur_def = CustomChipDefinition(
+                chip_id=cur_def.chip_id,
+                name=cur_def.name,
+                description=cur_def.description,
+                package_style=cur_def.package_style,
+                pins=cur_pins,
+                internal_circuit_data=cur_def.internal_circuit_data,
+            )
+        dlg = NewCustomChipDialog(definition=cur_def, theme=self.theme, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.apply_chip_pinout_update(
+                dlg.build_definition(),
+                reposition_wired=dlg.should_reposition_wired_pins(),
+            )
+
+    def _restore_parent_after_chip_edit(self, snapshot: dict[str, object]) -> None:
+        from circuitsim.wiring.serializer import CircuitDocumentV2
+
+        self.stop_simulation()
+        self.palette_widget.set_chip_edit_mode(False)
+        self.chip_edit_banner.hide()
+        if hasattr(self, "act_exit_chip_editor"):
+            self.act_exit_chip_editor.setEnabled(bool(self._chip_edit_stack))
+
+        doc = snapshot["doc"]
+        assert isinstance(doc, CircuitDocumentV2)
+        self.circuit_scene.load_document(doc)
+        self.circuit_view.set_view_state(doc.view.zoom, doc.view.pan)
+        self._current_path = snapshot.get("path")  # type: ignore[assignment]
+        self._switch_modified = bool(snapshot.get("switch_mod", False))
+        if snapshot.get("is_clean", True):
+            self.circuit_scene.undo_stack.setClean()
+        self._update_window_title()
+
+    def save_and_exit_chip_edit_mode(self):
+        """Validate internal pins + cycles, save `.ohmchip.json`, and restore parent scene."""
+        from circuitsim.components.chip_pin import ChipPin
+        from circuitsim.components.custom_chip import (
+            ChipPinSpec,
+            CustomChip,
+            CustomChipDefinition,
+        )
+        from circuitsim.engine.errors import SubcircuitCycleError
+        from circuitsim.engine.subcircuit_flattener import flatten_circuit_for_simulation
+        from circuitsim.wiring.serializer import document_to_dict_v2
+
+        if not self._chip_edit_stack:
+            return None
+        base_def = self._chip_edit_stack[-1]["chip_def"]
+        assert isinstance(base_def, CustomChipDefinition)
+
+        pin_items = [
+            it for it in self.circuit_scene.placed_items if isinstance(it.component, ChipPin)
+        ]
+        if len(pin_items) < 2:
+            QMessageBox.warning(
+                self,
+                "Invalid Custom Chip",
+                "A custom chip must expose at least 2 Chip Pin ports.",
+            )
+            return None
+
+        seen_nums: set[int] = set()
+        pins: list[ChipPinSpec] = []
+        for it in pin_items:
+            cp = it.component
+            assert isinstance(cp, ChipPin)
+            if cp.pin_number in seen_nums:
+                QMessageBox.warning(
+                    self,
+                    "Duplicate Pin Number",
+                    f"Pin #{cp.pin_number} appears multiple times. Pin numbers must be unique.",
+                )
+                return None
+            seen_nums.add(cp.pin_number)
+            pins.append(
+                ChipPinSpec(
+                    pin_number=cp.pin_number,
+                    name=cp.pin_name,
+                    side=cp.side,
+                    order=cp.pin_order,
+                )
+            )
+
+        internal_dict = document_to_dict_v2(
+            self.circuit_scene.to_document_v2(self._current_view_state())
+        )
+        updated_def = CustomChipDefinition(
+            chip_id=base_def.chip_id,
+            name=base_def.name,
+            description=base_def.description,
+            package_style=base_def.package_style,
+            pins=tuple(sorted(pins, key=lambda p: p.pin_number)),
+            internal_circuit_data=internal_dict,
+        )
+
+        # Dry-check hierarchy for self-cycles before saving
+        try:
+            flatten_circuit_for_simulation(
+                [CustomChip("U_CHK", updated_def)],
+                chip_library=self.chip_library,
+            )
+        except SubcircuitCycleError as exc:
+            QMessageBox.critical(
+                self,
+                "Recursive Chip Cycle",
+                f"Cannot save '{updated_def.name}': {exc}",
+            )
+            return None
+
+        self.chip_library.save_user_chip(updated_def)
+        snapshot = self._chip_edit_stack.pop()
+        self._restore_parent_after_chip_edit(snapshot)
+        self.circuit_scene.update_custom_chip_instances(updated_def)
+        self.palette_widget.refresh_custom_chips()
+        self.statusBar().showMessage(
+            f"Saved custom chip '{updated_def.name}' to library.", 4000
+        )
+        return updated_def
+
+    def cancel_chip_edit_mode(self) -> None:
+        """Discard in-place chip edits and return untouched to the parent schematic."""
+        if not self._chip_edit_stack:
+            return
+        snapshot = self._chip_edit_stack.pop()
+        self._restore_parent_after_chip_edit(snapshot)
+        self.statusBar().showMessage("Canceled custom chip edits.", 3000)
+
+    def _on_edit_selected_chip_internals(self) -> None:
+        from circuitsim.components.custom_chip import CustomChip
+
+        sel = [
+            it for it in self.circuit_scene.selectedItems()
+            if isinstance(it, ComponentItem) and isinstance(it.component, CustomChip)
+        ]
+        if len(sel) == 1:
+            assert isinstance(sel[0].component, CustomChip)
+            self.enter_chip_edit_mode(sel[0].component.definition)
+
+    def _on_edit_custom_chip_by_id(self, chip_id: str) -> None:
+        defn = self.chip_library.get_chip(chip_id)
+        if defn is not None:
+            self.enter_chip_edit_mode(defn)
+
+    def _on_duplicate_custom_chip(self, chip_id: str) -> None:
+        import copy
+        from circuitsim.components.custom_chip import slugify_chip_id
+
+        src = self.chip_library.get_chip(chip_id)
+        if src is None:
+            return
+        dup = copy.deepcopy(src)
+        dup.name = f"{src.name} Copy"
+        dup.chip_id = slugify_chip_id(f"{src.chip_id}_copy")
+        while self.chip_library.get_chip(dup.chip_id) is not None:
+            dup.chip_id += "_2"
+        self.chip_library.save_user_chip(dup)
+        self.palette_widget.refresh_custom_chips()
+
+    def _on_import_custom_chip(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Import Custom Chip",
+            str(self.chip_library.user_dir),
+            "Ohmbench Custom Chips (*.ohmchip.json *.json)",
+        )
+        if not path:
+            return
+        try:
+            defn = self.chip_library.import_chip_file(path)
+            self.palette_widget.refresh_custom_chips()
+            self.statusBar().showMessage(f"Imported custom chip '{defn.name}'.", 4000)
+        except Exception as exc:
+            QMessageBox.critical(self, "Import Failed", str(exc))
+
+    def _on_export_custom_chip(self, chip_id: str | None) -> None:
+        cid = chip_id
+        if not cid:
+            chips = self.chip_library.list_chips()
+            if not chips:
+                QMessageBox.information(self, "Export Custom Chip", "No custom chips available.")
+                return
+            cid = chips[0].chip_id
+        defn = self.chip_library.get_chip(cid)
+        if defn is None:
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Custom Chip",
+            str(self.chip_library.user_dir / f"{defn.chip_id}.ohmchip.json"),
+            "Ohmbench Custom Chips (*.ohmchip.json *.json)",
+        )
+        if not path:
+            return
+        self.chip_library.export_chip_file(cid, path)
+        self.statusBar().showMessage(f"Exported '{defn.name}' to {Path(path).name}.", 4000)
+
+    def _on_delete_custom_chip(self, chip_id: str) -> None:
+        if self.chip_library.delete_user_chip(chip_id):
+            self.palette_widget.refresh_custom_chips()
+
+    def package_selection_as_custom_chip(self) -> bool:
+        """Package 2+ selected components into a new reusable `CustomChip` (with Undo)."""
+        from PySide6.QtWidgets import QDialog
+        from circuitsim.dialogs.custom_chip_dialog import PackageSelectionAsChipDialog
+        from circuitsim.engine.subcircuit_extractor import (
+            extract_subcircuit_from_selection,
+        )
+
+        sel_names = [
+            it.component.name
+            for it in self.circuit_scene.selectedItems()
+            if isinstance(it, ComponentItem)
+        ]
+        if len(sel_names) < 2:
+            QMessageBox.information(
+                self,
+                "Package Selection as Custom Chip",
+                "Please select at least 2 connected components to package into a custom chip.",
+            )
+            return False
+
+        doc = self.circuit_scene.to_document_v2(self._current_view_state())
+        try:
+            preview_plan = extract_subcircuit_from_selection(
+                doc, sel_names, "CustomSubcircuit"
+            )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Cannot Package Selection", str(exc))
+            return False
+
+        dlg = PackageSelectionAsChipDialog(preview_plan, parent=self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return False
+
+        final_plan = extract_subcircuit_from_selection(
+            doc,
+            sel_names,
+            dlg.chip_name(),
+            package_style=dlg.package_style(),
+            pin_name_overrides=dlg.pin_name_overrides(),
+            description=dlg.description_text(),
+        )
+        self.circuit_scene.package_selection_as_custom_chip(
+            final_plan, chip_library=self.chip_library
+        )
+        self.palette_widget.refresh_custom_chips()
+        return True
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Orderly window shutdown sequence:

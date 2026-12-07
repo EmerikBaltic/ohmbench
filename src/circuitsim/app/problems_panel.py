@@ -215,23 +215,25 @@ class ProblemsPanel(QWidget):
             self.tree.addTopLevelItem(item)
 
     def set_theme(self, theme: object) -> None:
-        """Update colors of panel elements to match theme."""
-        from circuitsim.app.themes import ThemeMode, get_theme_palette
+        """Update colors of panel elements to match any of the 6 community themes."""
+        from circuitsim.app.themes import ThemeMode, get_theme_palette, resolve_theme_mode
 
-        if isinstance(theme, ThemeMode):
-            palette = get_theme_palette(theme)
-            is_dark = theme == ThemeMode.DARK
-        else:
-            palette = getattr(theme, "palette", theme)
-            bg = str(getattr(palette, "window_bg", "#0d1117")).lower()
-            is_dark = bg in ("#0d1117", "#000000", "#161b22")
+        if isinstance(theme, (ThemeMode, str)):
+            palette = get_theme_palette(resolve_theme_mode(theme))
+            self.close_btn.set_theme_colors(
+                palette.ui_text_muted, palette.ui_border, palette.ui_text
+            )
+            self.count_label.setStyleSheet(
+                f"color: {palette.ui_text_muted}; font-size: 8pt;"
+            )
+            return
 
-        if is_dark:
-            self.close_btn.set_theme_colors("#8B949E", "#30363D", "#F0F6FC")
-            self.count_label.setStyleSheet("color: #8B949E; font-size: 8pt;")
-        else:
-            self.close_btn.set_theme_colors("#57606A", "#E1E4E8", "#24292F")
-            self.count_label.setStyleSheet("color: #57606A; font-size: 8pt;")
+        palette = getattr(theme, "palette", theme)
+        fg_muted = str(getattr(palette, "ui_text_muted", "#8B949E"))
+        bd_col = str(getattr(palette, "ui_border", "#30363D"))
+        fg_main = str(getattr(palette, "ui_text", "#E6EDF3"))
+        self.close_btn.set_theme_colors(fg_muted, bd_col, fg_main)
+        self.count_label.setStyleSheet(f"color: {fg_muted}; font-size: 8pt;")
 
     def _on_item_clicked(self, item: QTreeWidgetItem, column: int) -> None:
         _ = column

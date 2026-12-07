@@ -10,6 +10,8 @@ from circuitsim.dialogs.value_parser import (
     parse_engineering_value,
 )
 
+_TWO_PI: float = 2.0 * math.pi
+
 
 def _coerce_bool(val: object) -> bool:
     if isinstance(val, bool):
@@ -110,17 +112,23 @@ class FunctionGenerator(ACVoltageSource):
         if not self.output_enabled:
             return 0.0
 
+        wf = self.waveform
+        freq = self.frequency
         phase_cycles = self.phase_deg / 360.0
         amp = self.amplitude
         off = self.dc_offset
 
-        if self.waveform == WaveformType.SINE:
-            return off + amp * math.sin(2.0 * math.pi * (self.frequency * sim_time + phase_cycles))
+        if wf is WaveformType.SINE:
+            return off + amp * math.sin(_TWO_PI * (freq * sim_time + phase_cycles))
 
-        phi = (self.frequency * sim_time + phase_cycles) % 1.0
+        phi = (freq * sim_time + phase_cycles) % 1.0
 
-        if self.waveform == WaveformType.SQUARE:
-            d = max(0.05, min(0.95, float(self.duty_cycle)))
+        if wf is WaveformType.SQUARE:
+            d = float(self.duty_cycle)
+            if d < 0.05:
+                d = 0.05
+            elif d > 0.95:
+                d = 0.95
             edge = min(0.005, 0.25 * d, 0.25 * (1.0 - d))
             if phi < d:
                 if edge > 0.0 and phi < edge:
@@ -135,15 +143,19 @@ class FunctionGenerator(ACVoltageSource):
                     val = -amp
             return off + val
 
-        if self.waveform == WaveformType.TRIANGLE:
-            d = max(0.05, min(0.95, float(self.duty_cycle)))
+        if wf is WaveformType.TRIANGLE:
+            d = float(self.duty_cycle)
+            if d < 0.05:
+                d = 0.05
+            elif d > 0.95:
+                d = 0.95
             if phi < d:
                 val = -amp + (2.0 * amp) * (phi / d)
             else:
                 val = amp - (2.0 * amp) * ((phi - d) / (1.0 - d))
             return off + val
 
-        if self.waveform == WaveformType.SAWTOOTH:
+        if wf is WaveformType.SAWTOOTH:
             flyback = 0.02
             rise_end = 1.0 - flyback
             if phi < rise_end:
@@ -153,7 +165,11 @@ class FunctionGenerator(ACVoltageSource):
             return off + val
 
         # PULSE fallback
-        d = max(0.05, min(0.95, float(self.duty_cycle)))
+        d = float(self.duty_cycle)
+        if d < 0.05:
+            d = 0.05
+        elif d > 0.95:
+            d = 0.95
         edge = min(0.005, 0.25 * d, 0.25 * (1.0 - d))
         if phi < d:
             val = amp * (phi / edge) if (edge > 0.0 and phi < edge) else amp

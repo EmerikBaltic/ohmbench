@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections import deque
+import math
 import threading
+import time
 from typing import Iterable, Sequence
 
 from PySide6.QtCore import (
@@ -47,6 +49,9 @@ class _SessionThreadWorker(QObject):
         self.session.attach_scope_sink(self._on_sample_block)
         self._tick_timer: QTimer | None = None
         self.tick_interval_ms: int = 16  # ~60 FPS UI update rate
+        self._last_tick_mono: float | None = None
+        self._smoothed_wall_dt: float = 0.016
+        self._step_remainder: float = 0.0
 
     def _on_sample_block(self, block: object) -> None:
         emit_wakeup = False
@@ -74,6 +79,9 @@ class _SessionThreadWorker(QObject):
 
     def _reset_tick_outbox(self) -> None:
         self._tick_counter = 0
+        self._last_tick_mono = None
+        self._smoothed_wall_dt = float(self.tick_interval_ms) / 1000.0
+        self._step_remainder = 0.0
         with self._outbox_lock:
             self._outbox_blocks.clear()
             self._outbox_in_flight = False
@@ -83,6 +91,7 @@ class _SessionThreadWorker(QObject):
     def _ensure_timer(self) -> QTimer:
         if self._tick_timer is None:
             self._tick_timer = QTimer(self)
+            self._tick_timer.setTimerType(Qt.TimerType.PreciseTimer)
             self._tick_timer.setInterval(self.tick_interval_ms)
             self._tick_timer.timeout.connect(self._on_tick)
         return self._tick_timer
@@ -214,11 +223,24 @@ class _SessionThreadWorker(QObject):
                 self._tick_timer.stop()
             return
 
-        wall_dt = min(float(self.tick_interval_ms) / 1000.0, 0.05)
+        now_mono = time.perf_counter()
+        nominal_dt = float(self.tick_interval_ms) / 1000.0
+        if self._last_tick_mono is None:
+            raw_wall = nominal_dt
+        else:
+            raw_wall = max(0.004, min(0.032, now_mono - self._last_tick_mono))
+        self._last_tick_mono = now_mono
+        # Blend measured frame period gently toward nominal 16 ms so pacing stays rock-steady
+        self._smoothed_wall_dt = 0.75 * self._smoothed_wall_dt + 0.25 * raw_wall
+        wall_dt = max(0.008, min(0.024, self._smoothed_wall_dt))
+
         target_sim_advance = wall_dt * self.session.speed.multiplier
         dt = max(1e-9, self.session.dt)
-        steps = max(1, min(2500, int(round(target_sim_advance / dt))))
-        frame = self.session.step_chunk(steps=steps, dt=dt, max_wall_budget_s=0.004)
+        exact_steps = (target_sim_advance / dt) + self._step_remainder
+        steps = max(1, min(3000, int(math.floor(exact_steps + 1e-12))))
+        self._step_remainder = max(0.0, min(1.0, exact_steps - float(steps)))
+
+        frame = self.session.step_chunk(steps=steps, dt=dt, max_wall_budget_s=0.006)
         if frame.state != SimulationState.RUNNING:
             if self._tick_timer is not None:
                 self._tick_timer.stop()

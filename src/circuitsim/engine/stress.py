@@ -241,20 +241,62 @@ def evaluate_component_stress(
             )
             continue
 
-        if ctype in ("zener_diode", "npn_bjt", "pnp_bjt", "nmos", "pmos"):
-            max_p = max(
-                float(getattr(comp, "max_power_w", getattr(comp, "max_power", 0.5))),
-                1e-12,
+        if ctype in ("zener_diode", "npn_bjt", "pnp_bjt", "nmos", "pmos", "opamp", "comparator"):
+            ratings = getattr(comp, "ratings", None)
+            has_ratings = isinstance(ratings, Mapping) and len(ratings) > 0
+            p_raw = (
+                ratings.get("p_max")
+                if has_ratings and "p_max" in ratings
+                else getattr(comp, "max_power_w", getattr(comp, "max_power", 0.5))
             )
+            max_p = max(float(p_raw), 1e-12)
             p_diss = abs(p_val)
-            util = (p_diss / max_p) * 100.0
-            reports[name] = _classify_utilization(
-                name,
-                util,
-                "power",
-                f"{p_diss * 1000.0:.2f} mW" if p_diss < 1.0 else f"{p_diss:.3f} W",
-                f"{max_p * 1000.0:.1f} mW" if max_p < 1.0 else f"{max_p:.3f} W",
-            )
+            candidates: list[StressReport] = [
+                _classify_utilization(
+                    name,
+                    (p_diss / max_p) * 100.0,
+                    "power",
+                    f"{p_diss * 1000.0:.2f} mW" if p_diss < 1.0 else f"{p_diss:.3f} W",
+                    f"{max_p * 1000.0:.1f} mW" if max_p < 1.0 else f"{max_p:.3f} W",
+                )
+            ]
+
+            if has_ratings:
+                for i_key in ("i_c_max", "i_d_max", "i_z_max", "i_max"):
+                    if i_key in ratings and float(ratings[i_key]) > 0.0:
+                        i_lim = float(ratings[i_key])
+                        i_abs = abs(i_val)
+                        i_util = (i_abs / i_lim) * 100.0
+                        candidates.append(
+                            _classify_utilization(
+                                name,
+                                i_util,
+                                "current",
+                                f"{i_abs * 1000.0:.2f} mA" if i_abs < 1.0 else f"{i_abs:.3f} A",
+                                f"{i_lim * 1000.0:.1f} mA" if i_lim < 1.0 else f"{i_lim:.3f} A",
+                            )
+                        )
+                        break
+
+                if ctype != "zener_diode":
+                    for v_key in ("v_ceo", "v_ds_max", "v_max"):
+                        if v_key in ratings and float(ratings[v_key]) > 0.0:
+                            v_lim = float(ratings[v_key])
+                            v_abs = abs(v_val)
+                            v_util = (v_abs / v_lim) * 100.0
+                            candidates.append(
+                                _classify_utilization(
+                                    name,
+                                    v_util,
+                                    "voltage",
+                                    f"{v_abs:.2f} V",
+                                    f"{v_lim:.1f} V",
+                                )
+                            )
+                            break
+
+            best = max(candidates, key=lambda r: r.utilization_pct)
+            reports[name] = best
             continue
 
         if ctype == "lightbulb":

@@ -8,6 +8,8 @@ import math
 from circuitsim.components.base import Component
 from circuitsim.dialogs.value_parser import parse_engineering_value
 
+_TWO_PI: float = 2.0 * math.pi
+
 
 class WaveformType(str, Enum):
     """Supported AC source waveform shapes (Section 3.1 and Section 4)."""
@@ -157,23 +159,26 @@ class ACVoltageSource(Component):
 
     def voltage_at(self, sim_time: float) -> float:
         """Evaluate the instantaneous source voltage at `sim_time` (seconds)."""
+        wf = self.waveform
+        freq = self.frequency
+        amp = self.amplitude
+        off = self.dc_offset
         phase_cycles = self.phase_deg / 360.0
-        if self.waveform == WaveformType.SINE:
-            angle_rad = 2.0 * math.pi * (self.frequency * sim_time + phase_cycles)
-            return self.dc_offset + self.amplitude * math.sin(angle_rad)
+        if wf is WaveformType.SINE:
+            return off + amp * math.sin(_TWO_PI * (freq * sim_time + phase_cycles))
 
         # Normalized cycle position phi in [0.0, 1.0)
-        phi = (self.frequency * sim_time + phase_cycles) % 1.0
+        phi = (freq * sim_time + phase_cycles) % 1.0
 
-        if self.waveform == WaveformType.SQUARE:
-            val = self.amplitude if phi < self.duty_cycle else -self.amplitude
-            return self.dc_offset + val
+        if wf is WaveformType.SQUARE:
+            val = amp if phi < self.duty_cycle else -amp
+            return off + val
 
-        if self.waveform == WaveformType.PULSE:
-            val = self.amplitude if phi < self.duty_cycle else 0.0
-            return self.dc_offset + val
+        if wf is WaveformType.PULSE:
+            val = amp if phi < self.duty_cycle else 0.0
+            return off + val
 
-        if self.waveform == WaveformType.TRIANGLE:
+        if wf is WaveformType.TRIANGLE:
             # Starts at 0 at phi=0, rises to +A at phi=0.25, falls to -A at phi=0.75,
             # returns to 0 at phi=1.0 (matches phase of sine wave).
             if phi < 0.25:
@@ -182,13 +187,13 @@ class ACVoltageSource(Component):
                 tri = 2.0 - 4.0 * phi
             else:
                 tri = -4.0 + 4.0 * phi
-            return self.dc_offset + self.amplitude * tri
+            return off + amp * tri
 
-        if self.waveform == WaveformType.SAWTOOTH:
+        if wf is WaveformType.SAWTOOTH:
             # Ramps linearly from -A at phi=0 to +A as phi -> 1.0
-            return self.dc_offset + self.amplitude * (2.0 * phi - 1.0)
+            return off + amp * (2.0 * phi - 1.0)
 
-        raise ValueError(f"Unsupported waveform {self.waveform!r}.")
+        raise ValueError(f"Unsupported waveform {wf!r}.")
 
     @property
     def delivered_current(self) -> float:

@@ -50,7 +50,14 @@ FORMAT_NAME: str = "circuitsim"
 ACCEPTED_FORMAT_NAMES: tuple[str, ...] = ("circuitsim", "ohmbench")
 SCHEMA_VERSION: int = 1
 VALID_ROTATIONS: tuple[int, ...] = (0, 90, 180, 270)
-VALID_THEMES: tuple[str, ...] = ("dark", "light")
+VALID_THEMES: tuple[str, ...] = (
+    "dark",
+    "ltspice",
+    "light",
+    "catppuccin",
+    "gruvbox",
+    "retro_crt",
+)
 
 # Settings that are not in `get_editable_parameters()` but must survive a save.
 # kind: "int", "float", "float_or_none", "bool", "str"
@@ -75,6 +82,7 @@ _EXTRA_SETTINGS: dict[str, dict[str, str]] = {
         "color": "str",
         "burnout_enabled": "bool",
         "burnout_current": "float_or_none",
+        "model_name": "str",
     },
     "diode": {
         "model_name": "str",
@@ -159,6 +167,7 @@ _EXTRA_SETTINGS: dict[str, dict[str, str]] = {
     "rlc_meter": {"measurement_mode": "str", "equivalent_model": "str"},
     "logic_probe": {"family": "str"},
     "net_label": {"net_name": "str"},
+    "chip_pin": {"pin_name": "str", "side": "str"},
 }
 
 # Editable parameters that may legitimately be "none" (feature switched off).
@@ -269,6 +278,13 @@ def _component_to_dict(spec: PlacedComponentSpec) -> dict[str, Any]:
         from circuitsim.io.user_library import serialize_macro_def
 
         settings["macro_payload"] = serialize_macro_def(comp.macro_def)  # type: ignore[arg-type]
+    elif ctype == "custom_chip" and hasattr(comp, "definition"):
+        defn = comp.definition  # type: ignore[attr-defined]
+        settings["chip_id"] = str(defn.chip_id)
+        settings["chip_definition"] = defn.to_dict()
+    comp_ratings = getattr(comp, "ratings", None)
+    if isinstance(comp_ratings, dict) and comp_ratings:
+        settings["part_ratings"] = {str(k): float(v) for k, v in comp_ratings.items()}
     # Note: for a switch "closed" is the position shown on the canvas (what the
     # user sees), so that is what gets saved.
 
@@ -309,6 +325,40 @@ def _note_from_dict(entry: object, index: int) -> NoteSpec:
     return NoteSpec(text=text, pos_px=pos, color=color, font_size=int(max(8, min(32, int(raw_fs)))))
 
 
+def collect_embedded_custom_chips(placed: list[PlacedComponentSpec]) -> dict[str, Any]:
+    """Recursively collect `CustomChipDefinition` dicts referenced by placed chips."""
+    collected: dict[str, Any] = {}
+
+    def _visit_raw_internal(internal_data: Any) -> None:
+        if not isinstance(internal_data, dict):
+            return
+        sub_map = internal_data.get("custom_chips")
+        if isinstance(sub_map, dict):
+            for cid, cdict in sub_map.items():
+                if isinstance(cid, str) and isinstance(cdict, dict) and cid not in collected:
+                    collected[cid] = cdict
+                    _visit_raw_internal(cdict.get("internal_circuit_data"))
+        for centry in internal_data.get("components") or ():
+            if not isinstance(centry, dict) or centry.get("type") != "custom_chip":
+                continue
+            settings = centry.get("settings")
+            if isinstance(settings, dict) and isinstance(settings.get("chip_definition"), dict):
+                cdict = settings["chip_definition"]
+                cid = str(cdict.get("chip_id") or settings.get("chip_id") or "").strip()
+                if cid and cid not in collected:
+                    collected[cid] = cdict
+                    _visit_raw_internal(cdict.get("internal_circuit_data"))
+
+    for spec in placed:
+        comp = spec.component
+        if comp.component_type == "custom_chip" and hasattr(comp, "definition"):
+            defn = comp.definition  # type: ignore[attr-defined]
+            cdict = defn.to_dict()
+            collected[defn.chip_id] = cdict
+            _visit_raw_internal(cdict.get("internal_circuit_data"))
+    return collected
+
+
 def document_to_dict(doc: CircuitDocument) -> dict[str, Any]:
     """Convert a `CircuitDocument` into a JSON-ready dictionary."""
     out: dict[str, Any] = {
@@ -327,6 +377,9 @@ def document_to_dict(doc: CircuitDocument) -> dict[str, Any]:
             "simulation_speed": doc.view.simulation_speed,
         },
     }
+    embedded = collect_embedded_custom_chips(doc.placed)
+    if embedded:
+        out["custom_chips"] = embedded
     if doc.notes:
         out["notes"] = [_note_to_dict(n) for n in doc.notes]
     return out
@@ -398,11 +451,18 @@ def _apply_setting(comp: Component, ctype: str, key: str, kind: str, value: Any,
             raise CircuitFileError(f"{who}: setting '{key}' must be a number.")
 
 
-def _component_from_dict(entry: object, index: int) -> PlacedComponentSpec:
+def _component_from_dict(
+    entry: object,
+    index: int,
+    *,
+    embedded_chips: dict[str, Any] | None = None,
+    chip_library: object | None = None,
+) -> PlacedComponentSpec:
     d = _require_dict(entry, f"Component #{index + 1}")
     ctype = d.get("type")
     if not isinstance(ctype, str) or (
-        ctype != "custom_macro" and ctype not in KNOWN_COMPONENT_TYPES
+        ctype not in ("custom_macro", "custom_chip", "chip_pin")
+        and ctype not in KNOWN_COMPONENT_TYPES
     ):
         raise CircuitFileError(
             f"Component #{index + 1} has an unknown type {ctype!r}. "
@@ -423,6 +483,27 @@ def _component_from_dict(entry: object, index: int) -> PlacedComponentSpec:
             comp = CustomMacroBlock(name.strip(), deserialize_macro_def(macro_payload))
         else:
             comp = create_default_component_model(ctype, name.strip())
+    elif ctype == "custom_chip":
+        settings_dict = _require_dict(d.get("settings", {}), f"{who}: its settings")
+        from circuitsim.components.custom_chip import CustomChip, CustomChipDefinition
+
+        chip_def_payload = settings_dict.get("chip_definition")
+        chip_id = str(settings_dict.get("chip_id", "") or "").strip()
+        defn: CustomChipDefinition | None = None
+        if isinstance(chip_def_payload, dict):
+            defn = CustomChipDefinition.from_dict(chip_def_payload)
+        elif chip_id and embedded_chips and isinstance(embedded_chips.get(chip_id), dict):
+            defn = CustomChipDefinition.from_dict(embedded_chips[chip_id])
+        elif chip_id and chip_library is not None and hasattr(chip_library, "get_chip"):
+            defn = chip_library.get_chip(chip_id)  # type: ignore[attr-defined]
+        elif chip_id:
+            from circuitsim.io.chip_library import get_default_chip_library
+
+            defn = get_default_chip_library().get_chip(chip_id)
+        comp = CustomChip(name.strip(), defn)
+        if defn is None and chip_id:
+            comp.chip_id = chip_id
+            comp.definition.chip_id = chip_id
     else:
         comp = create_default_component_model(ctype, name.strip())
 
@@ -468,6 +549,16 @@ def _component_from_dict(entry: object, index: int) -> PlacedComponentSpec:
     allowed_extra = _EXTRA_SETTINGS.get(ctype, {})
     for key, value in settings.items():
         if ctype == "custom_macro" and key == "macro_payload":
+            continue
+        if ctype == "custom_chip" and key in ("chip_id", "chip_definition"):
+            continue
+        if key == "part_ratings":
+            if isinstance(value, dict) and hasattr(comp, "ratings"):
+                comp.ratings = {
+                    str(rk): float(rv)
+                    for rk, rv in value.items()
+                    if _is_number(rv)
+                }
             continue
         if key not in allowed_extra:
             raise CircuitFileError(f"{who} has an unknown setting '{key}'.")
@@ -532,7 +623,12 @@ def dict_to_document(data: object) -> CircuitDocument:
     wires_raw = _require_list(d.get("wires"), "The wire list")
     junctions_raw = _require_list(d.get("junctions", []), "The junction list")
 
-    placed = [_component_from_dict(e, i) for i, e in enumerate(comps_raw)]
+    raw_chips = d.get("custom_chips")
+    embedded_chips = raw_chips if isinstance(raw_chips, dict) else None
+    placed = [
+        _component_from_dict(e, i, embedded_chips=embedded_chips)
+        for i, e in enumerate(comps_raw)
+    ]
     seen: set[str] = set()
     for spec in placed:
         if spec.component.name in seen:

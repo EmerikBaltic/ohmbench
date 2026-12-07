@@ -11,10 +11,10 @@ if TYPE_CHECKING:
     from circuitsim.app.settings import AppSettings
 
 from PySide6.QtCore import QLineF, QObject, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QUndoStack
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QUndoStack
 from PySide6.QtWidgets import QGraphicsScene, QInputDialog
 
-from circuitsim.app.themes import ThemeMode, get_theme_palette
+from circuitsim.app.themes import ThemeMode, get_theme_palette, resolve_theme_mode
 from circuitsim.components.logic_gate import LogicGate
 from circuitsim.components.power import Fuse
 from circuitsim.components.push_button import PushButton
@@ -29,6 +29,7 @@ from circuitsim.canvas.commands import (
     MoveComponentsCommand,
     MoveJunctionCommand,
     PasteItemsCommand,
+    PackageSelectionAsChipCommand,
     RotateComponentsCommand,
     SetWireGraphCommand,
     ToggleJunctionCommand,
@@ -150,6 +151,8 @@ class CircuitScene(QGraphicsScene):
         self.theme: ThemeMode = theme
         self.settings: AppSettings | None = settings
         self.user_library: object | None = None
+        self.part_database: object | None = None
+        self.chip_library: object | None = None
         self.show_grid: bool = True
         self.undo_stack: QUndoStack = QUndoStack(self)
 
@@ -267,19 +270,20 @@ class CircuitScene(QGraphicsScene):
         """Return True if an interactive wire route is currently in progress."""
         return self._wire_start_pt is not None
 
-    def set_theme(self, theme: ThemeMode) -> None:
-        """Switch canvas and all placed items/wires between Dark and Light themes."""
-        self.theme = theme
+    def set_theme(self, theme: ThemeMode | str) -> None:
+        """Switch canvas and all placed items/wires across all supported themes."""
+        resolved = resolve_theme_mode(theme)
+        self.theme = resolved
         for item in self._placed_items:
-            item.set_theme(theme)
+            item.set_theme(resolved)
         for wire in self._wire_items:
-            wire.set_theme(theme)
+            wire.set_theme(resolved)
         for junc in self._junction_items_by_id.values():
-            junc.set_theme(theme)
+            junc.set_theme(resolved)
         if self._ghost_item is not None:
-            self. _ghost_item.set_theme(theme)
+            self._ghost_item.set_theme(resolved)
         if self._preview_wire_item is not None:
-            self._preview_wire_item.set_theme(theme)
+            self._preview_wire_item.set_theme(resolved)
         self.update()
 
     def set_show_grid(self, visible: bool) -> None:
@@ -287,7 +291,53 @@ class CircuitScene(QGraphicsScene):
         self.show_grid = bool(visible)
         self.update()
 
+    @staticmethod
+    def _parse_partdb_id(component_id: str) -> tuple[str, str] | None:
+        if not component_id.startswith("partdb:"):
+            return None
+        rest = component_id.removeprefix("partdb:")
+        if ":" not in rest:
+            return None
+        ctype, part_number = rest.split(":", 1)
+        ctype = ctype.strip()
+        part_number = part_number.strip()
+        if not ctype or not part_number:
+            return None
+        return (ctype, part_number)
+
+    @staticmethod
+    def _parse_chip_id(component_id: str) -> str | None:
+        if not component_id.startswith("chip:"):
+            return None
+        cid = component_id.removeprefix("chip:").strip()
+        return cid or None
+
+    def _resolve_chip_definition_by_id(self, chip_id: str):
+        from circuitsim.io.chip_library import (
+            CustomChipLibrary,
+            get_default_chip_library,
+        )
+
+        lib = (
+            self.chip_library
+            if isinstance(self.chip_library, CustomChipLibrary)
+            else get_default_chip_library()
+        )
+        defn = lib.get_chip(chip_id)
+        if defn is None:
+            raise ValueError(f"Unknown custom chip {chip_id!r}.")
+        return defn
+
     def _resolve_component_metadata(self, component_id: str) -> SymbolMetadata:
+        chip_id = self._parse_chip_id(component_id)
+        if chip_id is not None:
+            from circuitsim.canvas.symbol_geometry import build_custom_chip_metadata
+
+            return build_custom_chip_metadata(self._resolve_chip_definition_by_id(chip_id))
+        partdb_parsed = self._parse_partdb_id(component_id)
+        if partdb_parsed is not None:
+            ctype, _ = partdb_parsed
+            return self.symbol_library.get_metadata(ctype)
         if component_id.startswith("custom:") and self.user_library is not None:
             part_id = component_id.removeprefix("custom:")
             entry = self.user_library.get_part(part_id)  # type: ignore[attr-defined]
@@ -302,6 +352,32 @@ class CircuitScene(QGraphicsScene):
         return self.symbol_library.get_metadata(component_id)
 
     def _create_model_for_id(self, component_id: str, name: str) -> Component:
+        chip_id = self._parse_chip_id(component_id)
+        if chip_id is not None:
+            from circuitsim.components.custom_chip import CustomChip
+
+            return CustomChip(name, self._resolve_chip_definition_by_id(chip_id))
+        partdb_parsed = self._parse_partdb_id(component_id)
+        if partdb_parsed is not None:
+            ctype, part_number = partdb_parsed
+            comp = create_default_component_model(ctype, name)
+            from circuitsim.components.part_database import (
+                PartDatabase,
+                get_default_part_database,
+            )
+
+            db = (
+                self.part_database
+                if isinstance(self.part_database, PartDatabase)
+                else get_default_part_database()
+            )
+            rec = db.get_part(part_number, ctype)
+            if rec is None:
+                raise ValueError(
+                    f"Unknown part database entry {part_number!r} ({ctype})."
+                )
+            db.apply_part_to_component(comp, rec)
+            return comp
         if component_id.startswith("custom:") and self.user_library is not None:
             part_id = component_id.removeprefix("custom:")
             entry = self.user_library.get_part(part_id)  # type: ignore[attr-defined]
@@ -317,14 +393,21 @@ class CircuitScene(QGraphicsScene):
     ) -> str:
         """Generate the lowest unused sequential designator for the prefix (e.g. 'R1', 'VM1')."""
         canonical_id = component_id
-        if component_id.startswith("custom:") and self.user_library is not None:
-            entry = self.user_library.get_part(component_id.removeprefix("custom:"))  # type: ignore[attr-defined]
-            if entry is not None:
-                canonical_id = (
-                    entry.base_component_type
-                    if entry.base_component_type
-                    else ("custom_macro" if entry.kind == "macro" else component_id)
-                )
+        chip_id = self._parse_chip_id(component_id)
+        if chip_id is not None:
+            canonical_id = "custom_chip"
+        else:
+            partdb_parsed = self._parse_partdb_id(component_id)
+            if partdb_parsed is not None:
+                canonical_id = partdb_parsed[0]
+            elif component_id.startswith("custom:") and self.user_library is not None:
+                entry = self.user_library.get_part(component_id.removeprefix("custom:"))  # type: ignore[attr-defined]
+                if entry is not None:
+                    canonical_id = (
+                        entry.base_component_type
+                        if entry.base_component_type
+                        else ("custom_macro" if entry.kind == "macro" else component_id)
+                    )
         prefix = COMPONENT_PREFIXES.get(canonical_id, canonical_id)
         existing_names = {it.component.name for it in self._placed_items}
         if extra_taken:
@@ -737,9 +820,15 @@ class CircuitScene(QGraphicsScene):
         cx: float,
         cy: float,
         rotation_deg: int = 0,
+        *,
+        metadata_override: SymbolMetadata | None = None,
     ) -> QRectF:
         """Full terminal-to-terminal collision footprint (inset 2 px at tips, >=36 px thick)."""
-        meta = self._resolve_component_metadata(component_id)
+        meta = (
+            metadata_override
+            if metadata_override is not None
+            else self._resolve_component_metadata(component_id)
+        )
         raw_w, raw_h = meta.pixel_size
         rw = max(36.0, float(raw_w) - 4.0)
         rh = max(36.0, float(raw_h) - 4.0)
@@ -796,6 +885,7 @@ class CircuitScene(QGraphicsScene):
                 existing.pos().x(),
                 existing.pos().y(),
                 existing.rotation_deg,
+                metadata_override=existing.metadata,
             )
             other_terms = existing.terminal_scene_positions_px()
             if cand.intersects(other):
@@ -3723,7 +3813,13 @@ class CircuitScene(QGraphicsScene):
         else:
             was_blown = getattr(comp, "is_blown", False) if isinstance(comp, Fuse) else False
             old_max_i = comp.max_current if isinstance(comp, Fuse) else 0.0
-            for k, raw_val in new_params.items():
+            pre_model_name = getattr(comp, "model_name", None) if hasattr(comp, "model_name") else None
+            ordered_items = [
+                pair for pair in new_params.items() if pair[0] != "model_name"
+            ]
+            if "model_name" in new_params:
+                ordered_items.append(("model_name", new_params["model_name"]))
+            for k, raw_val in ordered_items:
                 if k in param_keys:
                     old_params[k] = comp.get_parameter_value(k)
                     parsed_new[k] = comp.set_parameter_value(k, raw_val)  # type: ignore[arg-type]
@@ -3731,6 +3827,8 @@ class CircuitScene(QGraphicsScene):
                 elif hasattr(comp, k):
                     old_params[k] = getattr(comp, k)
                     parsed_new[k] = coerce_component_parameter_value(comp, k, raw_val)
+            if pre_model_name is not None and "model_name" not in new_params:
+                comp.model_name = pre_model_name  # type: ignore[attr-defined]
             if isinstance(comp, Fuse):
                 comp.is_blown = bool(was_blown)
                 comp.max_current = old_max_i
@@ -4232,12 +4330,97 @@ class CircuitScene(QGraphicsScene):
         """Return the live tooltip for a component item based on current simulation state."""
         return item.get_live_tooltip(is_running=self.is_simulation_running)
 
+    def package_selection_as_custom_chip(
+        self,
+        plan: object,
+        *,
+        chip_library: object | None = None,
+    ) -> ComponentItem:
+        """Execute an `ExtractedChipPlan` atomically on the scene via `QUndoStack`."""
+        from circuitsim.components.custom_chip import CustomChip
+        from circuitsim.engine.subcircuit_extractor import (
+            ExtractedChipPlan,
+            build_replacement_wire_graph,
+        )
+
+        if not isinstance(plan, ExtractedChipPlan):
+            raise TypeError("Expected ExtractedChipPlan.")
+
+        target_lib = chip_library if chip_library is not None else self.chip_library
+        if target_lib is not None and hasattr(target_lib, "save_user_chip"):
+            target_lib.save_user_chip(plan.definition)  # type: ignore[attr-defined]
+
+        by_name = {it.component.name: it for it in self._placed_items}
+        removed_items = [
+            by_name[name] for name in plan.removed_designators if name in by_name
+        ]
+        chip_name = self.next_component_name(
+            "custom_chip", extra_taken={it.component.name for it in self._placed_items}
+        )
+        chip_model = CustomChip(chip_name, plan.definition)
+        chip_item = ComponentItem(
+            chip_model, self.symbol_library, theme=self.theme
+        )
+        chip_item.set_snapped_pos(float(plan.center_px[0]), float(plan.center_px[1]))
+
+        removed_junc_pts = [
+            j.pos
+            for j in self._wire_graph.junctions
+            if j.id in plan.internal_junction_ids
+        ]
+        new_graph = build_replacement_wire_graph(
+            self._wire_graph, plan, chip_model.name
+        )
+        cmd = PackageSelectionAsChipCommand(
+            self,
+            removed_items,
+            chip_item,
+            old_graph=self._wire_graph,
+            new_graph=new_graph,
+            removed_junctions=removed_junc_pts,
+            description=f"Package {plan.definition.name}",
+        )
+        self.undo_stack.push(cmd)
+        self.circuit_modified.emit()
+        self.status_notice.emit(
+            f"Packaged selection into custom chip '{plan.definition.name}' ({chip_model.name})."
+        )
+        return chip_item
+
+    def update_custom_chip_instances(self, defn: object) -> int:
+        """Refresh all placed `CustomChip` items matching `defn.chip_id`."""
+        from circuitsim.canvas.symbol_geometry import build_custom_chip_metadata
+        from circuitsim.components.custom_chip import CustomChip, CustomChipDefinition
+
+        if not isinstance(defn, CustomChipDefinition):
+            return 0
+        updated = 0
+        for item in self._placed_items:
+            if isinstance(item.component, CustomChip) and item.component.chip_id == defn.chip_id:
+                item.component.apply_definition(defn)
+                item.metadata = build_custom_chip_metadata(item.component.definition)
+                item.prepareGeometryChange()
+                item.setToolTip(item.get_live_tooltip(is_running=self.is_simulation_running))
+                item.update()
+                updated += 1
+        if updated > 0:
+            self.refresh_connectivity_visuals()
+            self.circuit_modified.emit()
+        return updated
+
     def get_terminal_tooltip(self, item: ComponentItem, terminal_name: str) -> str:
         """Return the live tooltip for a component terminal (terminal name, net name, node voltage)."""
+        from circuitsim.components.custom_chip import CustomChip
+
         conn = self.extract_connectivity_result()
         net_name = conn.component_nodes.get(item.component.name, {}).get(terminal_name, "--")
+        term_display = terminal_name
+        if isinstance(item.component, CustomChip):
+            spec = item.component.definition.pin_by_number(terminal_name)
+            if spec is not None:
+                term_display = f"Pin {spec.pin_number} ({spec.name})"
         lines = [
-            f"Terminal: {terminal_name}",
+            f"Terminal: {term_display}",
             f"Net: {net_name}",
         ]
         if self.is_simulation_running and self.latest_node_voltages and net_name in self.latest_node_voltages:
@@ -4452,7 +4635,7 @@ class CircuitScene(QGraphicsScene):
     # ------------------------------------------------------------------
 
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
-        """Draw the themed canvas background and 20 px minor / 100 px major grid."""
+        """Draw themed canvas background and zoom-aware two-tier engineering grid."""
         palette = get_theme_palette(self.theme)
         bg_override = getattr(self, "_export_bg_override", None)
         painter.fillRect(
@@ -4463,6 +4646,11 @@ class CircuitScene(QGraphicsScene):
         if not self.show_grid:
             return
 
+        t = painter.worldTransform()
+        scale = math.hypot(t.m11(), t.m12())
+        if scale <= 1e-6:
+            scale = 1.0
+
         minor_step = GRID_PITCH_PX
         major_step = GRID_PITCH_PX * 5
 
@@ -4471,35 +4659,91 @@ class CircuitScene(QGraphicsScene):
         top = int(math.floor(rect.top() / minor_step) * minor_step)
         bottom = int(math.ceil(rect.bottom() / minor_step) * minor_step)
 
-        minor_lines: list[QLineF] = []
-        major_lines: list[QLineF] = []
-
-        for x in range(left, right + minor_step, minor_step):
-            line = QLineF(float(x), rect.top(), float(x), rect.bottom())
-            if x % major_step == 0:
-                major_lines.append(line)
-            else:
-                minor_lines.append(line)
-
-        for y in range(top, bottom + minor_step, minor_step):
-            line = QLineF(rect.left(), float(y), rect.right(), float(y))
-            if y % major_step == 0:
-                major_lines.append(line)
-            else:
-                minor_lines.append(line)
-
         painter.save()
-        painter.setPen(QPen(QColor(palette.grid_minor), 1.0))
-        painter.drawLines(minor_lines)
+        grid_style = palette.grid_style
 
-        painter.setPen(QPen(QColor(palette.grid_major), 1.0))
-        painter.drawLines(major_lines)
+        if grid_style == "ltspice_dots":
+            if scale >= 0.45:
+                xs = range(left, right + minor_step, minor_step)
+                ys = range(top, bottom + minor_step, minor_step)
+                if len(xs) * len(ys) <= 60000:
+                    minor_pts: list[QPointF] = []
+                    major_pts: list[QPointF] = []
+                    for x in xs:
+                        is_mx = x % major_step == 0
+                        fx = float(x)
+                        for y in ys:
+                            if is_mx and (y % major_step == 0):
+                                major_pts.append(QPointF(fx, float(y)))
+                            else:
+                                minor_pts.append(QPointF(fx, float(y)))
+                    if minor_pts:
+                        m_pen = QPen(QColor(palette.grid_minor), 1.4)
+                        m_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                        m_pen.setCosmetic(True)
+                        painter.setPen(m_pen)
+                        painter.drawPoints(minor_pts)
+                    if major_pts:
+                        M_pen = QPen(QColor(palette.grid_major), 2.1)
+                        M_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                        M_pen.setCosmetic(True)
+                        painter.setPen(M_pen)
+                        painter.drawPoints(major_pts)
+        else:
+            # Modern engineering two-tier grid: major 100px hairline lines + zoom-faded 20px minor dots
+            m_left = int(math.floor(rect.left() / major_step) * major_step)
+            m_right = int(math.ceil(rect.right() / major_step) * major_step)
+            m_top = int(math.floor(rect.top() / major_step) * major_step)
+            m_bottom = int(math.ceil(rect.bottom() / major_step) * major_step)
 
-        # Subtle origin cross at (0, 0)
-        origin_pen = QPen(QColor(palette.grid_origin), 1.2)
-        painter.setPen(origin_pen)
-        painter.drawLine(QLineF(-10.0, 0.0, 10.0, 0.0))
-        painter.drawLine(QLineF(0.0, -10.0, 0.0, 10.0))
+            major_lines: list[QLineF] = []
+            for x in range(m_left, m_right + major_step, major_step):
+                major_lines.append(QLineF(float(x), rect.top(), float(x), rect.bottom()))
+            for y in range(m_top, m_bottom + major_step, major_step):
+                major_lines.append(QLineF(rect.left(), float(y), rect.right(), float(y)))
+            if major_lines:
+                maj_pen = QPen(QColor(palette.grid_major), 0.8)
+                maj_pen.setCosmetic(True)
+                painter.setPen(maj_pen)
+                painter.drawLines(major_lines)
+
+            if scale >= 0.55:
+                xs = range(left, right + minor_step, minor_step)
+                ys = range(top, bottom + minor_step, minor_step)
+                if len(xs) * len(ys) <= 60000:
+                    alpha_factor = min(
+                        1.0, max(0.25, (scale - 0.55) / 0.30 * 0.75 + 0.25)
+                    )
+                    minor_c = QColor(palette.grid_minor)
+                    minor_c.setAlphaF(minor_c.alphaF() * alpha_factor)
+                    dot_pen = QPen(minor_c, 1.35)
+                    dot_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                    dot_pen.setCosmetic(True)
+                    minor_pts = [
+                        QPointF(float(x), float(y))
+                        for x in xs
+                        for y in ys
+                        if (x % major_step != 0) and (y % major_step != 0)
+                    ]
+                    if minor_pts:
+                        painter.setPen(dot_pen)
+                        painter.drawPoints(minor_pts)
+
+        # Muted dashed low-opacity origin reticle at (0, 0)
+        if rect.intersects(QRectF(-32.0, -32.0, 64.0, 64.0)):
+            orig_c = QColor(palette.origin_cross)
+            orig_c.setAlpha(105)
+            orig_pen = QPen(orig_c, 1.0, Qt.PenStyle.DashLine)
+            orig_pen.setCosmetic(True)
+            painter.setPen(orig_pen)
+            painter.drawLine(QLineF(-22.0, 0.0, 22.0, 0.0))
+            painter.drawLine(QLineF(0.0, -22.0, 0.0, 22.0))
+            if scale >= 0.45:
+                f = QFont("Segoe UI")
+                f.setPointSize(7)
+                painter.setFont(f)
+                painter.drawText(QPointF(5.0, -4.0), "0,0")
+
         painter.restore()
 
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
@@ -4514,7 +4758,7 @@ class CircuitScene(QGraphicsScene):
                 (int(round(j.pos().x())), int(round(j.pos().y())))
                 for j in self._junction_items_by_id.values()
             }
-            junc_color = QColor(palette.symbol_stroke)
+            junc_color = QColor(palette.wire_junction)
             painter.setPen(QPen(junc_color, 1.2))
             painter.setBrush(QBrush(junc_color))
             for jx, jy in self._active_junction_dots:
