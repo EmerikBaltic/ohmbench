@@ -517,3 +517,179 @@ def test_r3_dual_engine_routing_auto_elevation_and_ui_selector(
         win._is_closing = True
         win.close()
         qapp.processEvents()
+
+
+def test_r4_spice_subckt_parser_encryption_guard_and_importer_dialog(
+    qapp: QApplication,
+    isolated_user_data_dir: Path,
+) -> None:
+    """R4: Verify vendor .SUBCKT parser, PARAMS/helper bundling, encryption guard, dialog save, and SPICE export."""
+    from circuitsim.components import CustomChip, DCVoltageSource, Ground, Resistor
+    from circuitsim.dialogs.spice_subckt_dialog import ImportSpiceSubcktDialog
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.engine.ngspice_netlist import run_ngspice_op
+    from circuitsim.io.chip_library import CustomChipLibrary
+    from circuitsim.io.spice_export import export_to_spice_netlist
+    from circuitsim.io.spice_subckt_importer import (
+        EncryptedSpiceSubcktError,
+        parse_spice_subcircuits,
+        subckt_to_custom_chip_definition,
+    )
+
+    _ = (qapp, isolated_user_data_dir)
+
+    vendor_lib = """
+* Vendor dual-stage attenuator macromodel library
+* connections: input, ground, output
+.MODEL DCLAMP D (IS=1e-12 RS=1)
+.SUBCKT VDIV_HELPER a b
+Rhlp a b 10k
+.ENDS VDIV_HELPER
+
+* connections: IN, GND, OUT
+.SUBCKT VATTEN2 1 2 3 PARAMS: SCALE=0.5
++ ; inline comment on continuation
+Rtop 1 n_mid 10k
+Xbot n_mid 2 VDIV_HELPER
+Ebuf 3 2 VALUE = { V(n_mid, 2) * (1.0 / (SCALE + 0.5)) }
+Dlim n_mid 3 DCLAMP
+.ENDS VATTEN2
+"""
+    parsed = parse_spice_subcircuits(vendor_lib)
+    names = [p.name for p in parsed]
+    assert "VATTEN2" in names
+    vatten = [p for p in parsed if p.name == "VATTEN2"][0]
+    assert vatten.pins == ["1", "2", "3"]
+    assert vatten.pin_descriptions["1"] == "IN"
+    assert vatten.pin_descriptions["2"] == "GND"
+    assert vatten.pin_descriptions["3"] == "OUT"
+    assert "VDIV_HELPER" in vatten.body_text
+    assert ".MODEL DCLAMP" in vatten.body_text
+    assert "SCALE" in vatten.params
+
+    # Encryption guard on vendor encrypted models
+    for enc_payload in (
+        "*ENCRYPTED\n.SUBCKT SECRET_IC 1 2 3\n* binary\n.ENDS",
+        ".PROT FREELIB\n* proprietary block\n.UNPROT",
+        "* $CDNENCSTART\n.SUBCKT ENC_OPA 1 2 3 4 5\n.ENDS",
+    ):
+        with pytest.raises(EncryptedSpiceSubcktError, match="Encrypted proprietary SPICE models"):
+            parse_spice_subcircuits(enc_payload)
+
+    # Programmatic ImportSpiceSubcktDialog test + persistence + SPICE export
+    lib = CustomChipLibrary()
+    dlg = ImportSpiceSubcktDialog(chip_library=lib)
+    try:
+        assert dlg.set_spice_text("*ENCRYPTED\n.SUBCKT LOCKED 1 2\n.ENDS") is False
+        assert "Encrypted proprietary" in dlg.last_error
+        assert not dlg.btn_save.isEnabled()
+
+        simple_sub = """
+* Dual-resistor precision gain divider (IN, GND, OUT)
+.SUBCKT PRECDIV IN GND OUT
+R1 IN OUT 10k
+R2 OUT GND 10k
+.ENDS PRECDIV
+"""
+        assert dlg.set_spice_text(simple_sub) is True
+        assert dlg.btn_save.isEnabled()
+        saved = dlg.save_to_library()
+        assert saved is not None
+        assert saved.backend == "spice_subckt"
+        assert saved.spice_subckt_name == "PRECDIV"
+        reloaded = CustomChipLibrary().get_chip(saved.chip_id)
+        assert reloaded is not None
+        assert reloaded.backend == "spice_subckt"
+        assert reloaded.spice_pin_order == ["IN", "GND", "OUT"]
+
+        c = Circuit()
+        c.add(Ground("GND", "0"))
+        c.add(DCVoltageSource("V1", "vin", "0", voltage=8.0))
+        c.add(CustomChip("U1", reloaded, nodes=("vin", "0", "vout")))
+        c.add(Resistor("RL", "vout", "0", resistance=100_000.0))
+
+        exported = export_to_spice_netlist(c)
+        assert ".SUBCKT PRECDIV IN GND OUT" in exported
+        assert "XU1 vin 0 vout PRECDIV" in exported
+
+        op = run_ngspice_op(c)
+        assert abs(op.node_voltages["vout"] - (8.0 * (10_000.0 / 1.1) / (10_000.0 + 10_000.0 / 1.1))) < 0.05
+    finally:
+        dlg.close()
+
+    # Check direct helper defaults too
+    defn_direct = subckt_to_custom_chip_definition(vatten)
+    assert defn_direct.backend == "spice_subckt"
+    assert len(defn_direct.pins) == 3
+
+
+def test_r4_builtin_spice_macromodel_chips_simulate_real_physics(
+    isolated_user_data_dir: Path,
+) -> None:
+    """R4: Verify LM358_SPICE, LM7805_SPICE, and IRFZ44N_SPICE grid-snap geometry & live ngspice physics."""
+    from circuitsim.canvas.symbol_geometry import build_custom_chip_metadata
+    from circuitsim.components import CustomChip, DCVoltageSource, Ground, Resistor
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.engine.ngspice_netlist import run_ngspice_op
+    from circuitsim.io.chip_library import CustomChipLibrary
+
+    _ = isolated_user_data_dir
+    lib = CustomChipLibrary()
+
+    for cid in ("lm358_spice_5pin", "lm7805_spice_3pin", "irfz44n_spice_3pin"):
+        defn = lib.get_chip(cid)
+        assert defn is not None, f"Missing built-in SPICE chip {cid}"
+        assert defn.backend == "spice_subckt"
+        meta = build_custom_chip_metadata(defn)
+        for term in meta.terminals:
+            assert term.local_px[0] % 20 == 0
+            assert term.local_px[1] % 20 == 0
+
+    # 1. LM358_SPICE in non-inverting gain-of-2 (Vin = 2.0 V => Vout ≈ 4.0 V)
+    lm358 = lib.get_chip("lm358_spice_5pin")
+    assert lm358 is not None
+    c_opamp = Circuit()
+    c_opamp.add(Ground("GND", "0"))
+    c_opamp.add(DCVoltageSource("VCC", "vcc", "0", voltage=12.0))
+    c_opamp.add(DCVoltageSource("VIN", "vin", "0", voltage=2.0))
+    # Pins: [IN+, IN-, V+, V-, OUT]
+    c_opamp.add(CustomChip("U1", lm358, nodes=("vin", "vfb", "vcc", "0", "vout")))
+    c_opamp.add(Resistor("RF", "vout", "vfb", resistance=10_000.0))
+    c_opamp.add(Resistor("RG", "vfb", "0", resistance=10_000.0))
+    c_opamp.add(Resistor("RL", "vout", "0", resistance=10_000.0))
+    op_lm358 = run_ngspice_op(c_opamp)
+    assert abs(op_lm358.node_voltages["vout"] - 4.0) < 0.05
+
+    # 2. LM7805_SPICE +5V regulator: Vin=12V -> ~5.0V; Vin=6V (dropout) -> <4.5V
+    lm7805 = lib.get_chip("lm7805_spice_3pin")
+    assert lm7805 is not None
+    for vin_val, check_fn in (
+        (12.0, lambda vout: abs(vout - 5.0) < 0.05),
+        (6.0, lambda vout: 3.5 < vout < 4.5),
+    ):
+        c_reg = Circuit()
+        c_reg.add(Ground("GND", "0"))
+        c_reg.add(DCVoltageSource("VIN", "vin", "0", voltage=vin_val))
+        # Pins: [IN, GND, OUT]
+        c_reg.add(CustomChip("U1", lm7805, nodes=("vin", "0", "vout")))
+        c_reg.add(Resistor("RL", "vout", "0", resistance=100.0))
+        op_reg = run_ngspice_op(c_reg)
+        assert check_fn(op_reg.node_voltages["vout"]), f"Vin={vin_val} -> Vout={op_reg.node_voltages['vout']}"
+
+    # 3. IRFZ44N_SPICE low-side NMOS switch (12V drain supply, 100 ohm load)
+    irfz = lib.get_chip("irfz44n_spice_3pin")
+    assert irfz is not None
+    for vgs_val, expected_on in ((0.0, False), (10.0, True)):
+        c_fet = Circuit()
+        c_fet.add(Ground("GND", "0"))
+        c_fet.add(DCVoltageSource("VDD", "vdd", "0", voltage=12.0))
+        c_fet.add(DCVoltageSource("VGS", "vgate", "0", voltage=vgs_val))
+        c_fet.add(Resistor("RD", "vdd", "vdrain", resistance=100.0))
+        # Pins: [D, G, S]
+        c_fet.add(CustomChip("Q1", irfz, nodes=("vdrain", "vgate", "0")))
+        op_fet = run_ngspice_op(c_fet)
+        vd = op_fet.node_voltages["vdrain"]
+        if expected_on:
+            assert vd < 0.2, f"Expected IRFZ44N ON at Vgs={vgs_val}V, got Vd={vd}"
+        else:
+            assert vd > 11.9, f"Expected IRFZ44N OFF at Vgs={vgs_val}V, got Vd={vd}"

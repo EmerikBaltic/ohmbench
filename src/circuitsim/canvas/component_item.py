@@ -1744,6 +1744,16 @@ class ComponentItem(QGraphicsObject):
             int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap),
             chip.definition.name,
         )
+        if getattr(chip.definition, "backend", "ohmbench") == "spice_subckt":
+            b_font = QFont("Segoe UI", 5)
+            b_font.setBold(True)
+            painter.setFont(b_font)
+            painter.setPen(QColor(theme_pal.accent))
+            painter.drawText(
+                QRectF(bx + 10.0, by + bh - 12.0, max(20.0, bw - 20.0), 10.0),
+                int(Qt.AlignmentFlag.AlignCenter),
+                "SPICE",
+            )
         painter.restore()
 
     def paint(

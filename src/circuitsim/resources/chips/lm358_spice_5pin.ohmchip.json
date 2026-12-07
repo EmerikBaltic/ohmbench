@@ -1,0 +1,20 @@
+{
+  "format": "ohmbench_custom_chip",
+  "schema_version": 1,
+  "chip_id": "lm358_spice_5pin",
+  "name": "LM358_SPICE",
+  "description": "LM358 single-supply dual-rail behavioral SPICE macromodel (real GBW ~1 MHz, output saturation & 2M input impedance)",
+  "package_style": "custom",
+  "backend": "spice_subckt",
+  "spice_subckt_name": "LM358_SPICE",
+  "spice_pin_order": ["INP", "INN", "VCC", "VEE", "OUT"],
+  "spice_subckt_text": ".SUBCKT LM358_SPICE INP INN VCC VEE OUT\nRinp INP n_mid 2MEG\nRinn INN n_mid 2MEG\nB_mid n_mid 0 V = 0.5 * (V(VCC) + V(VEE))\nRmid_gnd n_mid 0 100MEG\nGvcc VCC VEE VALUE = { 0.5m }\nG_diff 0 n_pole VALUE = { V(INP) - V(INN) }\nR_pole n_pole 0 100k\nC_pole n_pole 0 159.15n\nB_clamp n_int 0 V = 0.5 * ((V(VCC) - 1.4) + (V(VEE) + 0.02)) + 0.5 * ((V(VCC) - 1.4) - (V(VEE) + 0.02)) * tanh((V(n_pole) - 0.5 * ((V(VCC) - 1.4) + (V(VEE) + 0.02))) / (0.5 * abs((V(VCC) - 1.4) - (V(VEE) + 0.02)) + 1e-3))\nRout n_int OUT 50\nRpin_gnd OUT 0 100MEG\n.ENDS LM358_SPICE",
+  "pins": [
+    {"pin_number": 1, "name": "IN+", "side": "left", "order": 0},
+    {"pin_number": 2, "name": "IN-", "side": "left", "order": 1},
+    {"pin_number": 3, "name": "V+", "side": "top", "order": 0},
+    {"pin_number": 4, "name": "V-", "side": "bottom", "order": 0},
+    {"pin_number": 5, "name": "OUT", "side": "right", "order": 0}
+  ],
+  "internal_circuit": {}
+}

@@ -1,0 +1,18 @@
+{
+  "format": "ohmbench_custom_chip",
+  "schema_version": 1,
+  "chip_id": "lm7805_spice_3pin",
+  "name": "LM7805_SPICE",
+  "description": "LM7805 +5 V fixed linear voltage regulator SPICE macromodel (~2 V dropout, 50 mohm output impedance, ~4.5 mA quiescent current)",
+  "package_style": "custom",
+  "backend": "spice_subckt",
+  "spice_subckt_name": "LM7805_SPICE",
+  "spice_pin_order": ["IN", "GND", "OUT"],
+  "spice_subckt_text": ".SUBCKT LM7805_SPICE IN GND OUT\nRin IN GND 100k\nBq GND IN I = -4.5m * (0.5 + 0.5 * tanh((V(IN, GND) - 2.0) / 0.25))\nB_reg n_reg GND V = 0.5 * (0.5 * ((V(IN, GND) - 2.0) + 5.0 - sqrt(((V(IN, GND) - 2.0) - 5.0)*((V(IN, GND) - 2.0) - 5.0) + 1e-4)) + sqrt((0.5 * ((V(IN, GND) - 2.0) + 5.0 - sqrt(((V(IN, GND) - 2.0) - 5.0)*((V(IN, GND) - 2.0) - 5.0) + 1e-4)))^2 + 1e-4))\nRout n_reg OUT 0.05\nCout OUT GND 100n\n.ENDS LM7805_SPICE",
+  "pins": [
+    {"pin_number": 1, "name": "IN", "side": "left", "order": 0},
+    {"pin_number": 2, "name": "GND", "side": "bottom", "order": 0},
+    {"pin_number": 3, "name": "OUT", "side": "right", "order": 0}
+  ],
+  "internal_circuit": {}
+}

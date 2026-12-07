@@ -782,6 +782,10 @@ class MainWindow(QMainWindow):
         self.act_import_custom_chip.triggered.connect(self._on_import_custom_chip)
         self.place_menu.addAction(self.act_import_custom_chip)
 
+        self.act_import_spice_subckt = QAction("Import SPICE .S&UBCKT Chip...", self)
+        self.act_import_spice_subckt.triggered.connect(lambda _c=False: self.open_import_spice_subckt_dialog())
+        self.place_menu.addAction(self.act_import_spice_subckt)
+
         self.act_export_custom_chip = QAction("E&xport Custom Chip...", self)
         self.act_export_custom_chip.triggered.connect(
             lambda _c=False: self._on_export_custom_chip(None)
@@ -1202,6 +1206,9 @@ class MainWindow(QMainWindow):
         )
         self.palette_widget.import_custom_chip_requested.connect(
             self._on_import_custom_chip
+        )
+        self.palette_widget.import_spice_subckt_requested.connect(
+            lambda: self.open_import_spice_subckt_dialog()
         )
         self.palette_widget.delete_custom_chip_requested.connect(
             self._on_delete_custom_chip
@@ -3021,6 +3028,7 @@ class MainWindow(QMainWindow):
             part_database=self.part_database,
             initial_component_type=comp.component_type,
             lock_component_type=True,
+            chip_library=self.chip_library,
             parent=self,
         )
         if hasattr(comp, "model_name") and getattr(comp, "model_name", ""):
@@ -3201,12 +3209,14 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QDialog
         from circuitsim.dialogs.part_picker_dialog import PickPartDialog
 
-        dlg = PickPartDialog(part_database=self.part_database, parent=self)
+        dlg = PickPartDialog(part_database=self.part_database, chip_library=self.chip_library, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             rec = dlg.selected_part()
             if rec is not None:
                 token = f"partdb:{rec.component_type}:{rec.part_number}"
                 self.circuit_view.start_component_placement(token)
+        if dlg.imported_subckt_chip is not None:
+            self.palette_widget.refresh_custom_chips()
 
     def _update_chip_edit_banner(self, defn: object) -> None:
         name = str(getattr(defn, "name", "Custom IC"))
@@ -3628,6 +3638,40 @@ class MainWindow(QMainWindow):
         self._restore_parent_after_chip_edit(snapshot)
         self.statusBar().showMessage("Canceled custom chip edits.", 3000)
 
+    def open_import_spice_subckt_dialog(self, initial_definition: object | None = None) -> None:
+        from PySide6.QtWidgets import QDialog
+        from circuitsim.components.custom_chip import CustomChip, CustomChipDefinition
+        from circuitsim.dialogs.spice_subckt_dialog import ImportSpiceSubcktDialog
+
+        init_def = (
+            initial_definition
+            if isinstance(initial_definition, CustomChipDefinition)
+            else None
+        )
+        dlg = ImportSpiceSubcktDialog(
+            self.chip_library,
+            initial_definition=init_def,
+            theme=self.current_theme,
+            parent=self,
+        )
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        defn = dlg.saved_definition()
+        if defn is None:
+            return
+        self.palette_widget.refresh_custom_chips()
+        for item in self.circuit_scene.items():
+            if isinstance(item, ComponentItem) and isinstance(item.component, CustomChip):
+                if item.component.chip_id == defn.chip_id:
+                    item.component.definition = defn
+                    item.update()
+        self.statusBar().showMessage(
+            f"Saved SPICE .SUBCKT chip '{defn.name}' ({len(defn.pins)} pins).",
+            4000,
+        )
+        if init_def is None:
+            self.circuit_view.start_component_placement(f"chip:{defn.chip_id}")
+
     def _on_edit_selected_chip_internals(self) -> None:
         from circuitsim.components.custom_chip import CustomChip
 
@@ -3637,12 +3681,19 @@ class MainWindow(QMainWindow):
         ]
         if len(sel) == 1:
             assert isinstance(sel[0].component, CustomChip)
-            self.enter_chip_edit_mode(sel[0].component.definition)
+            defn = sel[0].component.definition
+            if getattr(defn, "backend", "ohmbench") == "spice_subckt":
+                self.open_import_spice_subckt_dialog(initial_definition=defn)
+            else:
+                self.enter_chip_edit_mode(defn)
 
     def _on_edit_custom_chip_by_id(self, chip_id: str) -> None:
         defn = self.chip_library.get_chip(chip_id)
         if defn is not None:
-            self.enter_chip_edit_mode(defn)
+            if getattr(defn, "backend", "ohmbench") == "spice_subckt":
+                self.open_import_spice_subckt_dialog(initial_definition=defn)
+            else:
+                self.enter_chip_edit_mode(defn)
 
     def _on_duplicate_custom_chip(self, chip_id: str) -> None:
         import copy
