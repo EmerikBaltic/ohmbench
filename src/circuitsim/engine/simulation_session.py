@@ -534,6 +534,9 @@ class SimulationSession:
         if mode == SolverEngineMode.OHMBENCH_LIVE:
             return ("ohmbench_live", "Live MNA", [])
 
+        if mode == SolverEngineMode.AUTO and not req_ng:
+            return ("ohmbench_live", "Live MNA", [])
+
         avail = is_ngspice_available()
         if mode == SolverEngineMode.AUTO:
             if req_ng:

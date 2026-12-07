@@ -2127,7 +2127,7 @@ class MainWindow(QMainWindow):
 
         self.refresh_diagnostics_display(frame.diagnostics)
         frame_eng_lbl = str(getattr(frame, "engine_label", "") or "").strip()
-        if frame_eng_lbl:
+        if frame_eng_lbl and frame_eng_lbl != getattr(self, "_active_engine_label", None):
             self._update_status_engine_label(frame_eng_lbl)
         if self.instruments_dialog is not None:
             self.instruments_dialog.on_simulation_frame(frame)  # type: ignore[attr-defined]
@@ -2713,7 +2713,9 @@ class MainWindow(QMainWindow):
                 label_txt = "Live MNA"
 
         self._active_engine_label = label_txt
-        self.status_engine.setText(f"Engine: {label_txt}")
+        new_txt = f"Engine: {label_txt}"
+        if self.status_engine.text() != new_txt:
+            self.status_engine.setText(new_txt)
         if info.available:
             cm_str = ", ".join(info.loaded_codemodels) or "none"
             tip = (
@@ -2723,7 +2725,8 @@ class MainWindow(QMainWindow):
             )
         else:
             tip = f"Active Mode: {self.engine_mode.value}\nlibngspice: unavailable ({info.error})"
-        self.status_engine.setToolTip(tip)
+        if self.status_engine.toolTip() != tip:
+            self.status_engine.setToolTip(tip)
 
     def _on_theme_combo_changed(self, _index: int) -> None:
         if not hasattr(self, "theme_combo"):

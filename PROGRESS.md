@@ -800,7 +800,7 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `R3` | Dual-engine `SimulationSession` (`auto`/`ohmbench_live`/`ngspice`), windowed DSO burst streaming, AC Bode integration, & Command-Bar Engine Picker | `[x]` | Done (`12 passed in 5.13s` across `test_r_ngspice_and_subckt` & `test_p_ui_themes_and_fluidity`; `SolverEngineMode` `auto`/`live`/`ngspice`, DSO burst streaming, AC routing, Command-Bar `EngineModeCombo` & `status_engine` badge) |
 | `R4` | Vendor `.SUBCKT` parser (`spice_subckt_importer.py`), `ImportSpiceSubcktDialog` (`spice_subckt_dialog.py`), & 3 verified SPICE macromodel chips (`LM358_SPICE`, `LM7805_SPICE`, `IRFZ44N_SPICE`) | `[x]` | Done (`13 passed in 19.26s` across `test_r_ngspice_and_subckt` & `test_paint_safety_and_theme_palette`; parser/encryption guard, `ImportSpiceSubcktDialog`, `spice_export`, palette/inspector/badge wiring, & live physics on LM358/LM7805/IRFZ44N) |
 | `R5` | Plain-English SPICE error translator (`ngspice_diagnostics.py`), Problems dock wiring & conditional PyInstaller `ngspice` bundling (`ohmbench.spec`) | `[x]` | Done (`8 passed in 2.39s` in `tests/test_r_ngspice_and_subckt.py`; maps singular/floating nodes, loops, timestep, DC convergence, & missing subckts to `ProblemDiagnostic`, verified in `ProblemsDock` + `ohmbench.spec`) |
-| `GATE R` | Phase R verification batches, Qt-free core audit, `PROGRESS.md` finalization & `checkpoint/R-done` tag | `[ ]` | Pending |
+| `GATE R` | Phase R verification batches, Qt-free core audit, `PROGRESS.md` finalization & `checkpoint/R-done` tag | `[x]` | Done (`20 passed in 6.41s` + `25 passed in 22.60s` + `75 passed in 20.99s` = `120 passed`, 0 Qt imports in `components`/`engine`/`scope`/`io`/`wiring`, tagged `checkpoint/R-done`) |
 
 
 

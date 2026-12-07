@@ -634,30 +634,35 @@ def get_ngspice_driver() -> NgspiceDriver:
         return _SINGLETON_DRIVER
 
 
+_CACHED_INFO_ENV: str | None = None
+_CACHED_INFO: NgspiceRuntimeInfo | None = None
+
+
 def is_ngspice_available() -> bool:
     """Return True if `libngspice` can be located and loaded cleanly."""
-    lib_path = find_ngspice_library()
-    if lib_path is None:
-        return False
-    try:
-        get_ngspice_driver()
-        return True
-    except NgspiceUnavailableError:
-        return False
+    return get_ngspice_info().available
 
 
 def get_ngspice_info() -> NgspiceRuntimeInfo:
-    """Return discovery and runtime metadata for `libngspice`."""
+    """Return discovery and runtime metadata for `libngspice` (cached by env override)."""
+    global _CACHED_INFO_ENV, _CACHED_INFO
+    env_key = os.environ.get("OHMBENCH_NGSPICE_DLL", "").strip()
+    if _CACHED_INFO is not None and _CACHED_INFO_ENV == env_key:
+        return _CACHED_INFO
+
     lib_path = find_ngspice_library()
     if lib_path is None:
-        return NgspiceRuntimeInfo(
+        info = NgspiceRuntimeInfo(
             available=False,
             library_path=None,
             error="ngspice shared library was not found.",
         )
+        _CACHED_INFO_ENV = env_key
+        _CACHED_INFO = info
+        return info
     try:
         drv = get_ngspice_driver()
-        return NgspiceRuntimeInfo(
+        info = NgspiceRuntimeInfo(
             available=True,
             library_path=drv.library_path,
             version=drv.version,
@@ -665,8 +670,11 @@ def get_ngspice_info() -> NgspiceRuntimeInfo:
             loaded_codemodels=drv.loaded_codemodels,
         )
     except NgspiceUnavailableError as exc:
-        return NgspiceRuntimeInfo(
+        info = NgspiceRuntimeInfo(
             available=False,
             library_path=lib_path,
             error=str(exc),
         )
+    _CACHED_INFO_ENV = env_key
+    _CACHED_INFO = info
+    return info
