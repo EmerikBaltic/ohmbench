@@ -812,7 +812,7 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `S2` | Theme-aware non-modal `SimulationGrapherDialog` (`grapher_dialog.py`): multi-tab canvas, Linear/Log-X/Log-Y, pan/zoom, `C1`/`C2` cursors & trace toggles | `[x]` | Done (`grapher_dialog.py` + `src/circuitsim/ui/__init__.py` created; `test_paint_safety_and_theme_palette.py` `6 passed in 17.68s`) |
 | `S3` | `AnalysisSetupDialog`, `AnalysisWorker` (`QThread`), `MainWindow` menu/toolbar/`Ctrl+Shift+G` wiring & `"Send to Grapher"` on AC Bode | `[x]` | Done (`analysis_setup_dialog.py`, `"grapher"` 3x icon, `Pro SPICE Analyses` menu + toolbar button, `stop_simulation(wait=True)` safety, `Problems` dock wiring, `Send to Grapher` on Bode, & 1024x768 command-bar verified) |
 | `S4` | Grapher export & reporting: Export CSV, Export 2× HiDPI PNG (with print-friendly light mode toggle) & Copy Measurements | `[x]` | Done (`export_current_csv`, `export_current_png` 2x HiDPI dark/light, `copy_current_measurements` verified in `tests/test_s_simulation_grapher.py`: `9 passed in 2.97s`) |
-| `S5` | PyInstaller packaging (`ohmbench.spec` `hiddenimports`), theme palette AST audit & Qt-free core audit | `[ ]` | Pending |
+| `S5` | PyInstaller packaging (`ohmbench.spec` `hiddenimports`), theme palette AST audit & Qt-free core audit | `[x]` | Done (`packaging/ohmbench.spec` updated with `ngspice_analyses`, `grapher_dialog`, `analysis_setup_dialog`; `test_paint_safety_and_theme_palette.py` `6 passed in 18.32s`; `0` Qt imports in `components`/`engine`/`scope`/`io`/`wiring`) |
 | `GATE S` | Phase S full verification batches, `PROGRESS.md` update & `checkpoint/S-done` tag | `[ ]` | Pending |
 
 
