@@ -337,3 +337,164 @@ def test_s1_noise_analysis_resistor_thermal_noise():
     expected_rms = expected_spot * math.sqrt(100e3 - 1.0)
     assert float(res.metadata["integrated_onoise_vrms"]) == pytest.approx(expected_rms, rel=0.05)
 
+
+def test_s2_grapher_widget_paint_cursors_and_csv_export(qapp, tmp_path):
+    """S2 + S4: Render Grapher in dark/light themes, move C1/C2 cursors, and verify CSV/PNG/clipboard exports."""
+    import csv
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QApplication
+    from circuitsim.components import ACVoltageSource, Capacitor, Ground, Resistor
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.engine.ngspice_analyses import ParameterSweepConfig, run_parameter_sweep_analysis
+    from circuitsim.ui.grapher_dialog import SimulationGrapherDialog
+
+    _require_ngspice()
+    c = Circuit()
+    c.add(Ground("GND1", "0"))
+    c.add(ACVoltageSource("V1", "in", "0", amplitude=1.0, frequency=1000.0))
+    c.add(Resistor("R1", "in", "out", resistance=1000.0))
+    c.add(Capacitor("C1", "out", "0", capacitance=100e-9))
+
+    res = run_parameter_sweep_analysis(
+        c,
+        ParameterSweepConfig(
+            component_name="R1",
+            parameter="resistance",
+            scale="list",
+            values=(1000.0, 10000.0),
+            base_analysis="ac",
+            probes=("V(out)",),
+            ac_f_start=10.0,
+            ac_f_stop=100e3,
+            ac_points_per_decade=20,
+        ),
+    )
+
+    dlg = SimulationGrapherDialog(theme="dark")
+    try:
+        page = dlg.add_result(res)
+        dlg.resize(960, 620)
+        dlg.show()
+        qapp.processEvents()
+
+        # Paint across multiple themes & log axis settings
+        for th in ("dark", "light", "ltspice"):
+            dlg.set_theme(th)
+            pm = page.plot_widget.grab()
+            assert not pm.isNull()
+        page.plot_widget.set_log_axes(True, True)
+        page.plot_widget.set_log_axes(True, False)
+
+        # Dual cursors & deltas
+        page.plot_widget.set_cursor_positions(500.0, 2000.0)
+        ro = page.plot_widget.get_cursor_readout()
+        assert ro is not None
+        assert ro.dx == pytest.approx(1500.0, rel=1e-6)
+        assert abs(ro.dy) > 0.0
+
+        # Toggle trace visibility
+        page.plot_widget.set_trace_visible(1, False)
+        page.plot_widget.set_trace_visible(1, True)
+
+        # S4 Export CSV
+        csv_path = dlg.export_current_csv(tmp_path / "rc_param.csv")
+        assert csv_path is not None and csv_path.is_file()
+        with csv_path.open("r", encoding="utf-8") as fh:
+            rows = list(csv.reader(fh))
+        assert len(rows) > 20
+        assert any(r[0].startswith("# Title") for r in rows)
+
+        # S4 Export 2x HiDPI PNG (dark & light print-friendly)
+        png_dark = dlg.export_current_png(tmp_path / "plot_dark.png", print_light=False)
+        png_light = dlg.export_current_png(tmp_path / "plot_light.png", print_light=True)
+        assert png_dark is not None and png_dark.is_file()
+        assert png_light is not None and png_light.is_file()
+        img = QImage(str(png_light))
+        assert not img.isNull()
+        assert img.width() >= 1440
+
+        # S4 Copy Measurements to clipboard
+        copied = dlg.copy_current_measurements()
+        assert "Runs" in copied
+        assert QApplication.clipboard().text() == copied
+
+        dlg.clear_all()
+        assert dlg.tab_widget.count() == 0
+    finally:
+        dlg.close()
+
+
+def test_s3_analysis_setup_dialog_populates_and_runs(qapp):
+    """S3: AnalysisSetupDialog auto-populates, runs AnalysisWorker off-thread, and integrates with MainWindow + Bode."""
+    from circuitsim.app.instruments_panel import BenchtopInstrumentsDialog
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.components import ACVoltageSource, Capacitor, Ground, Resistor
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.engine.ngspice_analyses import AnalysisResult
+    from circuitsim.ui.analysis_setup_dialog import AnalysisSetupDialog
+
+    _require_ngspice()
+    c = Circuit()
+    c.add(Ground("GND1", "0"))
+    c.add(ACVoltageSource("V1", "in", "0", amplitude=1.0, frequency=1000.0))
+    c.add(Resistor("R1", "in", "out", resistance=1000.0))
+    c.add(Capacitor("C1", "out", "0", capacitance=100e-9))
+
+    received: list[AnalysisResult] = []
+    setup = AnalysisSetupDialog(circuit_provider=lambda: c)
+    try:
+        setup.analysis_ready.connect(received.append)
+        assert "V1" in [setup.dc_source_combo.itemText(i) for i in range(setup.dc_source_combo.count())]
+        assert "R1" in [setup.pm_comp_combo.itemText(i) for i in range(setup.pm_comp_combo.count())]
+        assert setup.ft_fund_spin.value() == pytest.approx(1000.0, abs=1e-6)
+
+        setup.open_tab("param_sweep")
+        setup.pm_comp_combo.setCurrentText("R1")
+        idx_list = setup.pm_scale_combo.findData("list")
+        setup.pm_scale_combo.setCurrentIndex(idx_list)
+        setup.pm_list_edit.setText("1000, 4700")
+        idx_ac = setup.pm_base_combo.findData("ac")
+        setup.pm_base_combo.setCurrentIndex(idx_ac)
+        setup.pm_probes_edit.setText("V(out)")
+
+        worker = setup.run_current_tab(c)
+        assert worker is not None
+        assert worker.wait(10000)
+        qapp.processEvents()
+        assert len(received) == 1
+        assert len(received[0].traces) == 2
+    finally:
+        setup.close()
+
+    # MainWindow wiring + toolbar overflow check at 1024x768 + Bode Send to Grapher
+    win = MainWindow()
+    try:
+        assert hasattr(win, "act_grapher")
+        assert win.act_grapher.shortcut().toString() == "Ctrl+Shift+G"
+        win.resize(1024, 768)
+        win.show()
+        qapp.processEvents()
+        assert win.speed_combo.isVisible()
+        assert win.engine_combo.isVisible()
+
+        setup_dlg = win.open_analysis_setup_dialog("dc_sweep")
+        assert setup_dlg.tabs.currentIndex() == 0
+        grapher = win.show_analysis_in_grapher(received[0])
+        assert grapher.tab_widget.count() == 1
+
+        # Bode Plotter "Send to Grapher"
+        bode_sent: list[AnalysisResult] = []
+        inst = BenchtopInstrumentsDialog(circuit_provider=lambda: c)
+        try:
+            inst.send_to_grapher_requested.connect(bode_sent.append)
+            inst.run_ac_analysis(c, probe_node="out", f_start=10.0, f_stop=100e3, points_per_decade=15)
+            inst.btn_bode_send_grapher.click()
+            assert len(bode_sent) == 1
+            assert bode_sent[0].analysis_type == "ac_sweep"
+        finally:
+            inst.close()
+    finally:
+        win.close()
+        qapp.processEvents()
+
+
