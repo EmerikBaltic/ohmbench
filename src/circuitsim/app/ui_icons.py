@@ -199,6 +199,18 @@ def make_ui_icon(
             for cx in (6.1, 9.0, 11.9):
                 p.drawEllipse(QPointF(cx, ry), 0.95, 0.95)
 
+    elif key == "grapher":
+        # Clean XY axes + accent frequency/response curve + cursor tick
+        p.drawLine(QPointF(3.2, 2.8), QPointF(3.2, 14.8))
+        p.drawLine(QPointF(3.2, 14.8), QPointF(15.2, 14.8))
+        p.setPen(acc_pen)
+        curve = QPainterPath(QPointF(4.2, 6.2))
+        curve.lineTo(QPointF(8.6, 6.2))
+        curve.cubicTo(QPointF(11.0, 6.2), QPointF(12.2, 9.2), QPointF(14.8, 13.0))
+        p.drawPath(curve)
+        p.setPen(QPen(fg, 1.0, Qt.PenStyle.DotLine))
+        p.drawLine(QPointF(10.8, 3.4), QPointF(10.8, 14.4))
+
     elif key == "bom":
         for y in (4.5, 9.0, 13.5):
             p.setPen(Qt.PenStyle.NoPen)

@@ -6,7 +6,7 @@ import math
 from typing import Callable
 import numpy as np
 
-from PySide6.QtCore import Qt, QRectF
+from PySide6.QtCore import Qt, QRectF, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -425,6 +425,8 @@ class _FFTCanvas(QWidget):
 class BenchtopInstrumentsDialog(QDialog):
     """Non-modal benchtop Waveform Analyzer (4-Ch) + AC Bode & Z_in instrument suite."""
 
+    send_to_grapher_requested = Signal(object)
+
     def __init__(
         self,
         circuit_provider: Callable[[], Circuit] | None = None,
@@ -583,10 +585,19 @@ class BenchtopInstrumentsDialog(QDialog):
 
         self.btn_run_ac = QPushButton("Run AC Sweep")
         self.btn_run_ac.clicked.connect(self._on_run_ac_clicked)
+        self.btn_bode_send_grapher = QPushButton("Send to Grapher")
+        self.btn_bode_send_grapher.setToolTip(
+            "Open this AC Bode sweep inside the full Simulation Grapher with dual cursors & export"
+        )
+        self.btn_bode_send_grapher.clicked.connect(self._on_send_bode_to_grapher)
+
+        bode_btns = QVBoxLayout()
+        bode_btns.addWidget(self.btn_run_ac)
+        bode_btns.addWidget(self.btn_bode_send_grapher)
 
         form_row.addLayout(left_form, 1)
         form_row.addLayout(right_form, 1)
-        form_row.addWidget(self.btn_run_ac)
+        form_row.addLayout(bode_btns)
         layout.addLayout(form_row)
 
         self.bode_canvas = _BodeCanvas(self)
@@ -971,6 +982,22 @@ class BenchtopInstrumentsDialog(QDialog):
             self.bode_node_combo.setCurrentText(target_node)
         self._update_bode_cursor_readout()
         return ac_res
+
+    def _on_send_bode_to_grapher(self) -> None:
+        from circuitsim.engine.ngspice_analyses import ac_result_to_analysis_result
+
+        if self.latest_ac_result is None and self._circuit_provider is not None:
+            self._on_run_ac_clicked()
+        if self.latest_ac_result is None:
+            return
+        target_node = self.bode_node_combo.currentText().strip()
+        nodes = [target_node] if target_node and target_node in self.latest_ac_result.node_db else None
+        ar = ac_result_to_analysis_result(
+            self.latest_ac_result,
+            nodes=nodes,
+            include_phase=False,
+        )
+        self.send_to_grapher_requested.emit(ar)
 
     def _on_run_fft_clicked(self) -> None:
         self.run_fft_analysis()
