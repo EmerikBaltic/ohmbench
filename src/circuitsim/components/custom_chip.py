@@ -149,7 +149,7 @@ def compute_chip_edit_pin_positions(
 
 @dataclass
 class CustomChipDefinition:
-    """Reusable schematic subcircuit packaged as an N-pin DIP/custom IC."""
+    """Reusable schematic subcircuit or SPICE `.SUBCKT` packaged as an N-pin IC."""
 
     chip_id: str
     name: str
@@ -159,6 +159,10 @@ class CustomChipDefinition:
     internal_circuit_data: dict[str, Any] = field(default_factory=dict)
     schema_version: int = 1
     is_builtin: bool = False
+    backend: str = "ohmbench"  # "ohmbench" | "spice_subckt"
+    spice_subckt_name: str = ""
+    spice_subckt_text: str = ""
+    spice_pin_order: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.chip_id = slugify_chip_id(self.chip_id or self.name)
@@ -173,6 +177,11 @@ class CustomChipDefinition:
         self.internal_circuit_data = copy.deepcopy(dict(self.internal_circuit_data or {}))
         self.schema_version = int(self.schema_version or 1)
         self.is_builtin = bool(self.is_builtin)
+        bk = str(self.backend or "ohmbench").strip().lower()
+        self.backend = bk if bk in ("ohmbench", "spice_subckt") else "ohmbench"
+        self.spice_subckt_name = str(self.spice_subckt_name or "").strip()
+        self.spice_subckt_text = str(self.spice_subckt_text or "")
+        self.spice_pin_order = [str(p).strip() for p in (self.spice_pin_order or []) if str(p).strip()]
 
     def sorted_pins(self) -> tuple[ChipPinSpec, ...]:
         """Return pins strictly sorted by ascending integer `pin_number`."""
@@ -201,6 +210,11 @@ class CustomChipDefinition:
             "pins": [p.to_dict() for p in self.sorted_pins()],
             "internal_circuit_data": copy.deepcopy(self.internal_circuit_data),
         }
+        if self.backend == "spice_subckt":
+            out["backend"] = "spice_subckt"
+            out["spice_subckt_name"] = self.spice_subckt_name
+            out["spice_subckt_text"] = self.spice_subckt_text
+            out["spice_pin_order"] = list(self.spice_pin_order)
         if include_builtin_flag and self.is_builtin:
             out["is_builtin"] = True
         return out
@@ -218,6 +232,12 @@ class CustomChipDefinition:
         internal_data = data.get("internal_circuit_data")
         if not isinstance(internal_data, dict):
             internal_data = {}
+        raw_order = data.get("spice_pin_order") or []
+        spice_pin_order = (
+            [str(p).strip() for p in raw_order if str(p).strip()]
+            if isinstance(raw_order, (list, tuple))
+            else []
+        )
         return cls(
             chip_id=chip_id,
             name=name,
@@ -227,6 +247,10 @@ class CustomChipDefinition:
             internal_circuit_data=internal_data,
             schema_version=int(data.get("schema_version", 1) or 1),
             is_builtin=bool(is_builtin or data.get("is_builtin", False)),
+            backend=str(data.get("backend", "ohmbench") or "ohmbench"),
+            spice_subckt_name=str(data.get("spice_subckt_name", "") or ""),
+            spice_subckt_text=str(data.get("spice_subckt_text", "") or ""),
+            spice_pin_order=spice_pin_order,
         )
 
 

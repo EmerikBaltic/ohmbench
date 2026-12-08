@@ -98,8 +98,11 @@ from circuitsim.engine.simulation_session import (
     SimulationFrame,
     SimulationSpeed,
     SimulationState,
+    SolverEngineMode,
     TransportControlsViewState,
+    circuit_requires_ngspice,
     compute_transport_controls_state,
+    resolve_solver_engine_mode,
 )
 
 def format_shortcuts_help_text(shortcuts: dict[str, str] | None = None) -> str:
@@ -310,8 +313,16 @@ class MainWindow(QMainWindow):
         central_lay.addWidget(self.circuit_view, 1)
         self.setCentralWidget(self.central_host)
         self._chip_edit_stack: list[dict[str, object]] = []
+        self._active_spice_subckt_dialog: object | None = None
 
         self.sim_controller = SimulationWorkerController(self)
+        self.engine_mode: SolverEngineMode = self._load_initial_engine_mode()
+        self.sim_controller.set_engine_mode(self.engine_mode.value)
+        self._active_engine_label: str = (
+            "Auto (Live MNA)"
+            if self.engine_mode == SolverEngineMode.AUTO
+            else ("ngspice SPICE" if self.engine_mode == SolverEngineMode.NGSPICE else "Live MNA")
+        )
         self._sim_state: SimulationState = SimulationState.STOPPED
         self._last_error_reason: str = ""
         self._current_path: Path | None = None
@@ -772,6 +783,10 @@ class MainWindow(QMainWindow):
         self.act_import_custom_chip.triggered.connect(self._on_import_custom_chip)
         self.place_menu.addAction(self.act_import_custom_chip)
 
+        self.act_import_spice_subckt = QAction("Import SPICE .S&UBCKT Chip...", self)
+        self.act_import_spice_subckt.triggered.connect(lambda _c=False: self.open_import_spice_subckt_dialog())
+        self.place_menu.addAction(self.act_import_spice_subckt)
+
         self.act_export_custom_chip = QAction("E&xport Custom Chip...", self)
         self.act_export_custom_chip.triggered.connect(
             lambda _c=False: self._on_export_custom_chip(None)
@@ -825,6 +840,24 @@ class MainWindow(QMainWindow):
         sim_menu.addAction(self.act_run)
         sim_menu.addAction(self.act_pause)
         sim_menu.addAction(self.act_stop)
+        sim_menu.addSeparator()
+        self.solver_engine_menu = sim_menu.addMenu("Solver &Engine")
+        self._engine_action_group = QActionGroup(self)
+        self._engine_action_group.setExclusive(True)
+        self._engine_actions: dict[SolverEngineMode, QAction] = {}
+        for eng_mode, eng_label in (
+            (SolverEngineMode.AUTO, "Auto (Hybrid)"),
+            (SolverEngineMode.OHMBENCH_LIVE, "Ohmbench Live (Fast Interactive)"),
+            (SolverEngineMode.NGSPICE, "ngspice (High-Precision SPICE)"),
+        ):
+            act_eng = QAction(eng_label, self, checkable=True)
+            act_eng.setChecked(eng_mode == self.engine_mode)
+            act_eng.triggered.connect(
+                lambda _chk=False, m=eng_mode: self.set_solver_engine_mode(m)
+            )
+            self._engine_action_group.addAction(act_eng)
+            self.solver_engine_menu.addAction(act_eng)
+            self._engine_actions[eng_mode] = act_eng
         sim_menu.addSeparator()
         self.act_virtual_instruments = QAction(
             "Virtual &Instruments (Waveform & Bode)...", self
@@ -985,6 +1018,22 @@ class MainWindow(QMainWindow):
         self.main_tb.addAction(self.act_live_probe_hud)
         self.main_tb.addAction(self.act_calculators)
 
+        self.engine_combo = QComboBox(self.main_tb)
+        self.engine_combo.setObjectName("EngineModeCombo")
+        self.engine_combo.setToolTip(
+            "Select solver backend: Auto (Hybrid), Ohmbench Live MNA, or ngspice SPICE"
+        )
+        self.engine_combo.addItem("Auto Engine", SolverEngineMode.AUTO.value)
+        self.engine_combo.addItem("Live MNA", SolverEngineMode.OHMBENCH_LIVE.value)
+        self.engine_combo.addItem("ngspice", SolverEngineMode.NGSPICE.value)
+        self.engine_combo.setMinimumWidth(94)
+        self.engine_combo.setMaximumWidth(114)
+        e_idx = self.engine_combo.findData(self.engine_mode.value)
+        if e_idx >= 0:
+            self.engine_combo.setCurrentIndex(e_idx)
+        self.engine_combo.currentIndexChanged.connect(self._on_engine_combo_changed)
+        self.main_tb.addWidget(self.engine_combo)
+
         self.theme_combo = QComboBox(self.main_tb)
         self.theme_combo.setObjectName("ThemePickerCombo")
         self.theme_combo.setToolTip("Choose workbench & schematic color theme (Cycle: Ctrl+T)")
@@ -1114,7 +1163,9 @@ class MainWindow(QMainWindow):
         # Zone 2: Cursor grid & pixel coordinates
         self.status_coords = QLabel("Grid: (0, 0) | Pos: (0, 0) px")
 
-        # Zone 3: Counts, clickable zoom-to-fit button, and diagnostics pill
+        # Zone 3: Counts, active solver badge, clickable zoom-to-fit button, and diagnostics pill
+        self.status_engine = QLabel("Engine: Live MNA")
+        self.status_engine.setObjectName("StatusEngineLabel")
         self.status_counts = QLabel("0 parts · 0 wires")
         self.status_zoom = QPushButton("Zoom: 100%")
         self.status_zoom.setObjectName("StatusZoomButton")
@@ -1132,9 +1183,11 @@ class MainWindow(QMainWindow):
         sb.addWidget(self.status_sim_time)
         sb.addWidget(self.status_tool_hint)
         sb.addWidget(self.status_coords)
+        sb.addPermanentWidget(self.status_engine)
         sb.addPermanentWidget(self.status_counts)
         sb.addPermanentWidget(self.status_zoom)
         sb.addPermanentWidget(self.status_warnings)
+        self._update_status_engine_label()
 
     def _connect_signals(self) -> None:
         self.palette_widget.component_activated.connect(
@@ -1154,6 +1207,9 @@ class MainWindow(QMainWindow):
         )
         self.palette_widget.import_custom_chip_requested.connect(
             self._on_import_custom_chip
+        )
+        self.palette_widget.import_spice_subckt_requested.connect(
+            lambda: self.open_import_spice_subckt_dialog()
         )
         self.palette_widget.delete_custom_chip_requested.connect(
             self._on_delete_custom_chip
@@ -1317,16 +1373,33 @@ class MainWindow(QMainWindow):
 
         return ui
 
-    def stop_simulation(self) -> None:
+    def _stop_simulation_for_chip_edit(self) -> bool:
+        """Cleanly stop any active simulation before opening a chip editor."""
+        if (
+            self._sim_state in (SimulationState.RUNNING, SimulationState.PAUSED)
+            or self.circuit_scene.is_simulation_running
+        ):
+            from PySide6.QtCore import QCoreApplication
+
+            self.stop_simulation(wait=True)
+            QCoreApplication.processEvents()
+            self.statusBar().showMessage("Simulation stopped for chip editing.", 4000)
+            return True
+        return False
+
+    def stop_simulation(self, *, wait: bool = False) -> None:
         """Stop simulation and reset meters/states back to t = 0."""
         self._user_closed_problems_panel = False
         self._prev_error_count = 0
         self._last_error_count = 0
         self._last_warning_count = 0
-        self.sim_controller.stop()
+        self.sim_controller.stop(wait=wait)
         self.circuit_scene.clear_diagnostics()
         for item in self.circuit_scene.placed_items:
-            item.reset_live_telemetry()
+            try:
+                item.reset_live_telemetry()
+            except RuntimeError:
+                pass
         self._sim_state = SimulationState.STOPPED
         self._apply_transport_controls_ui(SimulationState.STOPPED)
         self.status_sim.setText("Sim: Stopped (t = 0 s)")
@@ -2036,6 +2109,13 @@ class MainWindow(QMainWindow):
         self._refresh_inspector_overview()
 
     def _on_simulation_frame(self, frame: SimulationFrame) -> None:
+        if getattr(self, "_is_closing", False):
+            return
+        if frame.state == SimulationState.RUNNING and (
+            self._chip_edit_stack
+            or getattr(frame, "generation", 0) < getattr(self.sim_controller, "_min_generation", 0)
+        ):
+            return
         self._sim_state = frame.state
         self.circuit_scene.apply_simulation_frame(frame)
 
@@ -2071,6 +2151,9 @@ class MainWindow(QMainWindow):
             self.status_sim_time.setText("t = 0 s")
 
         self.refresh_diagnostics_display(frame.diagnostics)
+        frame_eng_lbl = str(getattr(frame, "engine_label", "") or "").strip()
+        if frame_eng_lbl and frame_eng_lbl != getattr(self, "_active_engine_label", None):
+            self._update_status_engine_label(frame_eng_lbl)
         if self.instruments_dialog is not None:
             self.instruments_dialog.on_simulation_frame(frame)  # type: ignore[attr-defined]
         for dlg in list(self._dso_dialogs.values()):
@@ -2241,6 +2324,7 @@ class MainWindow(QMainWindow):
             ),
             timebase_changed_callback=self._sync_dso_timebase_to_worker,
             is_simulation_running_provider=lambda: self._sim_state == SimulationState.RUNNING,
+            engine_mode_provider=lambda: self.engine_mode.value,
             closed_callback=lambda d, name=cname: (
                 self.circuit_view.pip_tray.remove_card_for_dialog(d),
                 self._dso_dialogs.pop(name, None),
@@ -2337,6 +2421,7 @@ class MainWindow(QMainWindow):
         if self.instruments_dialog is None:
             self.instruments_dialog = BenchtopInstrumentsDialog(
                 circuit_provider=lambda: self.circuit_scene.extract_connectivity_result().circuit,
+                engine_mode_provider=lambda: self.engine_mode.value,
                 parent=self,
             )
         dlg: BenchtopInstrumentsDialog = self.instruments_dialog  # type: ignore[assignment]
@@ -2557,6 +2642,118 @@ class MainWindow(QMainWindow):
     # Theme & UI Updates
     # ------------------------------------------------------------------
 
+    def _load_initial_engine_mode(self) -> SolverEngineMode:
+        raw = self.settings.get_solver_engine_mode()
+        if self._qsettings is not None:
+            try:
+                q_val = self._qsettings.value("sim/engine_mode", raw)  # type: ignore[attr-defined]
+                if q_val:
+                    raw = str(q_val)
+            except Exception:
+                pass
+        elif not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                from PySide6.QtCore import QSettings
+
+                qs = QSettings("Ohmbench", "Ohmbench")
+                q_val = qs.value("sim/engine_mode", raw)
+                if q_val:
+                    raw = str(q_val)
+            except Exception:
+                pass
+        return resolve_solver_engine_mode(raw)
+
+    def _on_engine_combo_changed(self, _index: int) -> None:
+        if not hasattr(self, "engine_combo"):
+            return
+        mode_id = str(self.engine_combo.currentData() or SolverEngineMode.AUTO.value)
+        self.set_solver_engine_mode(mode_id)
+
+    def set_solver_engine_mode(
+        self, mode: SolverEngineMode | str, *, persist: bool = True
+    ) -> None:
+        """Switch active simulation backend (`auto`, `ohmbench_live`, or `ngspice`)."""
+        resolved = resolve_solver_engine_mode(mode)
+        self.engine_mode = resolved
+        self.sim_controller.set_engine_mode(resolved.value)
+        if hasattr(self, "engine_combo"):
+            idx = self.engine_combo.findData(resolved.value)
+            if idx >= 0 and self.engine_combo.currentIndex() != idx:
+                blocked = self.engine_combo.blockSignals(True)
+                try:
+                    self.engine_combo.setCurrentIndex(idx)
+                finally:
+                    self.engine_combo.blockSignals(blocked)
+        if hasattr(self, "_engine_actions"):
+            act_e = self._engine_actions.get(resolved)
+            if act_e is not None and not act_e.isChecked():
+                act_e.setChecked(True)
+        if persist:
+            self.settings.set_solver_engine_mode(resolved.value)
+            if self._qsettings is not None:
+                try:
+                    self._qsettings.setValue("sim/engine_mode", resolved.value)  # type: ignore[attr-defined]
+                    self._qsettings.sync()  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+            elif not os.environ.get("PYTEST_CURRENT_TEST"):
+                try:
+                    from PySide6.QtCore import QSettings
+
+                    qs = QSettings("Ohmbench", "Ohmbench")
+                    qs.setValue("sim/engine_mode", resolved.value)
+                    qs.sync()
+                except Exception:
+                    pass
+        self._update_status_engine_label()
+
+    def _update_status_engine_label(self, override_label: str | None = None) -> None:
+        if not hasattr(self, "status_engine"):
+            return
+        from circuitsim.engine.ngspice_driver import get_ngspice_info
+
+        info = get_ngspice_info()
+        if override_label:
+            label_txt = override_label
+        elif self.engine_mode == SolverEngineMode.OHMBENCH_LIVE:
+            label_txt = "Live MNA"
+        elif self.engine_mode == SolverEngineMode.NGSPICE:
+            label_txt = f"ngspice {info.version or '47'}" if info.available else "Live MNA (no ngspice)"
+        else:
+            needs_ng = False
+            try:
+                needs_ng = any(
+                    getattr(getattr(it.component, "definition", None), "backend", "ohmbench")
+                    == "spice_subckt"
+                    for it in self.circuit_scene.placed_items
+                )
+            except Exception:
+                pass
+            if needs_ng:
+                label_txt = (
+                    f"ngspice {info.version or '47'} (auto)"
+                    if info.available
+                    else "ngspice (missing)"
+                )
+            else:
+                label_txt = "Live MNA"
+
+        self._active_engine_label = label_txt
+        new_txt = f"Engine: {label_txt}"
+        if self.status_engine.text() != new_txt:
+            self.status_engine.setText(new_txt)
+        if info.available:
+            cm_str = ", ".join(info.loaded_codemodels) or "none"
+            tip = (
+                f"Active Mode: {self.engine_mode.value}\n"
+                f"libngspice: v{info.version} ({info.library_path})\n"
+                f"Codemodels: {cm_str}"
+            )
+        else:
+            tip = f"Active Mode: {self.engine_mode.value}\nlibngspice: unavailable ({info.error})"
+        if self.status_engine.toolTip() != tip:
+            self.status_engine.setToolTip(tip)
+
     def _on_theme_combo_changed(self, _index: int) -> None:
         if not hasattr(self, "theme_combo"):
             return
@@ -2623,6 +2820,11 @@ class MainWindow(QMainWindow):
                 f"QPushButton#StatusZoomButton:hover {{ background-color: {palette.ui_bg_card}; "
                 f"border-color: {palette.ui_border}; }}"
             )
+        if hasattr(self, "status_engine"):
+            self.status_engine.setStyleSheet(
+                f"color: {palette.ui_text_muted}; padding: 0 6px; font-size: 9pt;"
+            )
+            self._update_status_engine_label()
 
         if hasattr(self, "theme_combo"):
             t_idx = self.theme_combo.findData(resolved.value)
@@ -2855,6 +3057,7 @@ class MainWindow(QMainWindow):
             part_database=self.part_database,
             initial_component_type=comp.component_type,
             lock_component_type=True,
+            chip_library=self.chip_library,
             parent=self,
         )
         if hasattr(comp, "model_name") and getattr(comp, "model_name", ""):
@@ -2890,6 +3093,7 @@ class MainWindow(QMainWindow):
         n_comp = len(self.circuit_scene.placed_items)
         n_wire = len(self.circuit_scene.placed_wires)
         self.status_counts.setText(f"{n_comp} parts · {n_wire} wires")
+        self._update_status_engine_label()
         self._refresh_inspector_overview(recompute_nets=True)
 
     def _refresh_warnings_display(self) -> None:
@@ -3034,12 +3238,14 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QDialog
         from circuitsim.dialogs.part_picker_dialog import PickPartDialog
 
-        dlg = PickPartDialog(part_database=self.part_database, parent=self)
+        dlg = PickPartDialog(part_database=self.part_database, chip_library=self.chip_library, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             rec = dlg.selected_part()
             if rec is not None:
                 token = f"partdb:{rec.component_type}:{rec.part_number}"
                 self.circuit_view.start_component_placement(token)
+        if dlg.imported_subckt_chip is not None:
+            self.palette_widget.refresh_custom_chips()
 
     def _update_chip_edit_banner(self, defn: object) -> None:
         name = str(getattr(defn, "name", "Custom IC"))
@@ -3080,7 +3286,10 @@ class MainWindow(QMainWindow):
 
         if not isinstance(definition, CustomChipDefinition):
             return
-        self.stop_simulation()
+        if getattr(definition, "backend", "ohmbench") == "spice_subckt":
+            self.open_import_spice_subckt_dialog(initial_definition=definition)
+            return
+        self._stop_simulation_for_chip_edit()
         self._cleanup_orphan_instrument_uis(clear_all=True)
 
         snapshot = {
@@ -3340,6 +3549,10 @@ class MainWindow(QMainWindow):
                 package_style=cur_def.package_style,
                 pins=cur_pins,
                 internal_circuit_data=cur_def.internal_circuit_data,
+                backend=cur_def.backend,
+                spice_subckt_name=cur_def.spice_subckt_name,
+                spice_subckt_text=cur_def.spice_subckt_text,
+                spice_pin_order=cur_def.spice_pin_order,
             )
         dlg = NewCustomChipDialog(definition=cur_def, theme=self.theme, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
@@ -3427,6 +3640,10 @@ class MainWindow(QMainWindow):
             package_style=base_def.package_style,
             pins=tuple(sorted(pins, key=lambda p: p.pin_number)),
             internal_circuit_data=internal_dict,
+            backend=base_def.backend,
+            spice_subckt_name=base_def.spice_subckt_name,
+            spice_subckt_text=base_def.spice_subckt_text,
+            spice_pin_order=base_def.spice_pin_order,
         )
 
         # Dry-check hierarchy for self-cycles before saving
@@ -3461,6 +3678,41 @@ class MainWindow(QMainWindow):
         self._restore_parent_after_chip_edit(snapshot)
         self.statusBar().showMessage("Canceled custom chip edits.", 3000)
 
+    def open_import_spice_subckt_dialog(self, initial_definition: object | None = None) -> None:
+        from PySide6.QtWidgets import QDialog
+        from circuitsim.components.custom_chip import CustomChip, CustomChipDefinition
+        from circuitsim.dialogs.spice_subckt_dialog import ImportSpiceSubcktDialog
+
+        self._stop_simulation_for_chip_edit()
+        init_def = (
+            initial_definition
+            if isinstance(initial_definition, CustomChipDefinition)
+            else None
+        )
+        dlg = ImportSpiceSubcktDialog(
+            self.chip_library,
+            initial_definition=init_def,
+            theme=self.theme,
+            parent=self,
+        )
+        self._active_spice_subckt_dialog = dlg
+        try:
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+        finally:
+            self._active_spice_subckt_dialog = None
+        defn = dlg.saved_definition()
+        if defn is None:
+            return
+        self.palette_widget.refresh_custom_chips()
+        self.circuit_scene.update_custom_chip_instances(defn)
+        self.statusBar().showMessage(
+            f"Saved SPICE .SUBCKT chip '{defn.name}' ({len(defn.pins)} pins).",
+            4000,
+        )
+        if init_def is None:
+            self.circuit_view.start_component_placement(f"chip:{defn.chip_id}")
+
     def _on_edit_selected_chip_internals(self) -> None:
         from circuitsim.components.custom_chip import CustomChip
 
@@ -3470,12 +3722,19 @@ class MainWindow(QMainWindow):
         ]
         if len(sel) == 1:
             assert isinstance(sel[0].component, CustomChip)
-            self.enter_chip_edit_mode(sel[0].component.definition)
+            defn = sel[0].component.definition
+            if getattr(defn, "backend", "ohmbench") == "spice_subckt":
+                self.open_import_spice_subckt_dialog(initial_definition=defn)
+            else:
+                self.enter_chip_edit_mode(defn)
 
     def _on_edit_custom_chip_by_id(self, chip_id: str) -> None:
         defn = self.chip_library.get_chip(chip_id)
         if defn is not None:
-            self.enter_chip_edit_mode(defn)
+            if getattr(defn, "backend", "ohmbench") == "spice_subckt":
+                self.open_import_spice_subckt_dialog(initial_definition=defn)
+            else:
+                self.enter_chip_edit_mode(defn)
 
     def _on_duplicate_custom_chip(self, chip_id: str) -> None:
         import copy

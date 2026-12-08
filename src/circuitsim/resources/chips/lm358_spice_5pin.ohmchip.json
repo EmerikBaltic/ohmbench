@@ -1,0 +1,20 @@
+{
+  "format": "ohmbench_custom_chip",
+  "schema_version": 1,
+  "chip_id": "lm358_spice_5pin",
+  "name": "LM358_SPICE",
+  "description": "LM358 single/dual-supply operational amplifier SPICE macromodel (Aol ~100k, SR ~3 V/us, diode rail clamp & 2M input impedance)",
+  "package_style": "custom",
+  "backend": "spice_subckt",
+  "spice_subckt_name": "LM358_SPICE",
+  "spice_pin_order": ["INP", "INN", "VCC", "VEE", "OUT"],
+  "spice_subckt_text": ".SUBCKT LM358_SPICE INP INN VCC VEE OUT\nRinp INP n_mid 2MEG\nRinn INN n_mid 2MEG\nB_mid n_mid 0 V = 0.5 * (V(VCC) + V(VEE))\nRmid_gnd n_mid 0 100MEG\nB_vcc VCC VEE I = 0.5m\nRvcc_gnd VCC 0 100MEG\nRvee_gnd VEE 0 100MEG\nB_diff 0 n_pole I = 0.05 * tanh(20.0 * (V(INP) - V(INN)))\nR_pole n_pole 0 100k\nC_pole n_pole 0 15.9n\nB_vhi n_hi 0 V = V(VCC) - 1.4\nB_vlo n_lo 0 V = V(VEE) + 0.02\nD_hi n_pole n_hi DCLAMP_LM358\nD_lo n_lo n_pole DCLAMP_LM358\n.MODEL DCLAMP_LM358 D (IS=1e-9 N=1.0 RS=1.0)\nB_out n_int 0 V = V(n_pole)\nRout n_int OUT 50\nRpin_gnd OUT 0 100MEG\n.ENDS LM358_SPICE",
+  "pins": [
+    {"pin_number": 1, "name": "IN+", "side": "left", "order": 0},
+    {"pin_number": 2, "name": "IN-", "side": "left", "order": 1},
+    {"pin_number": 3, "name": "V+", "side": "top", "order": 0},
+    {"pin_number": 4, "name": "V-", "side": "bottom", "order": 0},
+    {"pin_number": 5, "name": "OUT", "side": "right", "order": 0}
+  ],
+  "internal_circuit": {}
+}

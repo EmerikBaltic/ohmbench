@@ -612,7 +612,8 @@ class WorkbenchInspectorWidget(QWidget):
         self.gen_type_val.setText(meta.display_name)
         model_txt = str(getattr(comp, "model_name", "") or "").strip() or (value_summary or "—")
         if comp.component_type == "custom_chip" and hasattr(comp, "definition"):
-            model_txt = str(comp.definition.name)  # type: ignore[attr-defined]
+            is_spice = getattr(comp.definition, "backend", "ohmbench") == "spice_subckt"  # type: ignore[attr-defined]
+            model_txt = f"{comp.definition.name}{' [SPICE]' if is_spice else ''}"  # type: ignore[attr-defined]
         self.gen_model_val.setText(model_txt)
         self.btn_pick_part.setVisible(comp.component_type in _PART_DB_ELIGIBLE_TYPES)
 
@@ -650,6 +651,13 @@ class WorkbenchInspectorWidget(QWidget):
                 v_it = QTableWidgetItem(v_str)
                 v_it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 self.chip_pin_table.setItem(r_idx, 2, v_it)
+            is_spice = (
+                hasattr(comp, "definition")
+                and getattr(comp.definition, "backend", "ohmbench") == "spice_subckt"  # type: ignore[attr-defined]
+            )
+            self.btn_edit_chip_internals.setText(
+                "View / Edit SPICE .SUBCKT..." if is_spice else "Edit Chip Internals..."
+            )
             self.btn_edit_chip_internals.show()
             self.sec_pins.show()
             self.chip_pin_table.show()

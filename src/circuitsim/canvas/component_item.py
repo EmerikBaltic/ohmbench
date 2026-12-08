@@ -1685,13 +1685,12 @@ class ComponentItem(QGraphicsObject):
         )
         painter.restore()
 
-    def _paint_custom_chip_markings(
+    def _compute_custom_chip_label_rects(
         self,
-        painter: QPainter,
         chip: CustomChip,
-        theme_pal: ThemePalette,
-    ) -> None:
-        """Draw DIP Pin-1 indicator, chip title, and per-pin numbers/names inside the IC body."""
+        fm_pin: object | None = None,
+    ) -> tuple[list[tuple[QRectF, int, str]], QRectF, QRectF | None]:
+        """Compute strictly non-overlapping rects for custom-chip pins, title, and SPICE badge."""
         w_px, h_px = self.metadata.pixel_size
         half_w = float(w_px) / 2.0
         half_h = float(h_px) / 2.0
@@ -1703,6 +1702,78 @@ class ComponentItem(QGraphicsObject):
         bw = max(40.0, float(w_px) - 2.0 * pad_x)
         bh = max(32.0, float(h_px) - 2.0 * pad_y)
 
+        pin_entries: list[tuple[QRectF, int, str]] = []
+        max_left_w = 0.0
+        max_right_w = 0.0
+        has_top_pin = False
+        has_bot_pin = False
+
+        for term in self.metadata.terminals:
+            tx, ty = term.local_px
+            spec = chip.definition.pin_by_number(term.name)
+            p_short = spec.name[:5] if spec is not None else term.name
+            lbl = f"{term.name}:{p_short}"
+            if fm_pin is not None and hasattr(fm_pin, "horizontalAdvance"):
+                txt_w = float(fm_pin.horizontalAdvance(lbl)) + 4.0  # type: ignore[attr-defined]
+            else:
+                txt_w = float(len(lbl)) * 5.8 + 4.0
+
+            if abs(tx) >= half_w - 1.0:
+                slot_w = min(max(24.0, txt_w), bw * 0.42)
+                if tx < 0.0:
+                    max_left_w = max(max_left_w, slot_w)
+                    r = QRectF(bx + 3.0, ty - 6.0, slot_w, 12.0)
+                    align = int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+                else:
+                    max_right_w = max(max_right_w, slot_w)
+                    r = QRectF(bx + bw - slot_w - 3.0, ty - 6.0, slot_w, 12.0)
+                    align = int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            else:
+                tb_w = max(30.0, min(txt_w + 4.0, max(36.0, bw - 16.0)))
+                if ty < 0.0:
+                    has_top_pin = True
+                    r = QRectF(tx - tb_w * 0.5, by + 2.0, tb_w, 12.0)
+                else:
+                    has_bot_pin = True
+                    r = QRectF(tx - tb_w * 0.5, by + bh - 14.0, tb_w, 12.0)
+                align = int(Qt.AlignmentFlag.AlignCenter)
+            pin_entries.append((r, align, lbl))
+
+        left_res = (max_left_w + 6.0) if max_left_w > 0.0 else 8.0
+        right_res = (max_right_w + 6.0) if max_right_w > 0.0 else 8.0
+        top_res = 16.0 if has_top_pin else 6.0
+        bot_res = 16.0 if has_bot_pin else 6.0
+
+        cx = bx + left_res
+        cw = max(24.0, bw - left_res - right_res)
+        cy = by + top_res
+        ch = max(14.0, bh - top_res - bot_res)
+
+        is_spice = getattr(chip.definition, "backend", "ohmbench") == "spice_subckt"
+        if is_spice:
+            badge_h = 11.0
+            title_h = max(12.0, ch - badge_h - 1.0)
+            title_rect = QRectF(cx, cy, cw, title_h)
+            badge_rect: QRectF | None = QRectF(cx, cy + title_h + 1.0, cw, badge_h)
+        else:
+            title_rect = QRectF(cx, cy, cw, ch)
+            badge_rect = None
+        return pin_entries, title_rect, badge_rect
+
+    def _paint_custom_chip_markings(
+        self,
+        painter: QPainter,
+        chip: CustomChip,
+        theme_pal: ThemePalette,
+    ) -> None:
+        """Draw DIP Pin-1 indicator, chip title, and per-pin numbers/names inside the IC body."""
+        w_px, h_px = self.metadata.pixel_size
+        half_w = float(w_px) / 2.0
+        half_h = float(h_px) / 2.0
+        has_tb = any(abs(t.local_px[1]) >= half_h - 1.0 for t in self.metadata.terminals)
+        bx = -half_w + 14.0
+        by = -half_h + (14.0 if has_tb else 10.0)
+
         painter.save()
         # Pin-1 dot inside top-left corner of IC package
         painter.setPen(Qt.PenStyle.NoPen)
@@ -1713,37 +1784,33 @@ class ComponentItem(QGraphicsObject):
         p_font = QFont("Segoe UI", 6)
         p_font.setBold(True)
         painter.setFont(p_font)
+        pin_entries, title_rect, badge_rect = self._compute_custom_chip_label_rects(
+            chip, painter.fontMetrics()
+        )
         painter.setPen(QColor(theme_pal.label_text))
-        for term in self.metadata.terminals:
-            tx, ty = term.local_px
-            spec = chip.definition.pin_by_number(term.name)
-            p_short = (spec.name[:5] if spec is not None else term.name)
-            lbl = f"{term.name}:{p_short}"
-            if abs(tx) >= half_w - 1.0:
-                if tx < 0.0:
-                    r = QRectF(bx + 3.0, ty - 6.0, max(28.0, bw * 0.45), 12.0)
-                    align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-                else:
-                    r = QRectF(bx + bw - max(28.0, bw * 0.45) - 3.0, ty - 6.0, max(28.0, bw * 0.45), 12.0)
-                    align = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-            else:
-                if ty < 0.0:
-                    r = QRectF(tx - 16.0, by + 2.0, 32.0, 12.0)
-                else:
-                    r = QRectF(tx - 16.0, by + bh - 14.0, 32.0, 12.0)
-                align = Qt.AlignmentFlag.AlignCenter
-            painter.drawText(r, int(align), lbl)
+        for r, align, lbl in pin_entries:
+            painter.drawText(r, align, lbl)
 
-        # Centered short chip name
+        # Centered short chip name in non-overlapping interior rectangle
         t_font = QFont("Segoe UI", 7)
         t_font.setBold(True)
         painter.setFont(t_font)
         painter.setPen(QColor(theme_pal.symbol_label))
         painter.drawText(
-            QRectF(bx + 12.0, by + 10.0, max(16.0, bw - 24.0), max(12.0, bh - 20.0)),
+            title_rect,
             int(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap),
             chip.definition.name,
         )
+        if badge_rect is not None:
+            b_font = QFont("Segoe UI", 5)
+            b_font.setBold(True)
+            painter.setFont(b_font)
+            painter.setPen(QColor(theme_pal.accent))
+            painter.drawText(
+                badge_rect,
+                int(Qt.AlignmentFlag.AlignCenter),
+                "SPICE",
+            )
         painter.restore()
 
     def paint(

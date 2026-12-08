@@ -33,3 +33,5 @@ Thumbs.db
 
 # Local ngspice runtime binaries
 src/circuitsim/resources/ngspice/
+src/circuitsim/resources/Spice64_dll/
+*.7z

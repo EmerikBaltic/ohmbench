@@ -4032,8 +4032,11 @@ class CircuitScene(QGraphicsScene):
             self._last_branch_currents = {}
             self.is_simulation_running = False
             self._last_sim_frame = None
-            for item in self._placed_items:
-                item.reset_live_telemetry()
+            for item in list(self._placed_items):
+                try:
+                    item.reset_live_telemetry()
+                except RuntimeError:
+                    pass
         else:
             self.latest_node_voltages = dict(frame.node_voltages)
             self._last_branch_currents = {
@@ -4041,17 +4044,20 @@ class CircuitScene(QGraphicsScene):
             }
             self.is_simulation_running = True
             self._last_sim_frame = frame
-            for item in self._placed_items:
-                telem = frame.components.get(item.component.name)
-                if telem is not None:
-                    item.apply_telemetry(telem)
-                    if item.component.component_type == "oscilloscope" and hasattr(item.component, "mini_preview_ch1"):
-                        hist1 = list(item.component.mini_preview_ch1)[-31:]
-                        v_norm = max(-1.0, min(1.0, float(telem.voltage) / 10.0))
-                        hist1.append(v_norm)
-                        item.component.mini_preview_ch1 = tuple(hist1)
-                        item.component.v_ch1 = float(telem.voltage)
-                        item.update()
+            for item in list(self._placed_items):
+                try:
+                    telem = frame.components.get(item.component.name)
+                    if telem is not None:
+                        item.apply_telemetry(telem)
+                        if item.component.component_type == "oscilloscope" and hasattr(item.component, "mini_preview_ch1"):
+                            hist1 = list(item.component.mini_preview_ch1)[-31:]
+                            v_norm = max(-1.0, min(1.0, float(telem.voltage) / 10.0))
+                            hist1.append(v_norm)
+                            item.component.mini_preview_ch1 = tuple(hist1)
+                            item.component.v_ch1 = float(telem.voltage)
+                            item.update()
+                except RuntimeError:
+                    pass
 
         self._refresh_wire_overlays()
         self._refresh_stress_badges()

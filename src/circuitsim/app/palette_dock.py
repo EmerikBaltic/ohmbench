@@ -139,6 +139,7 @@ class ComponentPaletteWidget(QWidget):
     duplicate_custom_chip_requested = Signal(str)
     export_custom_chip_requested = Signal(str)
     import_custom_chip_requested = Signal()
+    import_spice_subckt_requested = Signal()
     delete_custom_chip_requested = Signal(str)
 
     def __init__(
@@ -340,12 +341,15 @@ class ComponentPaletteWidget(QWidget):
             chip_cat.setExpanded(True)
             for defn in chips:
                 role_id = f"chip:{defn.chip_id}"
+                is_spice = getattr(defn, "backend", "ohmbench") == "spice_subckt"
+                label_txt = f"{defn.name} ({len(defn.pins)}p{' · SPICE' if is_spice else ''})"
                 chip_item = QTreeWidgetItem(
-                    chip_cat, [f"{defn.name} ({len(defn.pins)}p)"]
+                    chip_cat, [label_txt]
                 )
                 chip_item.setData(0, Qt.ItemDataRole.UserRole, role_id)
                 chip_item.setSizeHint(0, QSize(0, 30))
-                tip = f"{defn.name} [{defn.package_style.upper()}, {len(defn.pins)} pins]"
+                backend_tag = "SPICE .SUBCKT" if is_spice else defn.package_style.upper()
+                tip = f"{defn.name} [{backend_tag}, {len(defn.pins)} pins]"
                 if defn.description:
                     tip += f"\n{defn.description}"
                 tip += "\nDrag onto canvas or double-click to place; right-click to edit."
@@ -375,6 +379,9 @@ class ComponentPaletteWidget(QWidget):
         act_imp = QAction("Import .ohmchip.json...", menu)
         act_imp.triggered.connect(self.import_custom_chip_requested.emit)
         menu.addAction(act_imp)
+        act_imp_subckt = QAction("Import SPICE .SUBCKT Chip...", menu)
+        act_imp_subckt.triggered.connect(self.import_spice_subckt_requested.emit)
+        menu.addAction(act_imp_subckt)
         if is_chip_item:
             chip_id = role.removeprefix("chip:")
             menu.addSeparator()

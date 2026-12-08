@@ -14,6 +14,7 @@ from circuitsim.components.bjt import BJTBase
 from circuitsim.components.capacitor import Capacitor
 from circuitsim.components.center_tap_transformer import CenterTapTransformer
 from circuitsim.components.chip_pin import ChipPin
+from circuitsim.components.custom_chip import CustomChip
 from circuitsim.components.diode import Diode
 from circuitsim.components.function_generator import FunctionGenerator
 from circuitsim.components.ground import Ground
@@ -44,7 +45,7 @@ from circuitsim.components.base import Component
 from circuitsim.components.spdt_switch import SPDTSwitch
 from circuitsim.components.switch import Switch
 from circuitsim.dialogs.value_parser import format_engineering_value
-from circuitsim.engine.errors import CircuitWarning, SingularMatrixError
+from circuitsim.engine.errors import CircuitError, CircuitWarning, SingularMatrixError
 from circuitsim.engine.netlist import Circuit
 from circuitsim.engine.subcircuit_flattener import sync_custom_chip_telemetry
 
@@ -2616,6 +2617,11 @@ class MNASolver:
             regularize_ideal_loops=self.regularize_ideal_loops
         )
         self._topology_warnings = list(warnings)
+        for comp in self.circuit.flat_components():
+            if isinstance(comp, CustomChip) and getattr(comp.definition, "backend", "ohmbench") == "spice_subckt":
+                raise CircuitError(
+                    f"Custom chip '{comp.name}' uses a SPICE .SUBCKT macromodel — set Solver Engine to Auto or ngspice."
+                )
         self._ensure_component_buckets()
 
         gates = self._logic_gates()
@@ -3153,6 +3159,11 @@ class MNASolver:
 
         self._ensure_component_buckets()
         if self._transient_step_index == 0:
+            for comp in self.circuit.flat_components():
+                if isinstance(comp, CustomChip) and getattr(comp.definition, "backend", "ohmbench") == "spice_subckt":
+                    raise CircuitError(
+                        f"Custom chip '{comp.name}' uses a SPICE .SUBCKT macromodel — set Solver Engine to Auto or ngspice."
+                    )
             self._topology_warnings = self.circuit.validate_topology(
                 regularize_ideal_loops=self.regularize_ideal_loops
             )

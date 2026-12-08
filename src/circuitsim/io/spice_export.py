@@ -198,7 +198,13 @@ def export_to_spice_netlist(
             if isinstance(comp, (Ground, ChipPin)):
                 continue
             if isinstance(comp, CustomChip):
-                sub_name = re.sub(r"[^A-Za-z0-9_]", "_", comp.chip_id or comp.definition.chip_id).upper()
+                if getattr(comp.definition, "backend", "ohmbench") == "spice_subckt":
+                    sub_name = (
+                        comp.definition.spice_subckt_name
+                        or re.sub(r"[^A-Za-z0-9_]", "_", comp.chip_id or comp.definition.chip_id).upper()
+                    )
+                else:
+                    sub_name = re.sub(r"[^A-Za-z0-9_]", "_", comp.chip_id or comp.definition.chip_id).upper()
                 subckt_defs.setdefault(sub_name, comp.definition)
                 xname = _spice_card_name("X", comp.name)
                 pin_nodes = " ".join(resolve_node(n) for n in comp.nodes)
@@ -359,6 +365,12 @@ def export_to_spice_netlist(
         for sub_name in pending:
             emitted_subckts.add(sub_name)
             defn = subckt_defs[sub_name]
+            if getattr(defn, "backend", "ohmbench") == "spice_subckt" and str(
+                getattr(defn, "spice_subckt_text", "")
+            ).strip():
+                lines.append("*")
+                lines.extend(str(defn.spice_subckt_text).strip().splitlines())
+                continue
             sorted_pins = defn.sorted_pins()
             pin_formal = [
                 f"PIN{p.pin_number}_{re.sub(r'[^A-Za-z0-9_]', '_', p.name) or p.pin_number}"

@@ -323,6 +323,12 @@ class Circuit:
                         if ip is not None:
                             mat[ip, ip] += comp.pin_conductance(pin)
                     continue
+                if isinstance(comp, CustomChip):
+                    for p_node in comp.nodes:
+                        ip = node_to_idx.get(p_node)
+                        if ip is not None:
+                            mat[ip, ip] += 1e-6
+                    continue
                 if isinstance(comp, Oscilloscope):
                     g_mat, _ = comp.companion_stamp(
                         gnd_wired=self.is_oscilloscope_gnd_wired(comp)
@@ -508,7 +514,7 @@ class Circuit:
                 adjacency[c_out].add(CANONICAL_GND)
                 adjacency[CANONICAL_GND].add(c_out)
                 continue
-            if isinstance(comp, (MCUBlock, DigitalSequentialBlock)):
+            if isinstance(comp, (MCUBlock, DigitalSequentialBlock, CustomChip)):
                 for p_node in comp.nodes:
                     c_pin = canonical(p_node)
                     terminal_degree[p_node] += 2
@@ -747,6 +753,10 @@ class Circuit:
                 for pin, p_node in zip(comp.pin_names, comp.nodes):
                     if comp.is_output_pin(pin):
                         driven_seeds.add(canonical(p_node))
+                continue
+            if isinstance(comp, CustomChip):
+                for p_node in comp.nodes:
+                    driven_seeds.add(canonical(p_node))
                 continue
             if isinstance(comp, (Oscilloscope, LogicProbe, NetLabel, ChipPin)):
                 continue

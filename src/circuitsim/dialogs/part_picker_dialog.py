@@ -295,12 +295,15 @@ class PickPartDialog(QDialog):
         *,
         initial_component_type: str | None = None,
         lock_component_type: bool = False,
+        chip_library: object | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.part_database: PartDatabase = (
             part_database if part_database is not None else get_default_part_database()
         )
+        self.chip_library = chip_library
+        self.imported_subckt_chip: object | None = None
         self._lock_type: bool = bool(lock_component_type and initial_component_type)
         self._selected: PartRecord | None = None
         self._displayed: list[PartRecord] = []
@@ -374,6 +377,7 @@ class PickPartDialog(QDialog):
         self.btn_bulk_import_spice = QPushButton(
             "Bulk Import SPICE File (.bjt/.mos/.dio/.lib)...", self
         )
+        self.btn_import_subckt = QPushButton("+ Import .SUBCKT IC...", self)
         self.btn_new_part = QPushButton("+ New / Duplicate...", self)
         self.btn_import_json = QPushButton("Import JSON...", self)
         self.btn_export_json = QPushButton("Export User Parts...", self)
@@ -383,6 +387,7 @@ class PickPartDialog(QDialog):
         for b in (
             self.btn_import_spice,
             self.btn_bulk_import_spice,
+            self.btn_import_subckt,
             self.btn_new_part,
             self.btn_import_json,
             self.btn_export_json,
@@ -406,6 +411,7 @@ class PickPartDialog(QDialog):
         self.table.itemDoubleClicked.connect(lambda _it: self.accept())
         self.btn_import_spice.clicked.connect(self._on_import_spice_clicked)
         self.btn_bulk_import_spice.clicked.connect(self._on_bulk_import_spice_clicked)
+        self.btn_import_subckt.clicked.connect(self._on_import_subckt_clicked)
         self.btn_new_part.clicked.connect(self._on_new_or_duplicate_clicked)
         self.btn_import_json.clicked.connect(self._on_import_json_clicked)
         self.btn_export_json.clicked.connect(self._on_export_json_clicked)
@@ -530,6 +536,21 @@ class PickPartDialog(QDialog):
             self._refresh_table()
             if recs:
                 self.select_part(recs[-1].part_number, recs[-1].component_type)
+
+    def _on_import_subckt_clicked(self) -> None:
+        from circuitsim.dialogs.spice_subckt_dialog import ImportSpiceSubcktDialog
+        from circuitsim.io.chip_library import CustomChipLibrary
+
+        lib = self.chip_library if isinstance(self.chip_library, CustomChipLibrary) else CustomChipLibrary()
+        dlg = ImportSpiceSubcktDialog(chip_library=lib, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            defn = dlg.saved_definition()
+            if defn is not None:
+                self.imported_subckt_chip = defn
+                self.preview_label.setText(
+                    f"<b>Imported SPICE IC:</b> {defn.name} ({len(defn.pins)} pins) — "
+                    f"added to <i>Custom Chips</i> palette category."
+                )
 
     def _on_bulk_import_spice_clicked(self) -> None:
         path, _ = QFileDialog.getOpenFileName(

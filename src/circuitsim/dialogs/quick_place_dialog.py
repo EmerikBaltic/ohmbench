@@ -155,9 +155,13 @@ class QuickPlaceDialog(QDialog):
         if self.chip_library is not None and hasattr(self.chip_library, "list_chips"):
             for defn in self.chip_library.list_chips():
                 tok = f"chip:{defn.chip_id}"
-                disp = f"{defn.name} ({len(defn.pins)}-Pin {defn.package_style.upper()})"
+                is_spice = getattr(defn, "backend", "ohmbench") == "spice_subckt"
+                disp = f"{defn.name} ({len(defn.pins)}-Pin {defn.package_style.upper()}{' · SPICE' if is_spice else ''})"
                 pin_names = " ".join(p.name for p in defn.sorted_pins())
-                blob = f"{defn.name} {defn.chip_id} {defn.description} {pin_names} custom chip ic subcircuit".lower()
+                blob = (
+                    f"{defn.name} {defn.chip_id} {defn.description} {pin_names} "
+                    f"custom chip ic subcircuit {'spice subckt ngspice' if is_spice else ''}"
+                ).lower()
                 self._entries.append((tok, disp, "Custom Chip", blob))
                 self._match_keys[tok] = defn.name.lower()
 
