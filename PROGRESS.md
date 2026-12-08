@@ -808,7 +808,7 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | Item | Description | Status | Notes |
 | :--- | :--- | :--- | :--- |
 | `S0` | Create `phase-s-simulation-grapher` branch, `src/circuitsim/ui/` package, Phase S queue in `PROGRESS.md` & `tests/test_s_simulation_grapher.py` | `[x]` | Done |
-| `S1` | Qt-free Pro SPICE Analysis Engine (`ngspice_analyses.py`): DC Sweep, Parameter Sweep, Temperature Sweep, Fourier/THD, Monte Carlo & Noise | `[ ]` | Pending |
+| `S1` | Qt-free Pro SPICE Analysis Engine (`ngspice_analyses.py`): DC Sweep, Parameter Sweep, Temperature Sweep, Fourier/THD, Monte Carlo & Noise | `[x]` | Done (`7 passed in 1.35s` in `tests/test_s_simulation_grapher.py`; live `ngspice 47` DC I-V/nested, RC param sweep, diode tempco, Fourier THD, Monte Carlo RC & Johnson thermal noise verified) |
 | `S2` | Theme-aware non-modal `SimulationGrapherDialog` (`grapher_dialog.py`): multi-tab canvas, Linear/Log-X/Log-Y, pan/zoom, `C1`/`C2` cursors & trace toggles | `[ ]` | Pending |
 | `S3` | `AnalysisSetupDialog`, `AnalysisWorker` (`QThread`), `MainWindow` menu/toolbar/`Ctrl+Shift+G` wiring & `"Send to Grapher"` on AC Bode | `[ ]` | Pending |
 | `S4` | Grapher export & reporting: Export CSV, Export 2× HiDPI PNG (with print-friendly light mode toggle) & Copy Measurements | `[ ]` | Pending |
