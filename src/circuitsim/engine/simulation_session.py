@@ -17,7 +17,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from fractions import Fraction
 from itertools import chain
+import math
 import time
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Protocol, Sequence
 
@@ -99,13 +101,19 @@ def resolve_solver_engine_mode(value: SolverEngineMode | str | None) -> SolverEn
 
 def circuit_requires_ngspice(circuit: Circuit) -> bool:
     """Return True if `circuit` contains any `spice_subckt` CustomChip macromodel."""
+    candidates: list[Component] = list(getattr(circuit, "components", ()))
     try:
-        comps = circuit.flat_components()
+        candidates.extend(circuit.flat_components())
     except Exception:
-        comps = circuit.components
-    for comp in comps:
-        if isinstance(comp, CustomChip) and getattr(comp.definition, "backend", "ohmbench") == "spice_subckt":
-            return True
+        pass
+    for comp in candidates:
+        if isinstance(comp, CustomChip):
+            defn = comp.definition
+            if (
+                getattr(defn, "backend", "ohmbench") == "spice_subckt"
+                or bool(str(getattr(defn, "spice_subckt_text", "") or "").strip())
+            ):
+                return True
     return False
 
 
@@ -427,9 +435,13 @@ class SimulationSession:
         self._ngspice_sim_time: float = 0.0
         self._ngspice_burst_ver: int = -1
         self._ngspice_burst_dt: float = 0.0
+        self._ngspice_burst_times: np.ndarray = np.zeros(0, dtype=np.float64)
         self._ngspice_burst_nodes: dict[str, np.ndarray] = {}
         self._ngspice_burst_len: int = 0
         self._ngspice_burst_cursor: int = 0
+        self._ngspice_loop_start: float = 0.0
+        self._ngspice_loop_period: float = 0.0
+        self._ngspice_burst_end: float = 0.0
         self._ngspice_burst_warnings: list[CircuitWarning] = []
         self._last_compiled_ngspice: Any = None
 
@@ -517,9 +529,13 @@ class SimulationSession:
     def _invalidate_ngspice_cache(self, *, reset_clock: bool = False) -> None:
         self._ngspice_burst_ver = -1
         self._ngspice_burst_dt = 0.0
+        self._ngspice_burst_times = np.zeros(0, dtype=np.float64)
         self._ngspice_burst_nodes.clear()
         self._ngspice_burst_len = 0
         self._ngspice_burst_cursor = 0
+        self._ngspice_loop_start = 0.0
+        self._ngspice_loop_period = 0.0
+        self._ngspice_burst_end = 0.0
         self._ngspice_burst_warnings.clear()
         if reset_clock:
             self._ngspice_sim_time = 0.0
@@ -1017,6 +1033,42 @@ class SimulationSession:
             )
         ]
 
+    def _detect_ngspice_driving_period(self) -> float | None:
+        """Return exact common stimulus period (s) if AC/FG sources are periodic, else None."""
+        freqs: list[float] = []
+        try:
+            comps = self.circuit.flat_components()
+        except Exception:
+            comps = self.circuit.components
+        for comp in comps:
+            if isinstance(comp, ACVoltageSource):
+                if isinstance(comp, FunctionGenerator) and not comp.output_enabled:
+                    continue
+                if abs(float(comp.amplitude)) > 0.0 and float(comp.frequency) > 0.0:
+                    freqs.append(float(comp.frequency))
+        if not freqs:
+            return None
+        unique = sorted({round(f, 9) for f in freqs})
+        if len(unique) == 1:
+            return 1.0 / unique[0]
+        try:
+            fracs = [Fraction(f).limit_denominator(1000) for f in unique]
+            den_lcm = 1
+            for fr in fracs:
+                den_lcm = math.lcm(den_lcm, fr.denominator)
+            scaled_nums = [fr.numerator * (den_lcm // fr.denominator) for fr in fracs]
+            num_gcd = scaled_nums[0]
+            for val in scaled_nums[1:]:
+                num_gcd = math.gcd(num_gcd, val)
+            if num_gcd <= 0:
+                return None
+            period = float(den_lcm) / float(num_gcd)
+            if period <= 64.0 / min(unique):
+                return period
+        except Exception:
+            pass
+        return None
+
     def _ensure_ngspice_burst(self, step_dt: float) -> None:
         from circuitsim.engine.ngspice_netlist import (
             compile_circuit_to_ngspice,
@@ -1027,56 +1079,124 @@ class SimulationSession:
         if (
             self._ngspice_burst_ver == ver
             and self._ngspice_burst_len > 1
-            and abs(self._ngspice_burst_dt - step_dt) <= 1e-12 * max(step_dt, 1e-12)
+            and step_dt >= self._ngspice_burst_dt * 0.5 - 1e-18
         ):
             return
 
         if self._scope_timebase_s_per_div is not None and self._scope_timebase_s_per_div > 0.0:
-            span_s = max(2.0 * 12.0 * self._scope_timebase_s_per_div, 200.0 * step_dt)
+            target_span = max(2.0 * 12.0 * self._scope_timebase_s_per_div, 200.0 * step_dt)
         else:
-            span_s = max(200.0 * step_dt, 0.02)
-        max_span = max(200.0 * step_dt, min(span_s, 10000.0 * step_dt))
+            target_span = max(200.0 * step_dt, 0.02)
 
+        period = self._detect_ngspice_driving_period()
         self._last_compiled_ngspice = compile_circuit_to_ngspice(self.circuit)
+
+        if period is not None and period > 1e-12:
+            t_settle = float(period)
+            n_cycles = max(2, min(20, int(math.ceil(target_span / period))))
+            loop_period = float(n_cycles) * float(period)
+            duration_s = t_settle + loop_period
+            tran_dt = min(max(float(step_dt), duration_s / 6000.0), float(period) / 200.0)
+            tr = run_ngspice_transient(
+                self.circuit,
+                duration_s=duration_s,
+                dt_s=tran_dt,
+                max_step_s=tran_dt,
+                resample_uniform=False,
+            )
+            times_arr = np.asarray(tr.times, dtype=np.float64)
+            self._ngspice_burst_times = times_arr
+            self._ngspice_burst_nodes = {k: np.asarray(v, dtype=np.float64) for k, v in tr.node_voltages.items()}
+            self._ngspice_burst_len = int(len(times_arr))
+            self._ngspice_burst_end = float(times_arr[-1]) if len(times_arr) else duration_s
+            self._ngspice_loop_start = min(t_settle, max(0.0, self._ngspice_burst_end - period))
+            self._ngspice_loop_period = max(0.0, min(loop_period, self._ngspice_burst_end - self._ngspice_loop_start))
+            self._ngspice_burst_dt = float(tran_dt)
+            self._ngspice_burst_cursor = 0
+            self._ngspice_burst_warnings = list(tr.warnings)
+            return
+
+        duration_s = max(200.0 * step_dt, min(target_span, 10000.0 * step_dt))
+        tran_dt = max(float(step_dt), duration_s / 5000.0)
         tr = run_ngspice_transient(
             self.circuit,
-            duration_s=max_span,
-            dt_s=step_dt,
-            max_step_s=step_dt,
-            resample_uniform=True,
+            duration_s=duration_s,
+            dt_s=tran_dt,
+            max_step_s=tran_dt,
+            resample_uniform=False,
         )
-        self._ngspice_burst_ver = ver
-        self._ngspice_burst_dt = float(step_dt)
+        times_arr = np.asarray(tr.times, dtype=np.float64)
+        self._ngspice_burst_times = times_arr
         self._ngspice_burst_nodes = {k: np.asarray(v, dtype=np.float64) for k, v in tr.node_voltages.items()}
-        self._ngspice_burst_len = int(len(tr.times))
+        self._ngspice_burst_len = int(len(times_arr))
+        self._ngspice_burst_end = float(times_arr[-1]) if len(times_arr) else duration_s
+        self._ngspice_burst_dt = float(tran_dt)
         self._ngspice_burst_cursor = 0
         self._ngspice_burst_warnings = list(tr.warnings)
 
+        # Detect steady-state autonomous oscillation in second half; otherwise hold final DC value.
+        loop_start = self._ngspice_burst_end
+        loop_period = 0.0
+        if len(times_arr) >= 16:
+            half_mask = times_arr >= 0.5 * self._ngspice_burst_end
+            t_half = times_arr[half_mask]
+            if len(t_half) >= 8:
+                best_node: np.ndarray | None = None
+                best_ptp = 0.0
+                for k, arr in self._ngspice_burst_nodes.items():
+                    if k == "0":
+                        continue
+                    sub = arr[half_mask]
+                    ptp = float(np.ptp(sub))
+                    scale = max(1.0, float(np.max(np.abs(sub))))
+                    if ptp > 1e-3 * scale and ptp > best_ptp:
+                        best_ptp = ptp
+                        best_node = sub
+                if best_node is not None:
+                    mid = 0.5 * (float(np.min(best_node)) + float(np.max(best_node)))
+                    dv = best_node - mid
+                    cross_idx = np.flatnonzero((dv[:-1] < 0.0) & (dv[1:] >= 0.0))
+                    if len(cross_idx) >= 2:
+                        c0, c1 = int(cross_idx[0]), int(cross_idx[-1])
+                        f0 = -dv[c0] / max(dv[c0 + 1] - dv[c0], 1e-18)
+                        f1 = -dv[c1] / max(dv[c1 + 1] - dv[c1], 1e-18)
+                        t_c0 = float(t_half[c0] + f0 * (t_half[c0 + 1] - t_half[c0]))
+                        t_c1 = float(t_half[c1] + f1 * (t_half[c1 + 1] - t_half[c1]))
+                        if t_c1 > t_c0 + 1e-12:
+                            loop_start = t_c0
+                            loop_period = t_c1 - t_c0
+        self._ngspice_loop_start = loop_start
+        self._ngspice_loop_period = loop_period
+
     def _ngspice_step_samples(self, steps: int, step_dt: float) -> tuple[float, dict[str, np.ndarray], dict[str, float]]:
         self._ensure_ngspice_burst(step_dt)
-        n_total = max(1, self._ngspice_burst_len)
         count = max(1, int(steps))
-        t0 = self._ngspice_sim_time + step_dt
+        t_grid = self._ngspice_sim_time + float(step_dt) * np.arange(1, count + 1, dtype=np.float64)
+        t0 = float(t_grid[0])
+        self._ngspice_sim_time = float(t_grid[-1])
 
-        # Gather contiguous or cyclic indices skipping duplicate t=0 seam when wrapping
-        indices = np.empty(count, dtype=np.int64)
-        cur = self._ngspice_burst_cursor
-        for i in range(count):
-            if n_total > 1 and cur >= n_total:
-                cur = 1
-            elif cur >= n_total:
-                cur = 0
-            indices[i] = cur
-            cur += 1
-        self._ngspice_burst_cursor = cur
-        self._ngspice_sim_time += count * step_dt
+        if self._ngspice_loop_period > 1e-15:
+            t_eval = np.where(
+                t_grid <= self._ngspice_burst_end,
+                t_grid,
+                self._ngspice_loop_start
+                + np.mod(t_grid - self._ngspice_loop_start, self._ngspice_loop_period),
+            )
+        else:
+            t_eval = np.minimum(t_grid, self._ngspice_burst_end)
 
+        times_raw = self._ngspice_burst_times
         node_cols: dict[str, np.ndarray] = {}
         last_nv: dict[str, float] = {}
         for node_name, arr in self._ngspice_burst_nodes.items():
-            sliced = arr[indices]
-            node_cols[node_name] = sliced
-            last_nv[node_name] = float(sliced[-1])
+            if len(times_raw) >= 2 and len(arr) == len(times_raw):
+                sampled = np.interp(t_eval, times_raw, arr)
+            elif len(arr) > 0:
+                sampled = np.full(count, float(arr[-1]), dtype=np.float64)
+            else:
+                sampled = np.zeros(count, dtype=np.float64)
+            node_cols[node_name] = sampled
+            last_nv[node_name] = float(sampled[-1])
 
         from circuitsim.engine.subcircuit_flattener import sync_custom_chip_telemetry
 

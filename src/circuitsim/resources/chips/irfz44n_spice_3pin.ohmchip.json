@@ -8,7 +8,7 @@
   "backend": "spice_subckt",
   "spice_subckt_name": "IRFZ44N_SPICE",
   "spice_pin_order": ["D", "G", "S"],
-  "spice_subckt_text": ".SUBCKT IRFZ44N_SPICE D G S\nRg G G_int 2.0\nRd D D_int 0.01\nRs S_int S 0.005\nCgs G_int S_int 1.2n\nCgd G_int D_int 400p\nDbody S D DBODY_IRF\nM1 D_int G_int S_int S_int MIRFZ44N\n.MODEL MIRFZ44N NMOS (LEVEL=1 VTO=3.2 KP=40 LAMBDA=0.01 CBD=800p CBS=800p)\n.MODEL DBODY_IRF D (IS=1e-12 N=1.05 RS=0.02 BV=55 IBV=100u)\n.ENDS IRFZ44N_SPICE",
+  "spice_subckt_text": ".SUBCKT IRFZ44N_SPICE D G S\nRg G G_int 2.0\nRg_bleed G_int S_int 100MEG\nRd D D_int 0.01\nRds_bleed D_int S_int 100MEG\nRs S_int S 0.005\nCgs G_int S_int 1.2n\nCgd G_int D_int 400p\nDbody S D DBODY_IRF\nM1 D_int G_int S_int S_int MIRFZ44N\n.MODEL MIRFZ44N NMOS (LEVEL=1 VTO=3.2 KP=40 LAMBDA=0.01 CBD=800p CBS=800p)\n.MODEL DBODY_IRF D (IS=1e-12 N=1.05 RS=0.02 BV=55 IBV=100u)\n.ENDS IRFZ44N_SPICE",
   "pins": [
     {"pin_number": 1, "name": "D", "side": "top", "order": 0},
     {"pin_number": 2, "name": "G", "side": "left", "order": 0},

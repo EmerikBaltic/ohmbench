@@ -308,7 +308,7 @@ def compile_circuit_to_ngspice(
             pin_to_node = {str(p.pin_number): nd for p, nd in zip(sorted_pins, comp.nodes)}
             if defn.spice_pin_order and len(defn.spice_pin_order) == len(sorted_pins):
                 ordered_nodes = [
-                    map_node(pin_to_node[str(idx + 1)])
+                    map_node(pin_to_node[str(sorted_pins[idx].pin_number)])
                     for idx in range(len(defn.spice_pin_order))
                 ]
             else:

@@ -803,14 +803,22 @@ class CircuitView(QGraphicsView):
         return True
 
     def _open_chip_editor_for_item(self, item: ComponentItem) -> bool:
-        """Open In-Place Chip Edit Mode (if hosted in `MainWindow`) for a `CustomChip`."""
+        """Open In-Place Chip Edit Mode or SPICE `.SUBCKT` Editor (if hosted in `MainWindow`)."""
         from circuitsim.components.custom_chip import CustomChip
 
         if not isinstance(item.component, CustomChip):
             return False
         win = self.window()
+        defn = item.component.definition
+        if (
+            getattr(defn, "backend", "ohmbench") == "spice_subckt"
+            and win is not None
+            and hasattr(win, "open_import_spice_subckt_dialog")
+        ):
+            win.open_import_spice_subckt_dialog(initial_definition=defn)
+            return True
         if win is not None and hasattr(win, "enter_chip_edit_mode"):
-            win.enter_chip_edit_mode(item.component.definition)
+            win.enter_chip_edit_mode(defn)
             return True
         return False
 
@@ -1377,7 +1385,14 @@ class CircuitView(QGraphicsView):
             )
             menu.addAction(act_edit)
             if target_comp.component.component_type == "custom_chip":
-                act_edit_chip = QAction("Edit Chip Internals...", menu)
+                is_spice_chip = (
+                    hasattr(target_comp.component, "definition")
+                    and getattr(target_comp.component.definition, "backend", "ohmbench") == "spice_subckt"
+                )
+                act_edit_chip = QAction(
+                    "View / Edit SPICE .SUBCKT..." if is_spice_chip else "Edit Chip Internals...",
+                    menu,
+                )
                 act_edit_chip.triggered.connect(
                     lambda: self._open_chip_editor_for_item(target_comp)
                 )

@@ -135,9 +135,11 @@ class _SessionThreadWorker(QObject):
         self.frame_emitted.emit(frame)
 
     @Slot()
-    def handle_start(self) -> None:
+    @Slot(int)
+    def handle_start(self, min_gen: int = 0) -> None:
         timer = self._ensure_timer()
         self._reset_tick_outbox()
+        self.session._generation = max(self.session._generation, int(min_gen))
         frame = self.session.start()
         if frame.state == SimulationState.RUNNING:
             timer.start()
@@ -161,12 +163,22 @@ class _SessionThreadWorker(QObject):
         frame = self.session.stop()
         self.frame_emitted.emit(frame)
 
+    @Slot()
+    def handle_stop_sync(self) -> None:
+        """Stop timer, clear outbox, and stop session synchronously without queued frame race."""
+        timer = self._ensure_timer()
+        timer.stop()
+        self._reset_tick_outbox()
+        self.session.stop()
+
     @Slot(str)
     def handle_set_speed(self, speed_value: str) -> None:
         self.session.speed = SimulationSpeed(speed_value)
 
     @Slot(str)
-    def handle_set_engine_mode(self, engine_mode: str) -> None:
+    @Slot(str, int)
+    def handle_set_engine_mode(self, engine_mode: str, min_gen: int = 0) -> None:
+        self.session._generation = max(self.session._generation, int(min_gen))
         self.session.set_engine_mode(engine_mode)
         if self.session.state == SimulationState.RUNNING:
             self._reset_tick_outbox()
@@ -294,11 +306,12 @@ class SimulationWorkerController(QObject):
     # Internal queued signals to the worker thread
     _sig_load = Signal(object, object, object, int)
     _sig_load_connectivity = Signal(object, int)
-    _sig_start = Signal()
+    _sig_start = Signal(int)
     _sig_pause = Signal()
     _sig_stop = Signal()
+    _sig_stop_sync = Signal()
     _sig_speed = Signal(str)
-    _sig_set_engine = Signal(str)
+    _sig_set_engine = Signal(str, int)
     _sig_set_timebase = Signal(object, int)
     _sig_toggle_switch = Signal(str, int)
     _sig_reset_fuse = Signal(str, int)
@@ -327,6 +340,10 @@ class SimulationWorkerController(QObject):
         )
         self._sig_stop.connect(
             self._worker.handle_stop, Qt.ConnectionType.QueuedConnection
+        )
+        self._sig_stop_sync.connect(
+            self._worker.handle_stop_sync,
+            Qt.ConnectionType.BlockingQueuedConnection,
         )
         self._sig_speed.connect(
             self._worker.handle_set_speed, Qt.ConnectionType.QueuedConnection
@@ -420,17 +437,26 @@ class SimulationWorkerController(QObject):
     def start(self) -> None:
         """Start or resume simulation on the worker thread."""
         self._ensure_thread_running()
-        self._sig_start.emit()
+        self._sig_start.emit(self._min_generation)
 
     def pause(self) -> None:
         """Pause simulation on the worker thread."""
         if self._thread.isRunning():
             self._sig_pause.emit()
 
-    def stop(self) -> None:
+    def stop(self, *, wait: bool = False) -> None:
         """Stop simulation and reset states on the worker thread."""
+        self._min_generation += 1
+        if self._worker is not None:
+            self._worker.drain_latest_tick_frame()
+            self._worker.drain_outbox_blocks()
         if self._thread.isRunning():
-            self._sig_stop.emit()
+            if wait and self._worker_moved_to_thread and QThread.currentThread() is not self._thread:
+                self._sig_stop_sync.emit()
+            else:
+                self._sig_stop.emit()
+        elif self._worker is not None:
+            self._worker.session.stop()
 
     def set_speed(self, speed: SimulationSpeed) -> None:
         """Change target simulation speed on the worker thread."""
@@ -444,7 +470,7 @@ class SimulationWorkerController(QObject):
             return
         self._ensure_thread_running()
         self._min_generation += 1
-        self._sig_set_engine.emit(str(mode))
+        self._sig_set_engine.emit(str(mode), self._min_generation)
 
     def clear_outbox_blocks(self) -> None:
         """Discard queued stale SampleBlock chunks without resetting simulation state."""

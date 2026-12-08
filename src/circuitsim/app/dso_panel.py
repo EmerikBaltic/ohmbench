@@ -904,6 +904,7 @@ class DSOOscilloscopeDialog(QDialog):
         nets_provider: Callable[[], dict[str, str]] | None = None,
         timebase_changed_callback: Callable[[], None] | None = None,
         is_simulation_running_provider: Callable[[], bool] | None = None,
+        engine_mode_provider: Callable[[], str] | None = None,
         closed_callback: Callable[[DSOOscilloscopeDialog], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -919,6 +920,7 @@ class DSOOscilloscopeDialog(QDialog):
         self._nets_provider = nets_provider
         self._timebase_changed_callback = timebase_changed_callback
         self._is_sim_running_provider = is_simulation_running_provider
+        self._engine_mode_provider = engine_mode_provider
         self._closed_callback = closed_callback
         self.state: DSOState = recall_setup_json(self.osc_component.dso_state_json)
         self._latest_frame: DSOFrame | None = None
@@ -1739,6 +1741,28 @@ class DSOOscilloscopeDialog(QDialog):
         self._reprocess_or_capture()
         self._sync_ui_from_state()
 
+    def _run_transient_for_dso(self, circuit: Circuit, duration: float, dt: float):
+        """Run offline DSO capture using ngspice when required or selected, else MNA."""
+        from circuitsim.engine.ngspice_driver import is_ngspice_available
+        from circuitsim.engine.ngspice_netlist import run_ngspice_transient
+        from circuitsim.engine.simulation_session import circuit_requires_ngspice
+
+        mode_str = str(self._engine_mode_provider() if self._engine_mode_provider is not None else "auto").lower()
+        use_ng = (
+            mode_str != "ohmbench_live"
+            and (circuit_requires_ngspice(circuit) or mode_str == "ngspice")
+            and is_ngspice_available()
+        )
+        if use_ng:
+            return run_ngspice_transient(
+                circuit,
+                duration_s=duration,
+                dt_s=dt,
+                max_step_s=dt,
+                resample_uniform=True,
+            )
+        return MNASolver(circuit).solve_transient(duration=duration, dt=dt, max_wall_time_s=0.15)
+
     def _on_auto_set(self) -> None:
         if hasattr(self, "_sec_div_debounce_timer"):
             self._sec_div_debounce_timer.stop()
@@ -1791,7 +1815,7 @@ class DSOOscilloscopeDialog(QDialog):
             )
             max_f = max(ac_freqs) if ac_freqs else 100.0
             dt = max(min(probe_dur / 2000.0, 1.0 / (64.0 * max(max_f, 50.0))), probe_dur / 2500.0, 1e-7)
-            tr = MNASolver(circuit).solve_transient(duration=probe_dur, dt=dt, max_wall_time_s=0.15)
+            tr = self._run_transient_for_dso(circuit, probe_dur, dt)
             gnd_wired = circuit.is_oscilloscope_gnd_wired(osc_in_circuit)
             vg = (
                 tr.node_voltages[osc_in_circuit.node_gnd]
@@ -2081,7 +2105,7 @@ class DSOOscilloscopeDialog(QDialog):
             dt_target = sec_div / 50.0
         dt = max(dt_target, duration / float(max_steps), 1e-8)
 
-        tr = MNASolver(circuit).solve_transient(duration=duration, dt=dt, max_wall_time_s=0.15)
+        tr = self._run_transient_for_dso(circuit, duration, dt)
         gnd_wired = circuit.is_oscilloscope_gnd_wired(osc_in_circuit)
         vg = tr.node_voltages[osc_in_circuit.node_gnd] if (gnd_wired and osc_in_circuit.node_gnd in tr.node_voltages) else np.zeros_like(tr.times)
         ch1 = tr.node_voltages.get(osc_in_circuit.node_ch1, np.zeros_like(tr.times)) - vg

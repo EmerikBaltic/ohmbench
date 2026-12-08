@@ -313,6 +313,7 @@ class MainWindow(QMainWindow):
         central_lay.addWidget(self.circuit_view, 1)
         self.setCentralWidget(self.central_host)
         self._chip_edit_stack: list[dict[str, object]] = []
+        self._active_spice_subckt_dialog: object | None = None
 
         self.sim_controller = SimulationWorkerController(self)
         self.engine_mode: SolverEngineMode = self._load_initial_engine_mode()
@@ -1372,16 +1373,33 @@ class MainWindow(QMainWindow):
 
         return ui
 
-    def stop_simulation(self) -> None:
+    def _stop_simulation_for_chip_edit(self) -> bool:
+        """Cleanly stop any active simulation before opening a chip editor."""
+        if (
+            self._sim_state in (SimulationState.RUNNING, SimulationState.PAUSED)
+            or self.circuit_scene.is_simulation_running
+        ):
+            from PySide6.QtCore import QCoreApplication
+
+            self.stop_simulation(wait=True)
+            QCoreApplication.processEvents()
+            self.statusBar().showMessage("Simulation stopped for chip editing.", 4000)
+            return True
+        return False
+
+    def stop_simulation(self, *, wait: bool = False) -> None:
         """Stop simulation and reset meters/states back to t = 0."""
         self._user_closed_problems_panel = False
         self._prev_error_count = 0
         self._last_error_count = 0
         self._last_warning_count = 0
-        self.sim_controller.stop()
+        self.sim_controller.stop(wait=wait)
         self.circuit_scene.clear_diagnostics()
         for item in self.circuit_scene.placed_items:
-            item.reset_live_telemetry()
+            try:
+                item.reset_live_telemetry()
+            except RuntimeError:
+                pass
         self._sim_state = SimulationState.STOPPED
         self._apply_transport_controls_ui(SimulationState.STOPPED)
         self.status_sim.setText("Sim: Stopped (t = 0 s)")
@@ -2091,6 +2109,13 @@ class MainWindow(QMainWindow):
         self._refresh_inspector_overview()
 
     def _on_simulation_frame(self, frame: SimulationFrame) -> None:
+        if getattr(self, "_is_closing", False):
+            return
+        if frame.state == SimulationState.RUNNING and (
+            self._chip_edit_stack
+            or getattr(frame, "generation", 0) < getattr(self.sim_controller, "_min_generation", 0)
+        ):
+            return
         self._sim_state = frame.state
         self.circuit_scene.apply_simulation_frame(frame)
 
@@ -2299,6 +2324,7 @@ class MainWindow(QMainWindow):
             ),
             timebase_changed_callback=self._sync_dso_timebase_to_worker,
             is_simulation_running_provider=lambda: self._sim_state == SimulationState.RUNNING,
+            engine_mode_provider=lambda: self.engine_mode.value,
             closed_callback=lambda d, name=cname: (
                 self.circuit_view.pip_tray.remove_card_for_dialog(d),
                 self._dso_dialogs.pop(name, None),
@@ -2699,7 +2725,7 @@ class MainWindow(QMainWindow):
                 needs_ng = any(
                     getattr(getattr(it.component, "definition", None), "backend", "ohmbench")
                     == "spice_subckt"
-                    for it in self.circuit_scene.component_items()
+                    for it in self.circuit_scene.placed_items
                 )
             except Exception:
                 pass
@@ -3260,7 +3286,10 @@ class MainWindow(QMainWindow):
 
         if not isinstance(definition, CustomChipDefinition):
             return
-        self.stop_simulation()
+        if getattr(definition, "backend", "ohmbench") == "spice_subckt":
+            self.open_import_spice_subckt_dialog(initial_definition=definition)
+            return
+        self._stop_simulation_for_chip_edit()
         self._cleanup_orphan_instrument_uis(clear_all=True)
 
         snapshot = {
@@ -3520,6 +3549,10 @@ class MainWindow(QMainWindow):
                 package_style=cur_def.package_style,
                 pins=cur_pins,
                 internal_circuit_data=cur_def.internal_circuit_data,
+                backend=cur_def.backend,
+                spice_subckt_name=cur_def.spice_subckt_name,
+                spice_subckt_text=cur_def.spice_subckt_text,
+                spice_pin_order=cur_def.spice_pin_order,
             )
         dlg = NewCustomChipDialog(definition=cur_def, theme=self.theme, parent=self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
@@ -3607,6 +3640,10 @@ class MainWindow(QMainWindow):
             package_style=base_def.package_style,
             pins=tuple(sorted(pins, key=lambda p: p.pin_number)),
             internal_circuit_data=internal_dict,
+            backend=base_def.backend,
+            spice_subckt_name=base_def.spice_subckt_name,
+            spice_subckt_text=base_def.spice_subckt_text,
+            spice_pin_order=base_def.spice_pin_order,
         )
 
         # Dry-check hierarchy for self-cycles before saving
@@ -3646,6 +3683,7 @@ class MainWindow(QMainWindow):
         from circuitsim.components.custom_chip import CustomChip, CustomChipDefinition
         from circuitsim.dialogs.spice_subckt_dialog import ImportSpiceSubcktDialog
 
+        self._stop_simulation_for_chip_edit()
         init_def = (
             initial_definition
             if isinstance(initial_definition, CustomChipDefinition)
@@ -3654,20 +3692,20 @@ class MainWindow(QMainWindow):
         dlg = ImportSpiceSubcktDialog(
             self.chip_library,
             initial_definition=init_def,
-            theme=self.current_theme,
+            theme=self.theme,
             parent=self,
         )
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
+        self._active_spice_subckt_dialog = dlg
+        try:
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+        finally:
+            self._active_spice_subckt_dialog = None
         defn = dlg.saved_definition()
         if defn is None:
             return
         self.palette_widget.refresh_custom_chips()
-        for item in self.circuit_scene.items():
-            if isinstance(item, ComponentItem) and isinstance(item.component, CustomChip):
-                if item.component.chip_id == defn.chip_id:
-                    item.component.definition = defn
-                    item.update()
+        self.circuit_scene.update_custom_chip_instances(defn)
         self.statusBar().showMessage(
             f"Saved SPICE .SUBCKT chip '{defn.name}' ({len(defn.pins)} pins).",
             4000,

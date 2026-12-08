@@ -829,3 +829,333 @@ def test_r5_spice_error_translator_maps_cryptic_errors_to_plain_english_diagnost
         "circuitsim.dialogs.spice_subckt_dialog",
     ):
         assert mod_name in spec_text
+
+
+def test_r5b_1_ngspice_dso_streaming_is_phase_continuous_no_seam_jump(
+    isolated_user_data_dir: Path,
+) -> None:
+    """R5b-1: Stream a 1 kHz sine wave via ngspice into DSORingBuffer with zero wrap seam cliffs."""
+    import math
+    import numpy as np
+
+    from circuitsim.components import ACVoltageSource, Ground, Oscilloscope, Resistor
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.engine.simulation_session import SimulationSession, SimulationState
+    from circuitsim.scope.dso_engine import DSORingBuffer, DSOState, process_dso_capture
+
+    _ = isolated_user_data_dir
+    c = Circuit()
+    c.add(Ground("GND", "0"))
+    c.add(ACVoltageSource("V1", "vin", "0", waveform="sine", amplitude=10.0, frequency=1000.0))
+    c.add(Resistor("R1", "vin", "0", resistance=1000.0))
+    c.add(Oscilloscope("OSC1", "vin", "0", "0", "0"))
+
+    sess = SimulationSession(c, engine_mode="ngspice")
+    sec_per_div = 200e-6  # 2.4 ms span; 2x span = 4.8 ms (non-integer cycles previously tore seams)
+    step_dt = sess.set_timebase(sec_per_div, points_per_div=100)
+
+    ring = DSORingBuffer(capacity=65536, sec_per_div=sec_per_div)
+
+    def _on_block(blk) -> None:
+        t_arr = blk.timestamps()
+        v1 = blk.column("vin")
+        z = np.zeros_like(t_arr)
+        ring.append_chunk(t_arr, v1, z, z)
+
+    sess.attach_scope_sink(_on_block)
+    frame0 = sess.start()
+    assert frame0.state == SimulationState.RUNNING
+
+    # Stream > 30 ms of consecutive bursts across many wrap boundaries
+    n_chunks = 60
+    steps_per_chunk = int(round(0.0005 / step_dt))
+    for _ in range(n_chunks):
+        sess.step_chunk(steps=steps_per_chunk, dt=step_dt)
+
+    t_all, c1_all, c2_all, ext_all = ring.snapshot()
+    assert len(t_all) >= 2000
+    assert np.all(np.diff(t_all) > 0.0)
+
+    max_step_dv = float(np.max(np.abs(np.diff(c1_all))))
+    theoretical_max_dv = 2.0 * math.pi * 1000.0 * 10.0 * step_dt
+    assert max_step_dv < 1.5 * theoretical_max_dv, (
+        f"Phase seam jump detected in ngspice DSO stream: max_dv={max_step_dv:.4f} V vs {theoretical_max_dv:.4f} V/step"
+    )
+
+    dso_state = DSOState()
+    dso_state.horizontal.sec_per_div = sec_per_div
+    dso_state.ch1.volts_per_div = 5.0
+    dso_frame = process_dso_capture(t_all, c1_all, c2_all, ext_all, dso_state, live_streaming=True)
+    assert dso_frame.ch1_meas.v_pp > 18.0
+
+
+def test_r5b_2_lm358_spice_zero_crossing_detector_auto_elevates_and_outputs_square_wave(
+    qapp: QApplication,
+    isolated_user_data_dir: Path,
+) -> None:
+    """R5b-2: LM358_SPICE auto-elevates to ngspice and turns 1 kHz 10 Vpk sine into >15 Vpp square wave."""
+    import numpy as np
+    from PySide6.QtCore import QPointF
+
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.components import ACVoltageSource, CustomChip, DCVoltageSource, Ground, Oscilloscope, Resistor
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.engine.simulation_session import (
+        SimulationSession,
+        SimulationState,
+        SolverEngineMode,
+        circuit_requires_ngspice,
+    )
+    from circuitsim.io.chip_library import CustomChipLibrary
+    from circuitsim.scope.dso_engine import DSORingBuffer
+
+    _ = isolated_user_data_dir
+    lib = CustomChipLibrary()
+    lm358 = lib.get_chip("lm358_spice_5pin")
+    assert lm358 is not None
+
+    # Exact zero-crossing detector: V+=+12V, V-=-12V, IN+=10V 1kHz AC, IN-=GND, OUT -> 1k to GND
+    c = Circuit()
+    c.add(Ground("GND", "0"))
+    c.add(DCVoltageSource("VP", "vcc", "0", voltage=12.0))
+    c.add(DCVoltageSource("VN", "vee", "0", voltage=-12.0))
+    c.add(ACVoltageSource("VAC1", "vin", "0", waveform="sine", amplitude=10.0, frequency=1000.0))
+    c.add(CustomChip("U1", lm358, nodes=("vin", "0", "vcc", "vee", "vout")))
+    c.add(Resistor("RL", "vout", "0", resistance=1000.0))
+    c.add(Oscilloscope("OSC1", "vin", "vout", "0", "0"))
+
+    assert circuit_requires_ngspice(c) is True
+    sess = SimulationSession(c, engine_mode=SolverEngineMode.AUTO)
+    assert sess.effective_engine == "ngspice"
+
+    ring = DSORingBuffer(capacity=65536, sec_per_div=500e-6)
+    step_dt = sess.set_timebase(500e-6, points_per_div=100)
+
+    def _on_block(blk) -> None:
+        t_arr = blk.timestamps()
+        z = np.zeros_like(t_arr)
+        ring.append_chunk(t_arr, blk.column("vin"), blk.column("vout"), z)
+
+    sess.attach_scope_sink(_on_block)
+    frame = sess.start()
+    assert frame.state == SimulationState.RUNNING
+    assert frame.active_engine == "ngspice"
+
+    for _ in range(12):
+        sess.step_chunk(steps=100, dt=step_dt)
+
+    _t, _c1, c2_out, _ext = ring.snapshot()
+    # Skip initial settling half-cycle if needed and verify rail-to-rail square wave swing
+    steady_out = c2_out[len(c2_out) // 3 :]
+    v_pp = float(np.ptp(steady_out))
+    assert v_pp > 15.0, f"Expected LM358_SPICE Vpp > 15 V, got {v_pp:.3f} V"
+    assert float(np.max(steady_out)) > 8.0
+    assert float(np.min(steady_out)) < -8.0
+
+    # Also verify MainWindow status badge reads placed LM358_SPICE cleanly in AUTO mode
+    win = MainWindow()
+    try:
+        win.set_solver_engine_mode(SolverEngineMode.AUTO, persist=False)
+        win.circuit_scene.place_new_component("chip:lm358_spice_5pin", QPointF(0, 0))
+        win._update_status_engine_label()
+        qapp.processEvents()
+        assert "ngspice" in win.status_engine.text().lower(), win.status_engine.text()
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._is_closing = True
+        win.close()
+        qapp.processEvents()
+
+
+def test_r5b_3_circuit_doctor_zero_floating_errors_on_spice_subckt_chips(
+    isolated_user_data_dir: Path,
+) -> None:
+    """R5b-3: Circuit Doctor & validate_topology emit zero floating errors on LM358/LM7805/IRFZ44N."""
+    from circuitsim.components import ACVoltageSource, CustomChip, DCVoltageSource, Ground, Resistor
+    from circuitsim.engine.circuit_doctor import run_circuit_doctor
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.io.chip_library import CustomChipLibrary
+
+    _ = isolated_user_data_dir
+    lib = CustomChipLibrary()
+
+    lm358 = lib.get_chip("lm358_spice_5pin")
+    lm7805 = lib.get_chip("lm7805_spice_3pin")
+    irfz = lib.get_chip("irfz44n_spice_3pin")
+    assert lm358 is not None and lm7805 is not None and irfz is not None
+
+    # 1. LM358_SPICE zero-crossing detector with NO extra bleeder resistors
+    c1 = Circuit()
+    c1.add(Ground("GND", "0"))
+    c1.add(DCVoltageSource("VP", "vcc", "0", voltage=12.0))
+    c1.add(DCVoltageSource("VN", "vee", "0", voltage=-12.0))
+    c1.add(ACVoltageSource("VAC1", "vin", "0", waveform="sine", amplitude=10.0, frequency=1000.0))
+    c1.add(CustomChip("U1", lm358, nodes=("vin", "0", "vcc", "vee", "vout")))
+    c1.add(Resistor("RL", "vout", "0", resistance=1000.0))
+    assert [w for w in c1.validate_topology() if "float" in w.code.lower()] == []
+    assert [f for f in run_circuit_doctor(c1) if "float" in f.code.lower()] == []
+
+    # 2. LM7805_SPICE regulator without extra bleeders
+    c2 = Circuit()
+    c2.add(Ground("GND", "0"))
+    c2.add(DCVoltageSource("V1", "vin", "0", voltage=12.0))
+    c2.add(CustomChip("U1", lm7805, nodes=("vin", "0", "vout")))
+    c2.add(Resistor("RL", "vout", "0", resistance=100.0))
+    assert c2.validate_topology() == []
+    assert run_circuit_doctor(c2) == []
+
+    # 3. IRFZ44N_SPICE low-side switch
+    c3 = Circuit()
+    c3.add(Ground("GND", "0"))
+    c3.add(DCVoltageSource("VDD", "vdd", "0", voltage=12.0))
+    c3.add(DCVoltageSource("VGS", "vgate", "0", voltage=10.0))
+    c3.add(Resistor("RD", "vdd", "vdrain", resistance=100.0))
+    c3.add(CustomChip("Q1", irfz, nodes=("vdrain", "vgate", "0")))
+    assert c3.validate_topology() == []
+    assert run_circuit_doctor(c3) == []
+
+
+def test_r5b_4_editing_spice_chip_while_running_stops_sim_cleanly_without_crash(
+    qapp: QApplication,
+    isolated_user_data_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R5b-4: Double-clicking or editing a SPICE chip while running stops simulation cleanly & opens SPICE editor."""
+    import time
+    from PySide6.QtCore import QEventLoop, QPointF, QTimer
+    from PySide6.QtWidgets import QDialog
+
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.dialogs.spice_subckt_dialog import ImportSpiceSubcktDialog
+    from circuitsim.engine.simulation_session import SimulationState, SolverEngineMode
+
+    _ = isolated_user_data_dir
+    win = MainWindow()
+    try:
+        win.resize(1024, 768)
+        win.show()
+        win.set_solver_engine_mode(SolverEngineMode.AUTO, persist=False)
+
+        scene = win.circuit_scene
+        v1 = scene.place_new_component("dc_voltage", QPointF(-200, 0), rotation_deg=90)
+        v1.component.dc_voltage = 12.0
+        gnd = scene.place_new_component("ground", QPointF(-200, 80))
+        u1 = scene.place_new_component("chip:lm7805_spice_3pin", QPointF(0, 0))
+        r1 = scene.place_new_component("resistor", QPointF(200, 0), rotation_deg=90)
+        assert v1 is not None and gnd is not None and u1 is not None and r1 is not None
+
+        vt = v1.terminal_scene_positions_px()
+        gt = gnd.terminal_scene_positions_px()
+        ut = u1.terminal_scene_positions_px()
+        rt = r1.terminal_scene_positions_px()
+
+        # LM7805 pins: "1"=IN, "2"=GND, "3"=OUT — route strictly orthogonal wires
+        def _ortho(p1, p2):
+            return [p1, p2] if (p1[0] == p2[0] or p1[1] == p2[1]) else [p1, (p2[0], p1[1]), p2]
+
+        scene.add_wire(_ortho(vt["pos"], ut["1"]))
+        scene.add_wire(_ortho(vt["neg"], gt["gnd"]))
+        scene.add_wire(_ortho(ut["2"], gt["gnd"]))
+        scene.add_wire(_ortho(ut["3"], rt["a"]))
+        scene.add_wire(_ortho(rt["b"], gt["gnd"]))
+        assert len(scene.extract_connectivity_result().circuit.components) >= 4
+
+        win.start_simulation()
+        deadline = time.monotonic() + 2.5
+        while win._sim_state == SimulationState.STOPPED and time.monotonic() < deadline:
+            loop = QEventLoop()
+            QTimer.singleShot(25, loop.quit)
+            loop.exec()
+            qapp.processEvents()
+        assert win._sim_state == SimulationState.RUNNING, f"state={win._sim_state}, err={win._last_error_reason!r}"
+
+        opened_defs: list[object] = []
+
+        def _fake_exec(self_dlg) -> int:
+            opened_defs.append(self_dlg._initial_definition)
+            return QDialog.DialogCode.Rejected
+
+        monkeypatch.setattr(ImportSpiceSubcktDialog, "exec", _fake_exec)
+
+        # Trigger chip edit while simulation is actively running (both view double-click & MainWindow API)
+        assert win.circuit_view._open_chip_editor_for_item(u1) is True
+        qapp.processEvents()
+
+        assert win._sim_state == SimulationState.STOPPED
+        assert "Simulation stopped for chip editing" in win.statusBar().currentMessage()
+        assert win._chip_edit_stack == []
+        assert len(opened_defs) == 1
+        assert getattr(opened_defs[0], "chip_id", "") == "lm7805_spice_3pin"
+
+        # Restart and call enter_chip_edit_mode directly while running — must also stop + open SPICE editor
+        win.start_simulation()
+        deadline2 = time.monotonic() + 2.5
+        while win._sim_state == SimulationState.STOPPED and time.monotonic() < deadline2:
+            loop2 = QEventLoop()
+            QTimer.singleShot(25, loop2.quit)
+            loop2.exec()
+            qapp.processEvents()
+        assert win._sim_state == SimulationState.RUNNING, f"state={win._sim_state}, err={win._last_error_reason!r}"
+
+        win.enter_chip_edit_mode(u1.component.definition)
+        qapp.processEvents()
+        assert win._sim_state == SimulationState.STOPPED
+        assert win._chip_edit_stack == []
+        assert len(opened_defs) == 2
+    finally:
+        win.stop_simulation(wait=True)
+        win.circuit_scene.undo_stack.setClean()
+        win._is_closing = True
+        win.close()
+        qapp.processEvents()
+
+
+def test_r5b_5_narrow_custom_chips_have_non_overlapping_pin_and_title_rects(
+    qapp: QApplication,
+    isolated_user_data_dir: Path,
+) -> None:
+    """R5b-5: LM7805_SPICE and LM358_SPICE paint cleanly with zero intersection between title, SPICE badge, and pins."""
+    from PySide6.QtGui import QFontMetrics, QImage, QPainter
+    from PySide6.QtWidgets import QStyleOptionGraphicsItem
+
+    from circuitsim.app.themes import ThemeMode
+    from circuitsim.canvas.component_item import ComponentItem
+    from circuitsim.canvas.symbol_renderer import SymbolLibrary
+    from circuitsim.components import CustomChip
+    from circuitsim.io.chip_library import CustomChipLibrary
+
+    _ = (qapp, isolated_user_data_dir)
+    lib = CustomChipLibrary()
+    sym = SymbolLibrary()
+
+    for cid in ("lm7805_spice_3pin", "lm358_spice_5pin"):
+        defn = lib.get_chip(cid)
+        assert defn is not None
+        chip = CustomChip("U1", defn)
+        for theme in (ThemeMode.DARK, ThemeMode.LIGHT):
+            item = ComponentItem(chip, sym, theme=theme)
+            for term in item.metadata.terminals:
+                assert term.local_px[0] % 20 == 0
+                assert term.local_px[1] % 20 == 0
+
+            pin_entries, title_rect, badge_rect = item._compute_custom_chip_label_rects(chip)
+            assert badge_rect is not None
+            assert not title_rect.intersects(badge_rect)
+            for pin_rect, _align, _lbl in pin_entries:
+                assert not pin_rect.intersects(title_rect), (
+                    f"{cid} title_rect {title_rect} overlaps pin_rect {pin_rect}"
+                )
+                assert not pin_rect.intersects(badge_rect), (
+                    f"{cid} badge_rect {badge_rect} overlaps pin_rect {pin_rect}"
+                )
+
+            img = QImage(320, 220, QImage.Format.Format_ARGB32)
+            img.fill(0)
+            painter = QPainter(img)
+            try:
+                painter.translate(160.0, 110.0)
+                item.paint(painter, QStyleOptionGraphicsItem(), None)
+                fm = QFontMetrics(painter.font())
+                _ = fm
+            finally:
+                painter.end()

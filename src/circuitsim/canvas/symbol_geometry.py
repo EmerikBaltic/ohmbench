@@ -196,6 +196,23 @@ def build_custom_chip_metadata(
 
     pos_by_pnum: dict[int, tuple[int, int]] = {}
     max_name_len = max((len(str(getattr(p, "name", ""))) for p in pins), default=2)
+    is_spice_chip = str(getattr(defn, "backend", "ohmbench") or "ohmbench").lower() == "spice_subckt"
+
+    def _compute_min_half_w(l_pins: list[object], r_pins: list[object], n_tb_cols: int) -> int:
+        l_chars = max(
+            (len(f"{int(getattr(p, 'pin_number', 1))}:{str(getattr(p, 'name', ''))[:5]}") for p in l_pins),
+            default=0,
+        )
+        r_chars = max(
+            (len(f"{int(getattr(p, 'pin_number', 1))}:{str(getattr(p, 'name', ''))[:5]}") for p in r_pins),
+            default=0,
+        )
+        l_px = (l_chars * 5.8 + 10.0) if l_chars > 0 else 0.0
+        r_px = (r_chars * 5.8 + 10.0) if r_chars > 0 else 0.0
+        title_px = max(28.0, min(len(chip_name), 16) * 6.8 + 14.0)
+        req_w_px = l_px + title_px + r_px + 28.0 + 14.0
+        base_half_w = 4 if (max_name_len >= 5 or n_tb_cols >= 2) else 3
+        return max(base_half_w, int(math.ceil(req_w_px / 40.0)))
 
     if style == "dip":
         explicit_left = [p for p in pins if str(getattr(p, "side", "")).lower() == "left"]
@@ -213,8 +230,8 @@ def build_custom_chip_metadata(
         max_abs_y = max(
             [abs(y) for y in (*left_ys, *right_ys)] or [1]
         )
-        half_w = 4 if max_name_len >= 5 else 3
-        half_h = max(2, max_abs_y + 1)
+        half_w = _compute_min_half_w(left_pins, right_pins, 0)
+        half_h = max(3 if is_spice_chip else 2, max_abs_y + 1)
         for p, gy in zip(left_pins, left_ys):
             pos_by_pnum[int(p.pin_number)] = (-half_w, gy)
         for p, gy in zip(right_pins, right_ys):
@@ -234,9 +251,10 @@ def build_custom_chip_metadata(
         top_xs = _chip_side_int_coords(len(by_side["top"]))
         bot_xs = _chip_side_int_coords(len(by_side["bottom"]))
 
-        min_half_w = 4 if (max_name_len >= 5 or max_tb >= 2) else 3
+        min_half_w = _compute_min_half_w(by_side["left"], by_side["right"], max_tb)
         half_w = max(min_half_w, *(abs(x) + 1 for x in (*top_xs, *bot_xs))) if (top_xs or bot_xs) else min_half_w
-        half_h = max(2, *(abs(y) + 1 for y in (*left_ys, *right_ys))) if (left_ys or right_ys) else max(2, max_lr)
+        min_half_h = 3 if (is_spice_chip and (top_xs or bot_xs)) or (top_xs and bot_xs) else 2
+        half_h = max(min_half_h, *(abs(y) + 1 for y in (*left_ys, *right_ys))) if (left_ys or right_ys) else max(min_half_h, max_lr)
 
         for p, gy in zip(by_side["left"], left_ys):
             pos_by_pnum[int(p.pin_number)] = (-half_w, gy)  # type: ignore[attr-defined]
