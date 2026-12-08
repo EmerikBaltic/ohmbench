@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from circuitsim.ui.analysis_setup_dialog import (
+    AnalysisSetupDialog,
+    AnalysisWorker,
+)
 from circuitsim.ui.grapher_dialog import (
     GrapherCursorReadout,
     GrapherPlotWidget,
@@ -10,6 +14,8 @@ from circuitsim.ui.grapher_dialog import (
 )
 
 __all__ = [
+    "AnalysisSetupDialog",
+    "AnalysisWorker",
     "GrapherCursorReadout",
     "GrapherPlotWidget",
     "GrapherTabPage",

@@ -339,6 +339,8 @@ class MainWindow(QMainWindow):
         self.monte_carlo_dialog: object | None = None
         self.truth_table_dialog: object | None = None
         self.calculators_dialog: object | None = None
+        self.grapher_dialog: object | None = None
+        self.analysis_setup_dialog: object | None = None
         self._dso_dialogs: dict[str, object] = {}
         self._funcgen_dialogs: dict[str, object] = {}
         self._rlc_dialogs: dict[str, object] = {}
@@ -916,6 +918,34 @@ class MainWindow(QMainWindow):
         self.act_calculators.triggered.connect(self.show_calculators_dialog)
         sim_menu.addAction(self.act_calculators)
 
+        sim_menu.addSeparator()
+        self.act_grapher = QAction("Analyses && &Grapher...", self)
+        self.act_grapher.setShortcut(QKeySequence("Ctrl+Shift+G"))
+        self.act_grapher.setToolTip(
+            "Open Pro SPICE Analyses (DC/Param/Temp Sweep, Fourier/THD, Monte Carlo, Noise) & Simulation Grapher (Ctrl+Shift+G)"
+        )
+        self.act_grapher.triggered.connect(lambda _c=False: self.open_analysis_setup_dialog())
+        sim_menu.addAction(self.act_grapher)
+
+        pro_menu = sim_menu.addMenu("Pro SPICE &Analyses")
+        for t_label, t_key in (
+            ("&DC Sweep...", "dc_sweep"),
+            ("&Parameter Sweep...", "param_sweep"),
+            ("&Temperature Sweep...", "temp_sweep"),
+            ("&Fourier / THD Spectrum...", "fourier"),
+            ("&Monte Carlo Tolerance...", "monte_carlo"),
+            ("&Noise Spectral Density...", "noise"),
+        ):
+            act_sub = QAction(t_label, self)
+            act_sub.triggered.connect(
+                lambda _c=False, key=t_key: self.open_analysis_setup_dialog(tab_key=key)
+            )
+            pro_menu.addAction(act_sub)
+        pro_menu.addSeparator()
+        act_open_gr = QAction("Open &Simulation Grapher...", self)
+        act_open_gr.triggered.connect(lambda _c=False: self.open_grapher_dialog())
+        pro_menu.addAction(act_open_gr)
+
         # Help menu
         help_menu = menu_bar.addMenu("&Help")
         act_reload_svg = QAction("&Reload Custom SVGs", self)
@@ -1017,6 +1047,7 @@ class MainWindow(QMainWindow):
 
         self.main_tb.addAction(self.act_live_probe_hud)
         self.main_tb.addAction(self.act_calculators)
+        self.main_tb.addAction(self.act_grapher)
 
         self.engine_combo = QComboBox(self.main_tb)
         self.engine_combo.setObjectName("EngineModeCombo")
@@ -1666,6 +1697,82 @@ class MainWindow(QMainWindow):
         self.calculators_dialog.raise_()
         self.calculators_dialog.activateWindow()
         return self.calculators_dialog
+
+    def _stop_live_sim_before_spice_analysis(self) -> None:
+        if (
+            self._sim_state in (SimulationState.RUNNING, SimulationState.PAUSED)
+            or self.circuit_scene.is_simulation_running
+        ):
+            self.stop_simulation(wait=True)
+
+    def _on_spice_analysis_diagnostics(self, diagnostics: list) -> None:
+        if not diagnostics:
+            return
+        converted = []
+        for d in diagnostics:
+            if hasattr(d, "to_problem_diagnostic"):
+                converted.append(d.to_problem_diagnostic())
+            else:
+                converted.append(d)
+        if hasattr(self, "problems_dock"):
+            try:
+                self.problems_dock.panel.update_diagnostics(converted)  # type: ignore[arg-type]
+                self.problems_dock.setFloating(False)
+                self.problems_dock.show()
+            except Exception:
+                pass
+
+    def open_grapher_dialog(self):
+        """Open (or focus) the non-modal Simulation Grapher window."""
+        from circuitsim.ui.grapher_dialog import SimulationGrapherDialog
+
+        if self.grapher_dialog is None or not isinstance(
+            self.grapher_dialog, SimulationGrapherDialog
+        ):
+            dlg = SimulationGrapherDialog(theme=self.theme, parent=self)
+            dlg.new_analysis_requested.connect(lambda: self.open_analysis_setup_dialog())
+            self.grapher_dialog = dlg
+        self.grapher_dialog.set_theme(self.theme)
+        self.grapher_dialog.show()
+        self.grapher_dialog.raise_()
+        self.grapher_dialog.activateWindow()
+        return self.grapher_dialog
+
+    def show_analysis_in_grapher(self, result: object):
+        """Add `AnalysisResult` as a new tab in the Simulation Grapher and display it."""
+        from circuitsim.engine.ngspice_analyses import AnalysisResult
+
+        dlg = self.open_grapher_dialog()
+        if isinstance(result, AnalysisResult):
+            dlg.add_result(result)
+        return dlg
+
+    def open_analysis_setup_dialog(self, tab_key: str | None = None):
+        """Open (or focus) the Pro SPICE Analyses Setup dialog."""
+        from circuitsim.ui.analysis_setup_dialog import AnalysisSetupDialog
+
+        if self.analysis_setup_dialog is None or not isinstance(
+            self.analysis_setup_dialog, AnalysisSetupDialog
+        ):
+            dlg = AnalysisSetupDialog(
+                circuit_provider=lambda: self.circuit_scene.extract_connectivity_result().circuit,
+                before_run_hook=self._stop_live_sim_before_spice_analysis,
+                theme=self.theme,
+                parent=self,
+            )
+            dlg.analysis_ready.connect(self.show_analysis_in_grapher)
+            dlg.diagnostics_ready.connect(self._on_spice_analysis_diagnostics)
+            dlg.open_grapher_requested.connect(self.open_grapher_dialog)
+            self.analysis_setup_dialog = dlg
+        dlg_typed: AnalysisSetupDialog = self.analysis_setup_dialog  # type: ignore[assignment]
+        dlg_typed.set_theme(self.theme)
+        dlg_typed.refresh_from_provider()
+        if tab_key:
+            dlg_typed.open_tab(tab_key)
+        dlg_typed.show()
+        dlg_typed.raise_()
+        dlg_typed.activateWindow()
+        return dlg_typed
 
     def _on_report_issue(self) -> None:
         QDesktopServices.openUrl(QUrl(ISSUES_URL))
@@ -2419,11 +2526,13 @@ class MainWindow(QMainWindow):
         from circuitsim.app.instruments_panel import BenchtopInstrumentsDialog
 
         if self.instruments_dialog is None:
-            self.instruments_dialog = BenchtopInstrumentsDialog(
+            dlg_inst = BenchtopInstrumentsDialog(
                 circuit_provider=lambda: self.circuit_scene.extract_connectivity_result().circuit,
                 engine_mode_provider=lambda: self.engine_mode.value,
                 parent=self,
             )
+            dlg_inst.send_to_grapher_requested.connect(self.show_analysis_in_grapher)
+            self.instruments_dialog = dlg_inst
         dlg: BenchtopInstrumentsDialog = self.instruments_dialog  # type: ignore[assignment]
         dlg.refresh_nodes()
         dlg.show()
@@ -2782,6 +2891,7 @@ class MainWindow(QMainWindow):
             (self.act_delete, "delete", fg),
             (self.act_live_probe_hud, "probe", accent),
             (self.act_calculators, "calculators", fg),
+            (self.act_grapher, "grapher", accent),
             (self.act_auto_bom, "bom", fg),
             (self.act_zoom_fit, "zoom_fit", fg),
             (self.act_toggle_theme, "theme", accent),
@@ -2804,6 +2914,16 @@ class MainWindow(QMainWindow):
             self.problems_dock.panel.set_theme(resolved)
         if hasattr(self, "inspector_widget"):
             self.inspector_widget.set_theme(resolved)
+        if getattr(self, "grapher_dialog", None) is not None:
+            try:
+                self.grapher_dialog.set_theme(resolved)  # type: ignore[attr-defined]
+            except RuntimeError:
+                pass
+        if getattr(self, "analysis_setup_dialog", None) is not None:
+            try:
+                self.analysis_setup_dialog.set_theme(resolved)  # type: ignore[attr-defined]
+            except RuntimeError:
+                pass
         self._refresh_toolbar_icons()
         if hasattr(self, "status_sim_time"):
             self.status_sim_time.setStyleSheet(
@@ -3944,6 +4064,16 @@ class MainWindow(QMainWindow):
         if getattr(self, "_manage_custom_parts_dialog", None) is not None:
             try:
                 self._manage_custom_parts_dialog.close()  # type: ignore[attr-defined]
+            except RuntimeError:
+                pass
+        if getattr(self, "analysis_setup_dialog", None) is not None:
+            try:
+                self.analysis_setup_dialog.close()  # type: ignore[attr-defined]
+            except RuntimeError:
+                pass
+        if getattr(self, "grapher_dialog", None) is not None:
+            try:
+                self.grapher_dialog.close()  # type: ignore[attr-defined]
             except RuntimeError:
                 pass
         self.circuit_scene.shutdown_scene()
