@@ -803,6 +803,18 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `GATE R` | Phase R verification batches, Qt-free core audit, `PROGRESS.md` finalization & `checkpoint/R-done` tag | `[x]` | Done (`20 passed in 6.41s` + `25 passed in 22.60s` + `75 passed in 20.99s` = `120 passed`, 0 Qt imports in `components`/`engine`/`scope`/`io`/`wiring`, tagged `checkpoint/R-done`) |
 | `Hotfix R5b` | Fix `ngspice` DSO phase continuity, `LM358_SPICE` zero-crossing + `AUTO` badge (`placed_items`), Circuit Doctor/SPICE bleeders, safe running-sim chip edit stop + `self.theme`, & custom chip title/pin non-overlap | `[x]` | Done (`13/13` in `test_r_ngspice_and_subckt`, `12/12` in `test_q_parts_db_and_custom_chips`, `6/6` in `test_paint_safety_and_theme_palette`, `2/2` in `test_terminal_source_of_truth_and_drag`, `0` Qt imports in core; 4 wall-clock timer/paint benchmarks in `test_j_dso_and_release` & `test_simulation_session_and_step2c` contended by active host CPU load) |
 
+## PHASE S QUEUE (THE SIMULATION GRAPHER & PRO SPICE ANALYSES)
+
+| Item | Description | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| `S0` | Create `phase-s-simulation-grapher` branch, `src/circuitsim/ui/` package, Phase S queue in `PROGRESS.md` & `tests/test_s_simulation_grapher.py` | `[x]` | Done |
+| `S1` | Qt-free Pro SPICE Analysis Engine (`ngspice_analyses.py`): DC Sweep, Parameter Sweep, Temperature Sweep, Fourier/THD, Monte Carlo & Noise | `[ ]` | Pending |
+| `S2` | Theme-aware non-modal `SimulationGrapherDialog` (`grapher_dialog.py`): multi-tab canvas, Linear/Log-X/Log-Y, pan/zoom, `C1`/`C2` cursors & trace toggles | `[ ]` | Pending |
+| `S3` | `AnalysisSetupDialog`, `AnalysisWorker` (`QThread`), `MainWindow` menu/toolbar/`Ctrl+Shift+G` wiring & `"Send to Grapher"` on AC Bode | `[ ]` | Pending |
+| `S4` | Grapher export & reporting: Export CSV, Export 2× HiDPI PNG (with print-friendly light mode toggle) & Copy Measurements | `[ ]` | Pending |
+| `S5` | PyInstaller packaging (`ohmbench.spec` `hiddenimports`), theme palette AST audit & Qt-free core audit | `[ ]` | Pending |
+| `GATE S` | Phase S full verification batches, `PROGRESS.md` update & `checkpoint/S-done` tag | `[ ]` | Pending |
+
 
 
 
