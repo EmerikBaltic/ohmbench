@@ -466,3 +466,95 @@ def test_u3_annotations_roundtrip_ohm_json(tmp_path: Path, qapp: QApplication) -
         assert (loaded_note.pos().x(), loaded_note.pos().y()) == pytest.approx((120.0, 80.0))
     finally:
         scene.shutdown_scene()
+
+
+def test_u4_command_palette_bom_svg_export_and_autosave(tmp_path: Path, qapp: QApplication) -> None:
+    """U4: Command Palette fuzzy execution, BOM CSV + SVG + PDF export, Shortcut Cheat Sheet, and Autosave recovery."""
+    from circuitsim.canvas.export import export_publication_svg, export_schematic_pdf
+    from circuitsim.engine.examples_catalog import build_example_document
+    from circuitsim.io.autosave import (
+        clear_autosave_snapshot,
+        has_autosave_snapshot,
+        load_autosave_snapshot,
+        write_autosave_snapshot,
+    )
+    from circuitsim.io.bom_export import export_bom_csv_simple
+    from circuitsim.wiring.serializer import document_to_dict_v2
+
+    win = MainWindow(initial_theme=ThemeMode.DARK)
+    try:
+        win.resize(1200, 800)
+        win.show()
+        _pump(qapp, 4)
+
+        # 1. Command Palette fuzzy search & execution
+        cmd_dlg = win.open_command_palette_dialog()
+        try:
+            cmd_dlg.search_input.setText("lm7805")
+            _pump(qapp, 2)
+            assert cmd_dlg.results_list.count() >= 1
+            assert "LM7805" in cmd_dlg.results_list.item(0).text()
+            assert cmd_dlg.execute_selected() is True
+            _pump(qapp, 3)
+            assert len(win.circuit_scene.placed_items) >= 4
+        finally:
+            cmd_dlg.close()
+
+        # 2. Shortcut Cheat Sheet opens cleanly
+        sc_dlg = win.open_shortcuts_cheatsheet_dialog()
+        try:
+            _pump(qapp, 2)
+            assert sc_dlg.isVisible()
+        finally:
+            sc_dlg.close()
+
+        # 3. BOM CSV, Vector SVG, and Print PDF Lab Report exports
+        bom_path = tmp_path / "out_bom.csv"
+        csv_txt = export_bom_csv_simple(
+            [it.component for it in win.circuit_scene.placed_items], bom_path
+        )
+        assert bom_path.is_file()
+        assert csv_txt.splitlines()[0] == "Qty,RefDes,Component,Value,Rating/Model"
+        assert "RLOAD" in csv_txt
+
+        svg_path = tmp_path / "out_schematic.svg"
+        assert export_publication_svg(win.circuit_scene, svg_path) is True
+        assert "<svg" in svg_path.read_text(encoding="utf-8")
+
+        pdf_path = tmp_path / "out_report.pdf"
+        assert (
+            export_schematic_pdf(
+                win.circuit_scene,
+                pdf_path,
+                title="LM7805 Lab Verification",
+                print_friendly=True,
+            )
+            is True
+        )
+        assert pdf_path.is_file()
+        assert pdf_path.read_bytes()[:4] == b"%PDF"
+
+        # 4. Silent Auto-Save & Startup Recovery Banner
+        autosave_dir = tmp_path / "autosave_test_root"
+        doc_v2 = build_example_document("ohms_law_divider")
+        write_autosave_snapshot(document_to_dict_v2(doc_v2), user_dir=autosave_dir)
+        assert has_autosave_snapshot(user_dir=autosave_dir) is True
+        rec = load_autosave_snapshot(user_dir=autosave_dir)
+        assert rec is not None and "components" in rec.document
+
+        win.circuit_scene.clear_schematic()
+        assert len(win.circuit_scene.placed_items) == 0
+        assert win.check_and_show_autosave_recovery(user_dir=autosave_dir, force=True) is True
+        assert win.recovery_banner.isVisible()
+
+        win.btn_recovery_restore.click()
+        _pump(qapp, 3)
+        assert not win.recovery_banner.isVisible()
+        assert len(win.circuit_scene.placed_items) == 4
+        assert has_autosave_snapshot(user_dir=autosave_dir) is False
+        clear_autosave_snapshot(user_dir=autosave_dir)
+    finally:
+        win.stop_simulation(wait=True)
+        win.circuit_scene.undo_stack.setClean()
+        win.close()
+        _pump(qapp, 4)

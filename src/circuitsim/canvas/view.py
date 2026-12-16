@@ -1900,10 +1900,10 @@ class CircuitView(QGraphicsView):
             align_menu = menu.addMenu("Align && Distribute")
             for mode_key, lbl in (
                 ("left", "Align Left Edges"),
-                ("center_h", "Align Horizontal Centers"),
+                ("center_x", "Align Horizontal Centers"),
                 ("right", "Align Right Edges"),
                 ("top", "Align Top Edges"),
-                ("center_v", "Align Vertical Centers"),
+                ("center_y", "Align Vertical Centers"),
                 ("bottom", "Align Bottom Edges"),
             ):
                 act_al = QAction(lbl, align_menu)

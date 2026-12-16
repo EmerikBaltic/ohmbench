@@ -5,7 +5,17 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QRectF, QSize, Qt
-from PySide6.QtGui import QBrush, QColor, QImage, QPainter
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QImage,
+    QPageLayout,
+    QPageSize,
+    QPainter,
+    QPdfWriter,
+    QPen,
+)
 from PySide6.QtSvg import QSvgGenerator
 from PySide6.QtWidgets import (
     QDialog,
@@ -451,3 +461,101 @@ class ExportReportDialog(QDialog):
             self._qmessagebox.warning(
                 self, "Copy Failed", "Schematic is empty; nothing copied."
             )
+
+
+def export_schematic_pdf(
+    scene: CircuitScene,
+    output_path: str | Path,
+    *,
+    title: str = "Ohmbench Schematic",
+    author: str = "Ohmbench",
+    theme_mode: ThemeMode | None = None,
+    print_friendly: bool = True,
+    margin_px: float = 24.0,
+) -> bool:
+    """Export vector schematic + EDA title block header to a landscape A4 PDF report."""
+    from datetime import date
+
+    bounds = compute_schematic_bounds(scene, margin_px=margin_px)
+    if bounds is None or bounds.isEmpty():
+        return False
+
+    out_p = Path(output_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+
+    target_theme = ThemeMode.LIGHT if print_friendly else (theme_mode or scene.theme)
+    tp = get_theme_palette(target_theme)
+
+    writer = QPdfWriter(str(out_p))
+    writer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+    writer.setPageOrientation(QPageLayout.Orientation.Landscape)
+    writer.setResolution(300)
+    writer.setTitle(title or "Ohmbench Schematic")
+    writer.setCreator("Ohmbench")
+
+    painter = QPainter(writer)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        page_w = float(writer.width())
+        page_h = float(writer.height())
+        pad = 120.0
+        header_h = 220.0
+
+        # Background fill
+        bg_col = QColor("#FFFFFF") if print_friendly else QColor(tp.canvas_bg)
+        painter.fillRect(QRectF(0.0, 0.0, page_w, page_h), bg_col)
+
+        # Title-block header band
+        fg_col = QColor("#0F172A") if print_friendly else QColor(tp.ui_text)
+        muted_col = QColor("#475569") if print_friendly else QColor(tp.ui_text_muted)
+        bd_col = QColor("#CBD5E1") if print_friendly else QColor(tp.ui_border)
+
+        hdr_rect = QRectF(pad, pad, page_w - 2.0 * pad, header_h)
+        painter.setPen(QPen(bd_col, 4.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(hdr_rect)
+
+        t_font = QFont("Segoe UI", 14)
+        t_font.setBold(True)
+        painter.setFont(t_font)
+        painter.setPen(fg_col)
+        painter.drawText(
+            hdr_rect.adjusted(45.0, 18.0, -45.0, -90.0),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            title or "Ohmbench Schematic",
+        )
+
+        m_font = QFont("Segoe UI", 9)
+        painter.setFont(m_font)
+        painter.setPen(muted_col)
+        meta_txt = (
+            f"Author: {author}   |   Date: {date.today().isoformat()}   |   "
+            f"Parts: {len(scene.placed_items)}   |   Wires: {len(scene.placed_wires)}"
+        )
+        painter.drawText(
+            hdr_rect.adjusted(45.0, 95.0, -45.0, -18.0),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            meta_txt,
+        )
+
+        # Schematic area inside border below title block
+        schem_rect = QRectF(
+            pad,
+            pad + header_h + 60.0,
+            page_w - 2.0 * pad,
+            max(200.0, page_h - 2.0 * pad - header_h - 60.0),
+        )
+        painter.setPen(QPen(bd_col, 3.0))
+        painter.drawRect(schem_rect)
+
+        with _ExportSceneGuard(scene, target_theme, publication=print_friendly):
+            scene.render(
+                painter,
+                target=schem_rect.adjusted(40.0, 40.0, -40.0, -40.0),
+                source=bounds,
+                aspectRatioMode=Qt.AspectRatioMode.KeepAspectRatio,
+            )
+    finally:
+        painter.end()
+
+    return out_p.exists() and out_p.stat().st_size > 200

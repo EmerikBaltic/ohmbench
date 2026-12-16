@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from PySide6.QtCore import QByteArray, QPointF, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QByteArray, QPointF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -331,6 +331,26 @@ class MainWindow(QMainWindow):
         self.chip_edit_banner.hide()
 
         central_lay.addWidget(self.chip_edit_banner)
+
+        # Silent crash-recovery banner (hidden unless a prior unsaved snapshot exists)
+        self.recovery_banner = QFrame(self.central_host)
+        self.recovery_banner.setObjectName("RecoveryBanner")
+        rec_lay = QHBoxLayout(self.recovery_banner)
+        rec_lay.setContentsMargins(10, 5, 10, 5)
+        rec_lay.setSpacing(8)
+        self.recovery_label = QLabel("Unsaved circuit recovered from autosave.", self.recovery_banner)
+        self.btn_recovery_restore = QPushButton("Restore", self.recovery_banner)
+        self.btn_recovery_restore.setFixedHeight(22)
+        self.btn_recovery_restore.clicked.connect(self._on_restore_autosave)
+        self.btn_recovery_discard = QPushButton("Discard", self.recovery_banner)
+        self.btn_recovery_discard.setFixedHeight(22)
+        self.btn_recovery_discard.clicked.connect(self._on_discard_autosave)
+        rec_lay.addWidget(self.recovery_label, 1)
+        rec_lay.addWidget(self.btn_recovery_restore)
+        rec_lay.addWidget(self.btn_recovery_discard)
+        self.recovery_banner.hide()
+        central_lay.addWidget(self.recovery_banner)
+
         central_lay.addWidget(self.circuit_view, 1)
         self.setCentralWidget(self.central_host)
         self._chip_edit_stack: list[dict[str, object]] = []
@@ -362,6 +382,13 @@ class MainWindow(QMainWindow):
         self.calculators_dialog: object | None = None
         self.grapher_dialog: object | None = None
         self.analysis_setup_dialog: object | None = None
+        self.cmd_launcher_dialog: object | None = None
+        self.shortcuts_dialog: object | None = None
+        self._autosave_user_dir: Path | None = None
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setInterval(60_000)
+        self._autosave_timer.timeout.connect(self._on_autosave_tick)
+        self._autosave_timer.start()
         self._dso_dialogs: dict[str, object] = {}
         self._funcgen_dialogs: dict[str, object] = {}
         self._rlc_dialogs: dict[str, object] = {}
@@ -380,6 +407,7 @@ class MainWindow(QMainWindow):
             self.inspector_widget.set_symbol_standard(self._symbol_standard)
         self.apply_theme(self.theme, persist=False)
         self._update_window_title()
+        self.check_and_show_autosave_recovery()
 
     def _on_undo_clean_changed(self, _clean: bool = False) -> None:
         self._update_window_title()
@@ -462,6 +490,16 @@ class MainWindow(QMainWindow):
         )
         self.act_export_report.triggered.connect(self._on_export_report)
         file_menu.addAction(self.act_export_report)
+
+        self.act_export_pdf = QAction("Export Schematic &PDF (Lab Report)...", self)
+        self.act_export_pdf.setToolTip("Export schematic with EDA title block as landscape A4 PDF")
+        self.act_export_pdf.triggered.connect(self._on_export_pdf)
+        file_menu.addAction(self.act_export_pdf)
+
+        self.act_export_bom_csv = QAction("Export &BOM CSV...", self)
+        self.act_export_bom_csv.setToolTip("Export Bill of Materials CSV (Qty, RefDes, Component, Value, Rating/Model)")
+        self.act_export_bom_csv.triggered.connect(self._on_export_bom_csv)
+        file_menu.addAction(self.act_export_bom_csv)
 
         self.act_copy_clean_schematic = QAction(
             "Copy Clean Schematic to C&lipboard", self
@@ -580,6 +618,12 @@ class MainWindow(QMainWindow):
         self.act_select_all.setToolTip("Select all components, wires, and junctions (Shortcut: Ctrl+A)")
         self.act_select_all.triggered.connect(self.circuit_scene.select_all)
         edit_menu.addAction(self.act_select_all)
+
+        self.act_cmd_palette = QAction("Command &Palette...", self)
+        self.act_cmd_palette.setShortcut(QKeySequence("Ctrl+K"))
+        self.act_cmd_palette.setToolTip("Search and run any command, component, example, or analysis (Ctrl+K)")
+        self.act_cmd_palette.triggered.connect(self.open_command_palette_dialog)
+        edit_menu.addAction(self.act_cmd_palette)
 
         edit_menu.addSeparator()
         self.act_rotate = QAction("&Rotate (Ctrl+R)", self)
@@ -1032,6 +1076,12 @@ class MainWindow(QMainWindow):
         help_menu.addAction(self.act_report_issue)
 
         help_menu.addSeparator()
+        self.act_shortcuts_cheatsheet = QAction("&Keyboard Shortcuts...", self)
+        self.act_shortcuts_cheatsheet.setShortcuts([QKeySequence("F1"), QKeySequence("?")])
+        self.act_shortcuts_cheatsheet.setToolTip("View categorized keyboard shortcuts cheat sheet (F1 / ?)")
+        self.act_shortcuts_cheatsheet.triggered.connect(self.open_shortcuts_cheatsheet_dialog)
+        help_menu.addAction(self.act_shortcuts_cheatsheet)
+
         self.act_about = QAction(f"&About {APP_NAME}", self)
         self.act_about.setToolTip(f"About {APP_NAME}")
         self.act_about.triggered.connect(self._show_about_dialog)
@@ -1735,6 +1785,14 @@ class MainWindow(QMainWindow):
         self.circuit_scene.undo_stack.setClean()
         self._current_path = p
         self._switch_modified = False
+        try:
+            from circuitsim.io.autosave import clear_autosave_snapshot
+
+            clear_autosave_snapshot(user_dir=self._autosave_user_dir)
+        except Exception:
+            pass
+        if hasattr(self, "recovery_banner"):
+            self.recovery_banner.hide()
         self._update_window_title()
         self.statusBar().showMessage(f"Saved {p.name}", 4000)
         return True
@@ -1861,6 +1919,203 @@ class MainWindow(QMainWindow):
         comps = [item.component for item in self.circuit_scene.placed_items]
         dlg = BOMDialog(comps, parent=self)
         dlg.exec()
+
+    def _on_export_pdf(self) -> None:
+        from circuitsim.canvas.export import export_schematic_pdf
+        from circuitsim.ui.export_dialog import SchematicExportDialog
+
+        if not self.circuit_scene.placed_items and not self.circuit_scene.placed_wires:
+            QMessageBox.information(self, "Export PDF", "Circuit is empty. Nothing to export.")
+            return
+        stem = self._current_path.stem if self._current_path else "schematic"
+        dlg = SchematicExportDialog(
+            default_format="pdf", default_title=stem, theme=self.theme, parent=self
+        )
+        if dlg.exec() != SchematicExportDialog.DialogCode.Accepted:
+            return
+        fmt = dlg.selected_format()
+        if fmt == "bom":
+            self._on_export_bom_csv()
+            return
+        if fmt == "svg":
+            path, _ = QFileDialog.getSaveFileName(self, "Export SVG", f"{stem}.svg", "SVG (*.svg)")
+            if path and export_schematic_to_svg(
+                self.circuit_scene, path, theme_mode=ThemeMode.LIGHT if dlg.use_print_light() else self.theme
+            ):
+                self.statusBar().showMessage(f"Exported SVG: {path}", 3000)
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Export Lab Report PDF", f"{stem}.pdf", "PDF Files (*.pdf)")
+        if path and export_schematic_pdf(
+            self.circuit_scene, path, title=dlg.report_title(), theme_mode=self.theme, print_friendly=dlg.use_print_light()
+        ):
+            self.statusBar().showMessage(f"Exported PDF: {path}", 3000)
+
+    def _on_export_bom_csv(self) -> None:
+        from circuitsim.io.bom_export import export_bom_csv_simple
+
+        comps = [item.component for item in self.circuit_scene.placed_items]
+        if not comps:
+            QMessageBox.information(self, "Export BOM CSV", "Circuit has no components.")
+            return
+        stem = self._current_path.stem if self._current_path else "bom"
+        path, _ = QFileDialog.getSaveFileName(self, "Export BOM CSV", f"{stem}_bom.csv", "CSV Files (*.csv)")
+        if path:
+            export_bom_csv_simple(comps, path)
+            self.statusBar().showMessage(f"Exported BOM CSV: {path}", 3000)
+
+    def build_command_palette_entries(self):
+        """Assemble searchable `CommandEntry` items across Actions, Components, Examples, and SPICE Analyses."""
+        from circuitsim.engine.examples_catalog import EXAMPLES_CATALOG
+        from circuitsim.ui.command_palette import CommandEntry
+
+        entries: list[CommandEntry] = [
+            CommandEntry("act_new", "New Circuit", "Action", "Ctrl+N", ("clear", "reset"), self._on_new_circuit),
+            CommandEntry("act_open", "Open Circuit...", "Action", "Ctrl+O", ("load",), self._on_open_circuit),
+            CommandEntry("act_save", "Save Circuit", "Action", "Ctrl+S", ("write",), self._on_save_circuit),
+            CommandEntry("act_run", "Run Simulation", "Action", "F5", ("start", "simulate"), self.start_simulation),
+            CommandEntry("act_pause", "Pause Simulation", "Action", "F6", (), self.pause_simulation),
+            CommandEntry("act_stop", "Stop Simulation", "Action", "Shift+F5", (), self.stop_simulation),
+            CommandEntry("act_graph", "Pro SPICE Analyses...", "SPICE Analysis", "Ctrl+Shift+G", ("dc sweep", "ac", "noise", "fourier"), lambda: self.open_analysis_setup_dialog()),
+            CommandEntry("act_grapher", "Open Simulation Grapher", "SPICE Analysis", "", ("plot", "waveform"), self.open_grapher_dialog),
+            CommandEntry("act_examples", "Open Examples Gallery...", "Tool", "", ("examples", "samples"), self.open_examples_gallery_dialog),
+            CommandEntry("act_labs", "Toggle Guided Labs Dock", "Tool", "", ("labs", "tutorial", "learn"), self.toggle_guided_labs_dock),
+            CommandEntry("act_explain", "Explain This Circuit...", "Tool", "", ("topology", "formulas", "explain"), self.open_explain_circuit_dialog),
+            CommandEntry("act_vcolors", "Toggle Voltage Colors", "Overlay", "", ("colors",), self.act_voltage_colors.trigger),
+            CommandEntry("act_cdots", "Toggle Current Flow Dots", "Overlay", "", ("current", "flow"), self.act_current_dots.trigger),
+            CommandEntry("act_pdf", "Export PDF Lab Report...", "Action", "", ("pdf", "print"), self._on_export_pdf),
+            CommandEntry("act_bom", "Export BOM CSV...", "Action", "", ("bom", "csv", "parts"), self._on_export_bom_csv),
+            CommandEntry("act_shortcuts", "Keyboard Shortcuts Cheat Sheet", "Tool", "?", ("help", "keys"), self.open_shortcuts_cheatsheet_dialog),
+        ]
+        for comp_id, _lbl, tb_text, key_hint in (
+            ("resistor", "Resistor", "Resistor", "R"),
+            ("capacitor", "Capacitor", "Capacitor", "C"),
+            ("inductor", "Inductor", "Inductor", "L"),
+            ("led", "LED", "LED", "D"),
+            ("diode", "Diode", "Diode", ""),
+            ("dc_voltage", "DC Voltage Source", "DC V", "V"),
+            ("ac_voltage", "AC Voltage Source", "AC V", ""),
+            ("dc_current", "DC Current Source", "DC I", "I"),
+            ("ground", "Ground (0 V)", "GND", "G"),
+            ("opamp", "Op-Amp", "Op-Amp", ""),
+            ("oscilloscope", "DSO-1062D Oscilloscope", "DSO", ""),
+        ):
+            entries.append(
+                CommandEntry(
+                    f"place_{comp_id}",
+                    f"Place {tb_text}",
+                    "Component",
+                    key_hint,
+                    (comp_id, "place", "add"),
+                    lambda cid=comp_id: self.circuit_view.start_component_placement(cid),
+                )
+            )
+        for ex in EXAMPLES_CATALOG:
+            entries.append(
+                CommandEntry(
+                    f"ex_{ex.id}",
+                    f"Example: {ex.title}",
+                    "Example",
+                    "",
+                    (ex.id, ex.category, ex.difficulty, ex.description),
+                    lambda eid=ex.id: self.open_example_by_id(eid),
+                )
+            )
+        return entries
+
+    def open_command_palette_dialog(self):
+        """Open centered Command Palette modal (`Ctrl+K`)."""
+        from circuitsim.ui.command_palette import CommandPaletteDialog
+
+        dlg = CommandPaletteDialog(
+            self.build_command_palette_entries(),
+            theme=self.theme,
+            parent=self,
+        )
+        self.cmd_launcher_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        dlg.search_input.setFocus()
+        return dlg
+
+    def open_shortcuts_cheatsheet_dialog(self):
+        """Open Keyboard Shortcuts Cheat Sheet modal (`F1` / `?`)."""
+        from circuitsim.ui.command_palette import ShortcutCheatSheetDialog
+
+        dlg = ShortcutCheatSheetDialog(theme=self.theme, parent=self)
+        self.shortcuts_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        return dlg
+
+    def _on_autosave_tick(self) -> None:
+        if getattr(self, "_is_closing", False):
+            return
+        if not self.circuit_scene.placed_items or not self.has_unsaved_changes():
+            return
+        try:
+            from circuitsim.io.autosave import write_autosave_snapshot
+            from circuitsim.wiring.serializer import document_to_dict_v2
+
+            doc_dict = document_to_dict_v2(
+                self.circuit_scene.to_document_v2(self._current_view_state())
+            )
+            src = str(self._current_path) if self._current_path else ""
+            write_autosave_snapshot(doc_dict, source_path=src, user_dir=self._autosave_user_dir)
+        except Exception:
+            pass
+
+    def check_and_show_autosave_recovery(
+        self,
+        *,
+        user_dir: Path | None = None,
+        force: bool = False,
+    ) -> bool:
+        """Show recovery banner if an autosave snapshot exists (skipped during pytest unless forced)."""
+        if user_dir is not None:
+            self._autosave_user_dir = user_dir
+        if not force and (
+            os.environ.get("PYTEST_CURRENT_TEST")
+            or os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen"
+        ):
+            return False
+        from circuitsim.io.autosave import has_autosave_snapshot
+
+        if not has_autosave_snapshot(user_dir=self._autosave_user_dir):
+            return False
+        self.recovery_banner.show()
+        return True
+
+    def _on_restore_autosave(self) -> bool:
+        from circuitsim.io.autosave import clear_autosave_snapshot, load_autosave_snapshot
+        from circuitsim.wiring.serializer import loads_document_v2
+
+        rec = load_autosave_snapshot(user_dir=self._autosave_user_dir)
+        self.recovery_banner.hide()
+        if rec is None:
+            return False
+        try:
+            doc = loads_document_v2(json.dumps(rec.document))
+            self.circuit_scene.load_document(doc)
+            self._current_path = Path(rec.source_path) if rec.source_path else None
+            self._switch_modified = True
+            self._update_window_title()
+            self._sync_schematic_to_worker()
+            self.circuit_view.zoom_to_fit()
+            self.circuit_view.update_onboarding_visibility()
+            clear_autosave_snapshot(user_dir=self._autosave_user_dir)
+            self.statusBar().showMessage("Restored unsaved circuit from autosave.", 4000)
+            return True
+        except Exception:
+            return False
+
+    def _on_discard_autosave(self) -> None:
+        from circuitsim.io.autosave import clear_autosave_snapshot
+
+        clear_autosave_snapshot(user_dir=self._autosave_user_dir)
+        self.recovery_banner.hide()
+        self.statusBar().showMessage("Autosave snapshot discarded.", 3000)
 
     def show_calculators_dialog(self) -> object:
         from circuitsim.dialogs.calculators_dialog import CalculatorsDialog
@@ -3196,6 +3451,8 @@ class MainWindow(QMainWindow):
             "analysis_setup_dialog",
             "examples_gallery_dialog",
             "explain_circuit_dialog",
+            "cmd_launcher_dialog",
+            "shortcuts_dialog",
             "instruments_dialog",
             "calculators_dialog",
             "sweep_dialog",
@@ -3221,6 +3478,11 @@ class MainWindow(QMainWindow):
                         sync_native_window_title_bar(sub_dlg, palette.is_dark)
                     except RuntimeError:
                         pass
+        if hasattr(self, "recovery_banner"):
+            self.recovery_banner.setStyleSheet(
+                f"QFrame#RecoveryBanner {{ background-color: {palette.ui_bg_card}; "
+                f"border-bottom: 1px solid {palette.accent}; padding: 2px; }}"
+            )
         if hasattr(self, "_util_buttons"):
             for ub in self._util_buttons:
                 ub.setStyleSheet(
@@ -4322,6 +4584,14 @@ class MainWindow(QMainWindow):
             pass
 
         # 3. Stop the simulation worker thread and wait for it
+        if hasattr(self, "_autosave_timer"):
+            self._autosave_timer.stop()
+        try:
+            from circuitsim.io.autosave import clear_autosave_snapshot
+
+            clear_autosave_snapshot(user_dir=self._autosave_user_dir)
+        except Exception:
+            pass
         self.settings.unregister_shortcuts_listener(self.apply_shortcuts)
         self.sim_controller.shutdown()
 

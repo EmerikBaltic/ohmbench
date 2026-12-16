@@ -232,6 +232,40 @@ def export_bom_csv(report: BOMReport, path: str | Path | None = None) -> str:
     return text
 
 
+def export_bom_csv_simple(
+    components: Iterable[Component],
+    path: str | Path | None = None,
+) -> str:
+    """Format grouped BOM CSV with `(Qty, RefDes, Component, Value, Rating/Model)` headers."""
+    report = generate_bom_report(components)
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["Qty", "RefDes", "Component", "Value", "Rating/Model"])
+    by_name = {c.name: c for c in components}
+    for item in report.items:
+        sample = by_name.get(item.designators[0]) if item.designators else None
+        model_str = str(getattr(sample, "model_name", "") or "").strip() if sample is not None else ""
+        if model_str:
+            rating_col = f"{model_str} ({item.max_power_mw:.0f} mW)"
+        else:
+            rating_col = f"{item.package} ({item.max_power_mw:.0f} mW)"
+        writer.writerow(
+            [
+                item.quantity,
+                ", ".join(item.designators),
+                item.component_type,
+                item.value,
+                rating_col,
+            ]
+        )
+    text = buf.getvalue()
+    if path is not None:
+        out_p = Path(path)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(text, encoding="utf-8")
+    return text
+
+
 def export_bom_markdown(report: BOMReport, path: str | Path | None = None) -> str:
     """Format a ``BOMReport`` as a GitHub-flavored Markdown BOM & thermal budget table."""
     lines = [
