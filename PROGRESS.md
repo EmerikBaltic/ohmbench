@@ -815,6 +815,19 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `S5` | PyInstaller packaging (`ohmbench.spec` `hiddenimports`), theme palette AST audit & Qt-free core audit | `[x]` | Done (`packaging/ohmbench.spec` updated with `ngspice_analyses`, `grapher_dialog`, `analysis_setup_dialog`; `test_paint_safety_and_theme_palette.py` `6 passed in 18.32s`; `0` Qt imports in `components`/`engine`/`scope`/`io`/`wiring`) |
 | `GATE S` | Phase S full verification batches, `PROGRESS.md` update & `checkpoint/S-done` tag | `[x]` | Done (`28 passed in 22.82s` across `test_s_simulation_grapher.py` [9/9], `test_r_ngspice_and_subckt.py` [13/13], `test_paint_safety_and_theme_palette.py` [6/6], 0 skipped; `0` Qt imports in core packages; tagged `checkpoint/S-done`) |
 
+## PHASE T QUEUE (MODERN UI OVERHAUL — MIDNIGHT & CLASSIC LIGHT — + FULL UX & STABILITY POLISH)
+
+| Item | Description | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| `T0` | Branch setup (`phase-t-ui-overhaul-and-ux-polish`), Phase T queue in `PROGRESS.md` & `tests/test_t_ui_overhaul_and_ux_polish.py` | `[x]` | Done |
+| `T1` | Unified Design System (`Midnight` & `Classic light` themes, `hover_border`/`run_*`/`stop_accent` tokens, Windows DWM title bar sync & multi-window sync) | `[ ]` | Pending |
+| `T2` | Spacious `ToolButtonTextUnderIcon` Command Bar, solid emerald Run pill, full-width `Quick add` bar & `Start your circuit` empty-canvas onboarding card | `[ ]` | Pending |
+| `T3` | Left `Components` dock polish & right `Properties` structured rounded cards (`Circuit`, `Simulation` solver, `View`, `Selected Component` / `Live Telemetry`, zero `QSlider`) | `[ ]` | Pending |
+| `T4` | Comprehensive stability audit: all components `get_editable_parameters()`/`reset_state()`, wire-graph delete/undo/redo resilience, live-edit safety & engineering-unit parsing | `[ ]` | Pending |
+| `T5` | Workflow & usability friction fixes: `Esc`/right-click mode cancel, window title & unsaved guard, navigation/`Ctrl+0` fit, gentle empty-circuit Run, persistent preferences | `[ ]` | Pending |
+| `T6` | Packaging spec (`ohmbench.spec`) check & Qt-free core audit | `[ ]` | Pending |
+| `GATE T` | Full Phase T regression suite verification & `checkpoint/T-done` tag | `[ ]` | Pending |
+
 
 
 
