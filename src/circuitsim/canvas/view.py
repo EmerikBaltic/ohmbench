@@ -1306,6 +1306,30 @@ class CircuitView(QGraphicsView):
                     event.accept()
                     return
 
+            # Alt + Left-Click/Drag on a ComponentItem clones it 1 grid step and readies drag
+            alt_hit = self.circuit_scene.itemAt(scene_pt, self.transform())
+            while (
+                alt_hit is not None
+                and not isinstance(alt_hit, ComponentItem)
+                and alt_hit.parentItem() is not None
+            ):
+                alt_hit = alt_hit.parentItem()
+            if (
+                bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+                and not self._wire_mode_enabled
+                and not self.live_probe_hud_enabled
+                and isinstance(alt_hit, ComponentItem)
+            ):
+                if not alt_hit.isSelected():
+                    self.circuit_scene.clearSelection()
+                    alt_hit.setSelected(True)
+                self.circuit_scene.duplicate_selected(offset_px=(20.0, 20.0))
+                self.circuit_scene.begin_component_move_tracking()
+                self._left_press_pos = event_pos
+                self._drag_threshold_reached = False
+                event.accept()
+                return
+
             # Check if clicking a Switch component body (to toggle on release if not dragged,
             # or hold closed for momentary pushbuttons)
             hit_item = self.circuit_scene.itemAt(scene_pt, self.transform())
@@ -1437,6 +1461,8 @@ class CircuitView(QGraphicsView):
             self.probe_hud.hide()
 
         self._update_cursor_for_scene_pos(scene_pt)
+        if not (event.buttons() & Qt.MouseButton.LeftButton):
+            self.circuit_scene.update_net_highlight_at(scene_pt)
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
@@ -1702,6 +1728,36 @@ class CircuitView(QGraphicsView):
                     lambda wp=wid_probe: self.circuit_scene.toggle_voltage_probe_badge(wp)
                 )
                 menu.addAction(act_probe)
+            menu.addSeparator()
+
+        if len(selected_comps) >= 2:
+            align_menu = menu.addMenu("Align && Distribute")
+            for mode_key, lbl in (
+                ("left", "Align Left Edges"),
+                ("center_h", "Align Horizontal Centers"),
+                ("right", "Align Right Edges"),
+                ("top", "Align Top Edges"),
+                ("center_v", "Align Vertical Centers"),
+                ("bottom", "Align Bottom Edges"),
+            ):
+                act_al = QAction(lbl, align_menu)
+                act_al.triggered.connect(
+                    lambda _chk=False, mk=mode_key: self.circuit_scene.align_selected(mk)
+                )
+                align_menu.addAction(act_al)
+            align_menu.addSeparator()
+            act_dh = QAction("Distribute Horizontally", align_menu)
+            act_dh.setEnabled(len(selected_comps) >= 3)
+            act_dh.triggered.connect(
+                lambda: self.circuit_scene.distribute_selected("horizontal")
+            )
+            align_menu.addAction(act_dh)
+            act_dv = QAction("Distribute Vertically", align_menu)
+            act_dv.setEnabled(len(selected_comps) >= 3)
+            act_dv.triggered.connect(
+                lambda: self.circuit_scene.distribute_selected("vertical")
+            )
+            align_menu.addAction(act_dv)
             menu.addSeparator()
 
         act_rotate = QAction("Rotate 90° CW\tR", menu)

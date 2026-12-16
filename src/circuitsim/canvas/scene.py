@@ -173,6 +173,9 @@ class CircuitScene(QGraphicsScene):
 
         # Interactive wire routing preview & terminal hover
         self._hovered_terminal_pt: PointPx | None = None
+        self._hovered_terminal_unconnected: bool = False
+        self._highlighted_net_id: str | None = None
+        self._highlighted_net_pts: set[PointPx] = set()
         self._wire_start_pt: PointPx | None = None
         self._wire_start_att: Attachment | None = None
         self._wire_end_att: Attachment | None = None
@@ -1284,8 +1287,12 @@ class CircuitScene(QGraphicsScene):
         g = graph if graph is not None else self._wire_graph
         term_hit = self.find_terminal_near(scene_pos)
         new_hover: PointPx | None = None
+        new_unconnected = False
         if term_hit is not None:
-            new_hover = term_hit[2]
+            hit_comp, hit_tname, hit_pt = term_hit
+            new_hover = hit_pt
+            tref = TerminalRef(hit_comp.component.name, hit_tname)
+            new_unconnected = not bool(g.attached_wires(tref))
         else:
             j_ref = self._find_junction_at(
                 scene_pos,
@@ -1310,11 +1317,69 @@ class CircuitScene(QGraphicsScene):
         if (
             new_hover != self._hovered_terminal_pt
             or new_end_hover != self._hovered_wire_end_pt
+            or new_unconnected != self._hovered_terminal_unconnected
         ):
             self._hovered_terminal_pt = new_hover
+            self._hovered_terminal_unconnected = new_unconnected
             self._hovered_wire_end_pt = new_end_hover
             self.update()
         return self._hovered_terminal_pt
+
+    @property
+    def highlighted_net_id(self) -> str | None:
+        """Return currently highlighted electrical net ID, if any."""
+        return self._highlighted_net_id
+
+    def set_highlighted_net(self, net_id: str | None) -> None:
+        """Highlight all wires and terminal points belonging to `net_id`."""
+        from circuitsim.canvas.schematic_qol import collect_net_highlight_items
+
+        clean_id = str(net_id or "").strip() or None
+        if clean_id == self._highlighted_net_id and clean_id is not None:
+            return
+        self._highlighted_net_id = clean_id
+        if clean_id is None:
+            for witem in self._wire_items:
+                witem.set_net_highlighted(False)
+            if self._highlighted_net_pts:
+                self._highlighted_net_pts.clear()
+                self.update()
+            return
+
+        w_ids, pts = collect_net_highlight_items(self, clean_id)
+        for witem in self._wire_items:
+            witem.set_net_highlighted(witem.wire_id in w_ids)
+        self._highlighted_net_pts = set(pts)
+        self.update()
+
+    def update_net_highlight_at(self, scene_pos: QPointF | None) -> str | None:
+        """Resolve net under cursor (`wire`, `terminal`, or `NetLabel`) and highlight all connected segments."""
+        if scene_pos is None or not self._placed_items and not self._wire_items:
+            self.set_highlighted_net(None)
+            return None
+
+        target_net: str | None = None
+        term_hit = self.find_terminal_near(scene_pos)
+        if term_hit is not None:
+            comp_item, tname, _ = term_hit
+            conn = self.extract_connectivity_result()
+            target_net = conn.component_nodes.get(comp_item.component.name, {}).get(tname)
+        else:
+            seg_hit = self.find_wire_segment_near(scene_pos, tolerance_px=6.5)
+            if seg_hit is not None:
+                w_item = seg_hit[0]
+                conn = self.extract_connectivity_result()
+                target_net = conn.wire_to_node.get(w_item.wire_id)
+            else:
+                for it in self.items(scene_pos):
+                    if isinstance(it, ComponentItem) and it.component.component_type == "net_label":
+                        conn = self.extract_connectivity_result()
+                        node_map = conn.component_nodes.get(it.component.name, {})
+                        if node_map:
+                            target_net = next(iter(node_map.values()))
+                        break
+        self.set_highlighted_net(target_net)
+        return target_net
 
     def start_wire_preview(
         self, start_pos: QPointF | tuple[float, float]
@@ -3548,11 +3613,15 @@ class CircuitScene(QGraphicsScene):
         )
         return True
 
-    def duplicate_selected(self) -> bool:
-        """Copy selected subcircuit items and paste them offset by `(+60, +60)` in one undo step."""
+    def duplicate_selected(
+        self, *, offset_px: tuple[float, float] | None = None
+    ) -> bool:
+        """Copy selected subcircuit items and paste them (default `(+60, +60)` grid offset) in one undo step."""
         if not self.copy_selected():
             return False
-        return self.paste_clipboard()
+        if offset_px is None:
+            return self.paste_clipboard()
+        return self.paste_clipboard(offset_px=offset_px)
 
     # ------------------------------------------------------------------
     # Netlist Extraction (CircuitScene.build_circuit)
@@ -4795,6 +4864,16 @@ class CircuitScene(QGraphicsScene):
                 for hx, hy in handle_pts:
                     painter.drawEllipse(QPointF(float(hx), float(hy)), 4.5, 4.5)
 
+            # 2b. Highlighted net terminal rings
+            if self._highlighted_net_pts:
+                net_col = QColor(palette.accent)
+                net_fill = QColor(palette.accent)
+                net_fill.setAlpha(45)
+                painter.setPen(QPen(net_col, 1.6))
+                painter.setBrush(QBrush(net_fill))
+                for nx, ny in self._highlighted_net_pts:
+                    painter.drawEllipse(QPointF(float(nx), float(ny)), 5.8, 5.8)
+
             # 3. Draw glowing highlight ring around hovered terminal or wire snap target
             if self._hovered_terminal_pt is not None:
                 hx, hy = self._hovered_terminal_pt
@@ -4803,7 +4882,8 @@ class CircuitScene(QGraphicsScene):
                 fill_col.setAlpha(65)
                 painter.setPen(QPen(hover_col, 2.0))
                 painter.setBrush(QBrush(fill_col))
-                painter.drawEllipse(QPointF(float(hx), float(hy)), 7.0, 7.0)
+                ring_r = 8.0 if self._hovered_terminal_unconnected else 7.0
+                painter.drawEllipse(QPointF(float(hx), float(hy)), ring_r, ring_r)
 
             painter.restore()
         except Exception as exc:

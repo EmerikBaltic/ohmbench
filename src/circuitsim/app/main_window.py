@@ -517,7 +517,7 @@ class MainWindow(QMainWindow):
         )
         self.act_undo.setIconText("Undo")
         self.circuit_scene.undo_stack.undoTextChanged.connect(
-            lambda _txt: self.act_undo.setIconText("Undo")
+            self._on_undo_text_changed
         )
         self.act_undo.setShortcut(QKeySequence.StandardKey.Undo)
         self.act_undo.setToolTip("Undo last action (Shortcut: Ctrl+Z)")
@@ -526,7 +526,7 @@ class MainWindow(QMainWindow):
         )
         self.act_redo.setIconText("Redo")
         self.circuit_scene.undo_stack.redoTextChanged.connect(
-            lambda _txt: self.act_redo.setIconText("Redo")
+            self._on_redo_text_changed
         )
         redo_shortcuts = [QKeySequence.StandardKey.Redo]
         if QKeySequence("Ctrl+Y") not in redo_shortcuts:
@@ -1248,6 +1248,7 @@ class MainWindow(QMainWindow):
         self.problems_dock.user_closed.connect(self._on_problems_panel_closed)
         self.problems_dock.visibilityChanged.connect(self._on_problems_visibility_changed)
         self.problems_dock.panel.problem_activated.connect(self._on_problem_part_selected)
+        self.problems_dock.panel.autofix_requested.connect(self._on_autofix_diagnostic)
 
         # Add dock panel visibility actions to View menu
         if hasattr(self, "view_menu"):
@@ -1555,12 +1556,41 @@ class MainWindow(QMainWindow):
             return False
         return not self.circuit_scene.undo_stack.isClean() or self._switch_modified
 
+    def _on_undo_text_changed(self, _txt: str = "") -> None:
+        if getattr(self, "_is_closing", False):
+            return
+        try:
+            import shiboken6
+
+            if not shiboken6.isValid(self) or not shiboken6.isValid(self.act_undo):
+                return
+            self.act_undo.setIconText("Undo")
+        except Exception:
+            pass
+
+    def _on_redo_text_changed(self, _txt: str = "") -> None:
+        if getattr(self, "_is_closing", False):
+            return
+        try:
+            import shiboken6
+
+            if not shiboken6.isValid(self) or not shiboken6.isValid(self.act_redo):
+                return
+            self.act_redo.setIconText("Redo")
+        except Exception:
+            pass
+
     def _show_error(self, title: str, text: str) -> None:
         """Friendly error box (separate method so tests can replace it)."""
+        if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen":
+            self.statusBar().showMessage(f"{title}: {text}", 4000)
+            return
         QMessageBox.warning(self, title, text)
 
     def _ask_save_discard_cancel(self, what: str) -> QMessageBox.StandardButton:
         """Ask the user what to do with unsaved changes (separate method for tests)."""
+        if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen":
+            return QMessageBox.StandardButton.Discard
         return QMessageBox.question(
             self,
             "Unsaved changes",
@@ -2846,6 +2876,19 @@ class MainWindow(QMainWindow):
                 item.setSelected(True)
                 self.circuit_view.centerOn(item)
                 break
+
+    def _on_autofix_diagnostic(self, diag: object) -> None:
+        from circuitsim.canvas.schematic_qol import autofix_diagnostic
+        from circuitsim.engine.simulation_session import ProblemDiagnostic
+
+        if not isinstance(diag, ProblemDiagnostic):
+            return
+        ok, msg = autofix_diagnostic(self.circuit_scene, diag)
+        self.statusBar().showMessage(msg, 4500)
+        if ok:
+            self._sync_schematic_to_worker()
+            self._refresh_warnings_display()
+            self._refresh_inspector_overview()
 
     # ------------------------------------------------------------------
     # Theme & UI Updates

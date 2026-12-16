@@ -78,6 +78,7 @@ class WireItem(QGraphicsObject):
         self.dot_phase: float = 0.0
         self.show_probe_badge: bool = False
         self.probe_badge_text: str = ""
+        self.net_highlighted: bool = False
         self._rebuild_paths()
 
         if not is_preview:
@@ -150,6 +151,14 @@ class WireItem(QGraphicsObject):
     def set_theme(self, theme: ThemeMode) -> None:
         """Update theme color and repaint."""
         self.theme = theme
+        self.update()
+
+    def set_net_highlighted(self, highlighted: bool) -> None:
+        """Toggle live net highlighting on this wire segment."""
+        flag = bool(highlighted)
+        if self.net_highlighted == flag:
+            return
+        self.net_highlighted = flag
         self.update()
 
     def set_diagnostic(
@@ -398,6 +407,30 @@ class WireItem(QGraphicsObject):
                 QPen(
                     active_color,
                     2.4,
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                    Qt.PenJoinStyle.MiterJoin,
+                )
+            )
+            painter.drawPath(self._path)
+        elif self.net_highlighted:
+            active_color = QColor(palette.accent)
+            glow_col = QColor(active_color)
+            glow_col.setAlpha(72)
+            painter.setPen(
+                QPen(
+                    glow_col,
+                    5.2,
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                    Qt.PenJoinStyle.RoundJoin,
+                )
+            )
+            painter.drawPath(self._path)
+            painter.setPen(
+                QPen(
+                    active_color,
+                    2.6,
                     Qt.PenStyle.SolidLine,
                     Qt.PenCapStyle.RoundCap,
                     Qt.PenJoinStyle.MiterJoin,

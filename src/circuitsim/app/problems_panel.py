@@ -137,6 +137,7 @@ class ProblemsPanel(QWidget):
 
     close_requested = Signal()
     problem_activated = Signal(str)  # Emits primary component name to select and center
+    autofix_requested = Signal(object)  # Emits ProblemDiagnostic to auto-fix
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -171,7 +172,7 @@ class ProblemsPanel(QWidget):
 
         # Tree widget listing diagnostics
         self.tree = QTreeWidget(self)
-        self.tree.setHeaderLabels(["Severity", "Explanation", "Part"])
+        self.tree.setHeaderLabels(["Severity", "Explanation", "Part", "Action"])
         self.tree.setRootIsDecorated(False)
         self.tree.setAlternatingRowColors(True)
         self.tree.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -182,6 +183,7 @@ class ProblemsPanel(QWidget):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
 
         self.tree.itemClicked.connect(self._on_item_clicked)
         self.tree.itemDoubleClicked.connect(self._on_item_clicked)
@@ -189,6 +191,8 @@ class ProblemsPanel(QWidget):
 
     def update_diagnostics(self, diagnostics: Sequence[ProblemDiagnostic]) -> None:
         """Populate the tree with active problem diagnostics."""
+        from circuitsim.canvas.schematic_qol import is_diagnostic_autofixable
+
         self.tree.clear()
         n = len(diagnostics)
         self.count_label.setText(f"({n})")
@@ -209,10 +213,22 @@ class ProblemsPanel(QWidget):
             parts_str = ", ".join(diag.component_names) if diag.component_names else "--"
             icon = icons.get(diag.severity.lower(), icons["info"])
 
-            item = QTreeWidgetItem([sev_word, diag.message, parts_str])
+            item = QTreeWidgetItem([sev_word, diag.message, parts_str, ""])
             item.setIcon(0, icon)
             item.setData(0, Qt.ItemDataRole.UserRole, diag)
             self.tree.addTopLevelItem(item)
+            if is_diagnostic_autofixable(diag):
+                fix_btn = QPushButton("Auto-Fix", self.tree)
+                fix_btn.setObjectName("ProblemsAutoFixButton")
+                fix_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                fix_btn.setFixedHeight(20)
+                fix_btn.setStyleSheet(
+                    "QPushButton#ProblemsAutoFixButton { padding: 1px 8px; font-size: 8pt; font-weight: 600; }"
+                )
+                fix_btn.clicked.connect(
+                    lambda _chk=False, d=diag: self.autofix_requested.emit(d)
+                )
+                self.tree.setItemWidget(item, 3, fix_btn)
 
     def set_theme(self, theme: object) -> None:
         """Update colors of panel elements to match any of the 6 community themes."""
