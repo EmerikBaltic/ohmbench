@@ -5,12 +5,15 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, QKeyCombination, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QAction,
+    QBrush,
     QColor,
     QContextMenuEvent,
     QDragEnterEvent,
     QDragLeaveEvent,
     QDragMoveEvent,
     QDropEvent,
+    QFont,
+    QFontMetrics,
     QHelpEvent,
     QKeyEvent,
     QKeySequence,
@@ -57,6 +60,107 @@ from circuitsim.dialogs.quick_edit_dialog import QuickValueDialog
 MIME_COMPONENT_ID = "application/x-circuitsim-component-id"
 
 
+class _QuickAddPillButton(QToolButton):
+    """Quick-add pill button drawing label text and a crisp inline keycap badge."""
+
+    def __init__(self, full_name: str, key_hint: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.full_name: str = full_name
+        self.key_hint: str = key_hint
+        self._compact: bool = False
+        self._tp = get_theme_palette(ThemeMode.DARK)
+        self._hovered: bool = False
+        self.setText(full_name)
+        self.setFixedHeight(26)
+        self.setCheckable(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def set_compact(self, compact: bool) -> None:
+        self._compact = bool(compact)
+        self.setText(self.key_hint if self._compact else self.full_name)
+        self.updateGeometry()
+        self.update()
+
+    def set_theme_palette(self, tp: object) -> None:
+        self._tp = tp
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        fm = QFontMetrics(self.font())
+        if self._compact:
+            w = max(28, fm.horizontalAdvance(self.key_hint) + 16)
+            return QSize(w, 26)
+        lbl_w = fm.horizontalAdvance(self.full_name)
+        key_w = max(16, fm.horizontalAdvance(self.key_hint) + 8)
+        return QSize(lbl_w + key_w + 22, 26)
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event) -> None:
+        _ = event
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        tp = self._tp
+        checked = self.isChecked()
+        rect = QRectF(0.5, 0.5, max(1.0, self.width() - 1.0), max(1.0, self.height() - 1.0))
+
+        if checked:
+            bg_col = QColor(tp.selection_accent)
+            bd_col = QColor(tp.selection_accent)
+            fg_col = QColor("#0B0F14") if (
+                tp.is_dark and tp.accent in ("#38BDF8", "#FAB387", "#FABD2F", "#22C55E")
+            ) else QColor("#FFFFFF")
+            key_bg = QColor(0, 0, 0, 48) if fg_col == QColor("#FFFFFF") else QColor(255, 255, 255, 70)
+            key_bd = QColor(fg_col.red(), fg_col.green(), fg_col.blue(), 110)
+        else:
+            bg_col = QColor(tp.ui_bg_deep if self._hovered else tp.ui_bg_card)
+            bd_col = QColor(tp.hover_border if self._hovered else tp.ui_border)
+            fg_col = QColor(tp.ui_text)
+            key_bg = QColor(tp.ui_bg_panel if tp.is_dark else tp.ui_bg_deep)
+            key_bd = QColor(tp.ui_border)
+
+        p.setPen(QPen(bd_col, 1.0))
+        p.setBrush(QBrush(bg_col))
+        p.drawRoundedRect(rect, 6.0, 6.0)
+
+        lbl_font = QFont(self.font())
+        lbl_font.setPointSizeF(8.5)
+        lbl_font.setWeight(QFont.Weight.DemiBold)
+        p.setFont(lbl_font)
+        p.setPen(fg_col)
+
+        if self._compact:
+            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, self.key_hint)
+            p.end()
+            return
+
+        key_w = max(16.0, float(QFontMetrics(lbl_font).horizontalAdvance(self.key_hint) + 8))
+        key_rect = QRectF(rect.right() - key_w - 6.0, rect.center().y() - 8.0, key_w, 16.0)
+        text_rect = QRectF(rect.left() + 8.0, rect.top(), max(4.0, key_rect.left() - rect.left() - 12.0), rect.height())
+
+        p.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self.full_name)
+
+        p.setPen(QPen(key_bd, 1.0))
+        p.setBrush(QBrush(key_bg))
+        p.drawRoundedRect(key_rect, 4.0, 4.0)
+
+        key_font = QFont(self.font())
+        key_font.setPointSizeF(7.5)
+        key_font.setWeight(QFont.Weight.Bold)
+        p.setFont(key_font)
+        p.setPen(fg_col if checked else QColor(tp.ui_text_muted))
+        p.drawText(key_rect, Qt.AlignmentFlag.AlignCenter, self.key_hint)
+        p.end()
+
+
 class FloatingQuickPlaceStrip(QFrame):
     """Full-width docked `Quick add` bar anchored across the top edge of CircuitView viewport."""
 
@@ -78,7 +182,7 @@ class FloatingQuickPlaceStrip(QFrame):
         self.setObjectName("FloatingQuickStrip")
         self._theme: ThemeMode = ThemeMode.DARK
         self._active_cid: str = ""
-        self._buttons: dict[str, QToolButton] = {}
+        self._buttons: dict[str, _QuickAddPillButton] = {}
         self._compact_mode: bool = False
         self.setFixedHeight(36)
 
@@ -91,13 +195,9 @@ class FloatingQuickPlaceStrip(QFrame):
         lay.addWidget(self._lbl_title)
 
         for full_name, short_txt, cid, tip in self.QUICK_ITEMS:
-            btn = QToolButton(self)
+            btn = _QuickAddPillButton(full_name, short_txt, self)
             btn.setObjectName(f"quick_strip_{cid}")
-            btn.setText(f"{full_name}  [{short_txt}]")
             btn.setToolTip(tip)
-            btn.setCheckable(True)
-            btn.setFixedHeight(26)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _chk=False, comp_id=cid: self.place_requested.emit(comp_id))
             lay.addWidget(btn)
             self._buttons[cid] = btn
@@ -122,17 +222,15 @@ class FloatingQuickPlaceStrip(QFrame):
 
     @property
     def buttons(self) -> dict[str, QToolButton]:
-        return self._buttons
+        return self._buttons  # type: ignore[return-value]
 
     def update_responsive_labels(self, available_width: int) -> None:
         compact = available_width < 660
         if compact == self._compact_mode:
             return
         self._compact_mode = compact
-        for full_name, short_txt, cid, _tip in self.QUICK_ITEMS:
-            btn = self._buttons.get(cid)
-            if btn is not None:
-                btn.setText(short_txt if compact else f"{full_name}  [{short_txt}]")
+        for btn in self._buttons.values():
+            btn.set_compact(compact)
 
     def set_active_component(self, component_id: str) -> None:
         """Highlight whichever quick-place button matches active placement mode."""
@@ -149,7 +247,6 @@ class FloatingQuickPlaceStrip(QFrame):
         resolved = resolve_theme_mode(theme)
         self._theme = resolved
         tp = get_theme_palette(resolved)
-        checked_fg = "#0B0F14" if tp.is_dark and tp.accent in ("#38BDF8", "#FAB387", "#FABD2F", "#22C55E") else "#FFFFFF"
         self.setStyleSheet(
             f"""
             QFrame#FloatingQuickStrip {{
@@ -165,26 +262,10 @@ class FloatingQuickPlaceStrip(QFrame):
                 padding-right: 4px;
                 background: transparent;
             }}
-            QFrame#FloatingQuickStrip QToolButton {{
-                background-color: {tp.ui_bg_card};
-                color: {tp.ui_text};
-                border: 1px solid {tp.ui_border};
-                border-radius: 6px;
-                font-weight: 600;
-                font-size: 8.5pt;
-                padding: 2px 8px;
-            }}
-            QFrame#FloatingQuickStrip QToolButton:hover {{
-                background-color: {tp.ui_bg_deep};
-                border: 1px solid {tp.hover_border};
-            }}
-            QFrame#FloatingQuickStrip QToolButton:checked {{
-                background-color: {tp.selection_accent};
-                border: 1px solid {tp.selection_accent};
-                color: {checked_fg};
-            }}
             """
         )
+        for btn in self._buttons.values():
+            btn.set_theme_palette(tp)
         self._sep.setStyleSheet(f"background-color: {tp.ui_border}; border: none;")
         self.search_btn.setIcon(make_ui_icon("search", tp.ui_text, size=14, accent=tp.accent))
         self.search_btn.setIconSize(QSize(14, 14))

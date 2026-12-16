@@ -859,17 +859,17 @@ class MainWindow(QMainWindow):
 
         # Simulation menu
         sim_menu = menu_bar.addMenu("&Simulation")
-        self.act_run = QAction("▶ &Run / Resume", self)
+        self.act_run = QAction("&Run / Resume", self)
         self.act_run.setShortcut(QKeySequence("F5"))
         self.act_run.setToolTip("Start or resume simulation (Shortcut: F5)")
         self.act_run.triggered.connect(self.start_simulation)
 
-        self.act_pause = QAction("⏸ &Pause", self)
+        self.act_pause = QAction("&Pause", self)
         self.act_pause.setShortcut(QKeySequence("F6"))
         self.act_pause.setToolTip("Pause circuit simulation (Shortcut: F6)")
         self.act_pause.triggered.connect(self.pause_simulation)
 
-        self.act_stop = QAction("⏹ &Stop", self)
+        self.act_stop = QAction("&Stop", self)
         self.act_stop.setShortcut(QKeySequence("Shift+F5"))
         self.act_stop.setToolTip("Stop simulation and reset meters/states (Shortcut: Shift+F5 / F7)")
         self.act_stop.triggered.connect(self.stop_simulation)
@@ -1054,14 +1054,14 @@ class MainWindow(QMainWindow):
             if isinstance(w_btn, _QTB):
                 w_btn.setFont(tb_font)
                 w_btn.setMinimumWidth(0)
-                w_btn.setMaximumWidth(48)
+                w_btn.setMaximumWidth(42)
 
         # Group 3: Hero Simulation Transport Pill
         self.sim_transport_pill = QFrame(self.main_tb)
         self.sim_transport_pill.setObjectName("SimTransportPill")
         self.sim_transport_pill.setFont(tb_font)
         pill_layout = QHBoxLayout(self.sim_transport_pill)
-        pill_layout.setContentsMargins(4, 2, 4, 2)
+        pill_layout.setContentsMargins(3, 2, 3, 2)
         pill_layout.setSpacing(3)
 
         self.btn_run = QToolButton(self.sim_transport_pill)
@@ -1071,30 +1071,32 @@ class MainWindow(QMainWindow):
         self.btn_run.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.btn_run.setAutoRaise(False)
         self.btn_run.setFixedHeight(26)
-        self.btn_run.setMaximumWidth(68)
+        self.btn_run.setMaximumWidth(66)
         self.btn_run.setIconSize(QSize(12, 12))
 
         self.btn_pause = QToolButton(self.sim_transport_pill)
         self.btn_pause.setObjectName("HeroPauseButton")
         self.btn_pause.setDefaultAction(self.act_pause)
         self.btn_pause.setFont(tb_font)
-        self.btn_pause.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.btn_pause.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.btn_pause.setAutoRaise(False)
         self.btn_pause.setFixedHeight(26)
-        self.btn_pause.setMaximumWidth(58)
+        self.btn_pause.setMaximumWidth(64)
+        self.btn_pause.setIconSize(QSize(12, 12))
 
         self.btn_stop = QToolButton(self.sim_transport_pill)
         self.btn_stop.setObjectName("HeroStopButton")
         self.btn_stop.setDefaultAction(self.act_stop)
         self.btn_stop.setFont(tb_font)
-        self.btn_stop.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.btn_stop.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.btn_stop.setAutoRaise(False)
         self.btn_stop.setFixedHeight(26)
-        self.btn_stop.setMaximumWidth(52)
+        self.btn_stop.setMaximumWidth(56)
+        self.btn_stop.setIconSize(QSize(12, 12))
 
         self._speed_lbl = QLabel("Speed", self.sim_transport_pill)
         self._speed_lbl.setFont(tb_font)
-        self._speed_lbl.setMaximumWidth(38)
+        self._speed_lbl.setMaximumWidth(34)
         self._speed_lbl.setStyleSheet("padding-left: 1px; background: transparent;")
         self.speed_combo = QComboBox(self.sim_transport_pill)
         self.speed_combo.setFont(tb_font)
@@ -1103,8 +1105,12 @@ class MainWindow(QMainWindow):
         self.speed_combo.addItem("0.1x slow", SimulationSpeed.SLOW_MOTION.value)
         self.speed_combo.addItem("10x fast", SimulationSpeed.FAST.value)
         self.speed_combo.setFixedHeight(24)
-        self.speed_combo.setMinimumWidth(78)
-        self.speed_combo.setMaximumWidth(86)
+        self.speed_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToContents
+        )
+        self.speed_combo.setMinimumContentsLength(13)
+        self.speed_combo.setMinimumWidth(128)
+        self.speed_combo.setMaximumWidth(148)
         self.speed_combo.currentIndexChanged.connect(self._on_speed_combo_changed)
 
         pill_layout.addWidget(self.btn_run)
@@ -1124,12 +1130,12 @@ class MainWindow(QMainWindow):
         self.util_pill.setFont(tb_font)
         util_lay = QHBoxLayout(self.util_pill)
         util_lay.setContentsMargins(0, 0, 0, 0)
-        util_lay.setSpacing(3)
+        util_lay.setSpacing(2)
         self._util_buttons: list[QToolButton] = []
         for act_u, max_w in (
-            (self.act_live_probe_hud, 52),
-            (self.act_calculators, 74),
-            (self.act_grapher, 52),
+            (self.act_live_probe_hud, 46),
+            (self.act_calculators, 66),
+            (self.act_grapher, 46),
         ):
             ub = QToolButton(self.util_pill)
             ub.setObjectName("ToolbarUtilityButton")

@@ -828,6 +828,18 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `T6` | Packaging spec (`ohmbench.spec`) check & Qt-free core audit | `[x]` | Done (`packaging/ohmbench.spec` verified complete; Qt-free core audit across `components`/`engine`/`scope`/`io`/`wiring` returned `0` `PySide6`/`PyQt` imports) |
 | `GATE T` | Full Phase T regression suite verification & `checkpoint/T-done` tag | `[x]` | Done (`49 passed in 29.98s` across `test_t` [7/7], `test_s` [9/9], `test_r` [13/13], `test_q` [12/12], `test_paint_safety` [6/6], `test_terminal_source_of_truth_and_drag` [2/2] + `test_p` [7/7], 0 skipped; `0` Qt imports in core packages; tagged `checkpoint/T-done`) |
 
+## PHASE U QUEUE (TOOLBAR BUGFIX + 20 QOL, VISUAL INTUITION & TEACHING FEATURES)
+
+| Item | Description | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| `U0` | Merge Phase T into `main`, branch `phase-u-qol-and-teaching-suite`, fix Run double-icon, Pause/Stop emojis, Speed combobox clipping & Quick add keycap styling | `[x]` | Done (`26 passed in 14.71s` across `test_u`, `test_t`, `test_simulation_session_and_step2c`) |
+| `U1` | Schematic speed & wiring QoL (`schematic_qol.py`): Auto-split wire on drop, Select-mode direct pin-to-pin wiring snap ring, Live Net Highlighting, `Ctrl+D` + `Alt+Drag` clone, Align/Distribute context menu & Problems `Auto-Fix` | `[ ]` | Pending |
+| `U2` | Visual intuition & live overlays (`teaching_helpers.py`, `ProbePinItem`): Conventional/Electron flow direction, draggable `V/I/P` Probe badges, `Alt+Click` differential `ΔV` probe, thermal/over-rating stress halos, live `Shift+Wheel` value nudge & Resistor color-band + E24 snap | `[ ]` | Pending |
+| `U3` | Teaching suite (`examples_catalog.py`, `guided_labs.py`, `circuit_explainer.py`, UI dialogs/dock): 12 verified examples, 6 interactive Guided Labs, `"Learn & Formulas"` inspector section, offline Circuit Explainer & `AnnotationItem` roundtrip | `[ ]` | Pending |
+| `U4` | Command Palette (`Ctrl+K`), Shortcut Cheat Sheet (`?`/`F1`), Vector SVG / Print PDF Lab Report / BOM CSV exports & 60s silent Auto-Save + recovery banner | `[ ]` | Pending |
+| `U5` | Theme parity audit across `Midnight`/`Classic light`, `packaging/ohmbench.spec` hiddenimports & Qt-free core audit | `[ ]` | Pending |
+| `GATE U` | Full Phase U regression suite verification (`test_u` + `test_t` + `test_s` + `test_r` + `test_q` + `test_paint_safety` + `test_terminal_source_of_truth_and_drag`) & `checkpoint/U-done` tag | `[ ]` | Pending |
+
 
 
 
