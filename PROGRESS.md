@@ -826,7 +826,7 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `T4` | Comprehensive stability audit: all components `get_editable_parameters()`/`reset_state()`, wire-graph delete/undo/redo resilience, live-edit safety & engineering-unit parsing | `[x]` | Done (`AddComponentCommand.undo()` dangling-wire guard, `MainWindow._update_info_panel` `WireGraphError` safety, `_parse_float_list` engineering notation, & 40+ component registry + `Counter4Bit` float-count audit passed) |
 | `T5` | Workflow & usability friction fixes: `Esc`/right-click mode cancel, window title & unsaved guard, navigation/`Ctrl+0` fit, gentle empty-circuit Run, persistent preferences | `[x]` | Done (`Esc`/right-click cancels wire/place/probe modes cleanly, empty-circuit Run shows status-bar hint, single-line title & `show_grid`/`symbol_standard`/`theme` `QSettings` persistence) |
 | `T6` | Packaging spec (`ohmbench.spec`) check & Qt-free core audit | `[x]` | Done (`packaging/ohmbench.spec` verified complete; Qt-free core audit across `components`/`engine`/`scope`/`io`/`wiring` returned `0` `PySide6`/`PyQt` imports) |
-| `GATE T` | Full Phase T regression suite verification & `checkpoint/T-done` tag | `[ ]` | Pending |
+| `GATE T` | Full Phase T regression suite verification & `checkpoint/T-done` tag | `[x]` | Done (`49 passed in 29.98s` across `test_t` [7/7], `test_s` [9/9], `test_r` [13/13], `test_q` [12/12], `test_paint_safety` [6/6], `test_terminal_source_of_truth_and_drag` [2/2] + `test_p` [7/7], 0 skipped; `0` Qt imports in core packages; tagged `checkpoint/T-done`) |
 
 
 
