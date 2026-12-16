@@ -196,3 +196,108 @@ def test_u1_duplicate_align_and_autofix_ground(qapp: QApplication) -> None:
         win.circuit_scene.undo_stack.setClean()
         win.close()
         _pump(qapp, 4)
+
+
+def test_u2_e24_color_bands_thermal_stress_and_probe_badges(qapp: QApplication) -> None:
+    """U2: Resistor 4-band colors + E24 snap, thermal stress warnings, Electron flow & ProbePinItem badges."""
+    from PySide6.QtWidgets import QSlider
+    from circuitsim.components.resistor import Resistor
+    from circuitsim.engine.simulation_session import ComponentTelemetry, SimulationFrame
+    from circuitsim.engine.teaching_helpers import (
+        compute_differential_probe,
+        evaluate_thermal_stress,
+        resistance_to_color_bands,
+        snap_to_e_series,
+    )
+
+    bands_4k7 = [name for name, _ in resistance_to_color_bands(4700.0)]
+    assert bands_4k7 == ["Yellow", "Violet", "Red", "Gold"]
+    bands_1k = [name for name, _ in resistance_to_color_bands(1000.0)]
+    assert bands_1k == ["Brown", "Black", "Red", "Gold"]
+
+    assert snap_to_e_series(4820.0, "E24") == pytest.approx(4700.0)
+    assert snap_to_e_series(505.0, "E24") == pytest.approx(510.0)
+
+    r_hot = Resistor("R1", "n1", "0", resistance=100.0)
+    stress = evaluate_thermal_stress(r_hot, power=1.15)
+    assert stress is not None
+    assert stress.severity == "overload"
+    assert "1.15 W exceeds" in stress.message
+
+    diff = compute_differential_probe("N1", 9.0, "N2", 4.0)
+    assert diff["delta_v"] == pytest.approx(5.0)
+
+    win = MainWindow(initial_theme=ThemeMode.DARK)
+    try:
+        win.show()
+        _pump(qapp, 4)
+        scene = win.circuit_scene
+
+        v1 = scene.place_new_component("dc_voltage", QPointF(0.0, 100.0))
+        r1 = scene.place_new_component("resistor", QPointF(160.0, 100.0), rotation_deg=90)
+        gnd = scene.place_new_component("ground", QPointF(0.0, 200.0))
+        assert v1 is not None and r1 is not None and gnd is not None
+        scene.add_wire([v1.terminal_scene_positions_px()["pos"], r1.terminal_scene_positions_px()["a"]])
+        scene.add_wire([r1.terminal_scene_positions_px()["b"], v1.terminal_scene_positions_px()["neg"]])
+        scene.add_wire([v1.terminal_scene_positions_px()["neg"], gnd.terminal_scene_positions_px()["gnd"]])
+
+        scene.edit_component_parameters(r1, {"resistance": 4820.0})
+        scene.clearSelection()
+        r1.setSelected(True)
+        _pump(qapp, 3)
+
+        assert not win.info_dock.findChildren(QSlider)
+        assert win.inspector_widget.resistor_tools_widget.isVisible()
+        win.inspector_widget.btn_snap_e24.click()
+        _pump(qapp, 3)
+        assert r1.component.resistance == pytest.approx(4700.0)
+
+        # Pin a live node ProbePinItem & test Conventional vs Electron dot flow reversal
+        conn = scene.extract_connectivity_result()
+        n_pos = conn.component_nodes["V1"]["pos"]
+        pin = scene.pin_probe_badge("node", n_pos, QPointF(40.0, 40.0), title=n_pos)
+        assert pin in scene.pinned_probe_items
+
+        scene.set_current_dots_enabled(True)
+        frame = SimulationFrame(
+            state=SimulationState.RUNNING,
+            sim_time=0.01,
+            dt=1e-3,
+            speed_ratio=1.0,
+            node_voltages={n_pos: 12.0, "0": 0.0},
+            components={
+                "V1": ComponentTelemetry(
+                    name="V1",
+                    component_type="dc_voltage",
+                    display_value="12 V",
+                    voltage=12.0,
+                    current=-0.1,
+                    power=-1.2,
+                ),
+                "R1": ComponentTelemetry(
+                    name="R1",
+                    component_type="resistor",
+                    display_value="4.7 kΩ",
+                    voltage=12.0,
+                    current=0.1,
+                    power=1.2,
+                ),
+            },
+            diagnostics=(),
+        )
+        scene.apply_simulation_frame(frame)
+        assert "12" in pin.value_text
+
+        vel_conv = [w.dot_velocity for w in scene.placed_wires if abs(w.dot_velocity) > 0.0]
+        assert vel_conv
+        scene.set_current_flow_direction("electron")
+        vel_elec = [w.dot_velocity for w in scene.placed_wires if abs(w.dot_velocity) > 0.0]
+        assert all(pytest.approx(-vc) == ve for vc, ve in zip(vel_conv, vel_elec))
+
+        scene.clear_pinned_probes()
+        assert len(scene.pinned_probe_items) == 0
+    finally:
+        win.stop_simulation(wait=True)
+        win.circuit_scene.undo_stack.setClean()
+        win.close()
+        _pump(qapp, 4)

@@ -225,9 +225,13 @@ class CircuitScene(QGraphicsScene):
         self.voltage_colors_enabled: bool = False
         self.net_logic_coloring_enabled: bool = False
         self.current_dots_enabled: bool = False
+        self.current_flow_direction: str = "conventional"
         self.stress_warnings_enabled: bool = True
         self.pinout_labels_enabled: bool = False
         self.probe_wire_ids: set[str] = set()
+        self._pinned_probe_items: list[object] = []
+        self._diff_probe_ref: tuple[str, PointPx] | None = None
+        self._diff_probe_target: tuple[str, PointPx] | None = None
         self.latest_stress_reports: dict[str, StressReport] = {}
         self.latest_stress_diagnostics: list[ProblemDiagnostic] = []
         self.last_power_probe_text: str = ""
@@ -283,6 +287,11 @@ class CircuitScene(QGraphicsScene):
             wire.set_theme(resolved)
         for junc in self._junction_items_by_id.values():
             junc.set_theme(resolved)
+        for pitem in list(self._pinned_probe_items):
+            try:
+                pitem.set_theme(resolved)  # type: ignore[attr-defined]
+            except RuntimeError:
+                pass
         if self._ghost_item is not None:
             self._ghost_item.set_theme(resolved)
         if self._preview_wire_item is not None:
@@ -3980,13 +3989,6 @@ class CircuitScene(QGraphicsScene):
         self._refresh_wire_overlays()
         return enabled
 
-    def clear_pinned_probes(self) -> None:
-        """Remove all persistent pinned wire probe badges from the schematic."""
-        if not self.probe_wire_ids:
-            return
-        self.probe_wire_ids.clear()
-        self._refresh_wire_overlays()
-
     def compute_unattached_near_miss_pins(self, max_dist_px: float = 40.0) -> list[tuple[str, str, float]]:
         """Return `(comp_name, pin_name, dist_px)` for floating terminals within `<= max_dist_px` of a wire/pin."""
         if not self._placed_items:
@@ -4195,6 +4197,168 @@ class CircuitScene(QGraphicsScene):
             self._sync_dot_anim_timer()
             self.update()
 
+    def set_current_flow_direction(self, direction: str) -> None:
+        """Set animated flow direction to `'conventional'` (+ to -) or `'electron'` (- to +)."""
+        norm = "electron" if str(direction).strip().lower() == "electron" else "conventional"
+        if norm != self.current_flow_direction:
+            self.current_flow_direction = norm
+            self._refresh_wire_overlays()
+            self.update()
+
+    @property
+    def pinned_probe_items(self) -> list[object]:
+        """Return list of draggable pinned `ProbePinItem` badges on the canvas."""
+        return list(self._pinned_probe_items)
+
+    def pin_probe_badge(
+        self,
+        target_kind: str,
+        target_id: str,
+        anchor_pos: QPointF | tuple[float, float],
+        *,
+        title: str | None = None,
+    ):
+        """Create or update a persistent draggable `ProbePinItem` pinned to a node or component."""
+        from circuitsim.canvas.probe_pin_item import ProbePinItem
+
+        pt = anchor_pos if isinstance(anchor_pos, QPointF) else QPointF(float(anchor_pos[0]), float(anchor_pos[1]))
+        for existing in list(self._pinned_probe_items):
+            if (
+                getattr(existing, "target_kind", None) == target_kind
+                and getattr(existing, "target_id", None) == target_id
+            ):
+                self._refresh_pinned_probe_badges()
+                return existing
+
+        item = ProbePinItem(
+            target_kind,
+            target_id,
+            anchor_pos=pt,
+            title=title or target_id,
+            value_text="--",
+            theme=self.theme,
+        )
+        item.remove_requested.connect(self.remove_pinned_probe)
+        self.addItem(item)
+        self._pinned_probe_items.append(item)
+        self._refresh_pinned_probe_badges()
+        return item
+
+    def remove_pinned_probe(self, pin_item: object) -> None:
+        """Remove a single `ProbePinItem` cleanly from the canvas."""
+        if pin_item in self._pinned_probe_items:
+            self._pinned_probe_items.remove(pin_item)
+        try:
+            if getattr(pin_item, "scene", lambda: None)() is self:
+                self.removeItem(pin_item)  # type: ignore[arg-type]
+        except RuntimeError:
+            pass
+
+    def clear_pinned_probes(self) -> None:
+        """Remove all pinned `ProbePinItem` badges and clear wire probe badges."""
+        for pitem in list(self._pinned_probe_items):
+            self.remove_pinned_probe(pitem)
+        if self.probe_wire_ids:
+            self.probe_wire_ids.clear()
+            self._refresh_wire_overlays()
+
+    def _refresh_pinned_probe_badges(self) -> None:
+        if not self._pinned_probe_items:
+            return
+        comp_by_name = {it.component.name: it.component for it in self._placed_items}
+        for pitem in list(self._pinned_probe_items):
+            kind = getattr(pitem, "target_kind", "")
+            tid = getattr(pitem, "target_id", "")
+            if not self.is_simulation_running and not self.latest_node_voltages:
+                pitem.set_reading("--")  # type: ignore[attr-defined]
+                continue
+            if kind == "node":
+                v_val = self.latest_node_voltages.get(tid)
+                txt = (
+                    format_engineering_value(float(v_val), "V", sig_figs=3)
+                    if v_val is not None
+                    else "-- V"
+                )
+                pitem.set_reading(txt)  # type: ignore[attr-defined]
+            elif kind == "component":
+                comp = comp_by_name.get(tid)
+                if comp is None:
+                    self.remove_pinned_probe(pitem)
+                    continue
+                v_s = format_engineering_value(float(comp.voltage), "V", sig_figs=3)
+                i_s = format_engineering_value(abs(float(comp.current)), "A", sig_figs=3)
+                p_w = float(getattr(comp, "power", comp.voltage * comp.current))
+                p_s = format_engineering_value(p_w, "W", sig_figs=3)
+                pitem.set_reading(f"{v_s} | {i_s} | {p_s}")  # type: ignore[attr-defined]
+
+    def set_differential_probe_ref(
+        self, scene_pos: QPointF | tuple[float, float]
+    ) -> tuple[str, PointPx] | None:
+        """Set Differential Probe (`ΔV`) reference node under `scene_pos`."""
+        pt = scene_pos if isinstance(scene_pos, QPointF) else QPointF(float(scene_pos[0]), float(scene_pos[1]))
+        conn = self.extract_connectivity_result()
+        resolved = self._resolve_probe_node_at(pt, conn)
+        if resolved is None:
+            return None
+        self._diff_probe_ref = resolved
+        self._diff_probe_target = None
+        self.update()
+        return resolved
+
+    def clear_differential_probe(self) -> None:
+        """Clear Differential Probe (`ΔV`) reference indicator."""
+        if self._diff_probe_ref is not None or self._diff_probe_target is not None:
+            self._diff_probe_ref = None
+            self._diff_probe_target = None
+            self.update()
+
+    def _resolve_probe_node_at(
+        self, scene_pos: QPointF, conn: ConnectivityResult
+    ) -> tuple[str, PointPx] | None:
+        term_hit = self.find_terminal_near(scene_pos)
+        if term_hit is not None:
+            comp_item, tname, pt = term_hit
+            nid = conn.component_nodes.get(comp_item.component.name, {}).get(tname)
+            if nid is not None:
+                return str(nid), pt
+        seg_hit = self.find_wire_segment_near(scene_pos, tolerance_px=7.5)
+        if seg_hit is not None:
+            witem = seg_hit[0]
+            nid = conn.wire_to_node.get(witem.wire_id)
+            if nid is not None:
+                return str(nid), (int(round(scene_pos.x())), int(round(scene_pos.y())))
+        return None
+
+    def query_differential_probe_at(
+        self, scene_pos: QPointF | tuple[float, float]
+    ) -> tuple[str, str] | None:
+        """Return `(title, detail)` for Differential Probe `ΔV = V(A) - V(REF)` at `scene_pos`."""
+        if self._diff_probe_ref is None:
+            return None
+        from circuitsim.engine.teaching_helpers import compute_differential_probe
+
+        pt = scene_pos if isinstance(scene_pos, QPointF) else QPointF(float(scene_pos[0]), float(scene_pos[1]))
+        conn = self.extract_connectivity_result()
+        target = self._resolve_probe_node_at(pt, conn)
+        if target is None:
+            if self._diff_probe_target is not None:
+                self._diff_probe_target = None
+                self.update()
+            return None
+        self._diff_probe_target = target
+        self.update()
+        ref_id, _ = self._diff_probe_ref
+        tgt_id, _ = target
+        if not self.is_simulation_running and not self.latest_node_voltages:
+            return f"ΔV ({tgt_id} - {ref_id})", "-- V (press Run)"
+        va = float(self.latest_node_voltages.get(tgt_id, 0.0))
+        vb = float(self.latest_node_voltages.get(ref_id, 0.0))
+        info = compute_differential_probe(tgt_id, va, ref_id, vb)
+        return (
+            f"ΔV ({tgt_id} - {ref_id})",
+            f"{info['text']}  |  V({tgt_id})={va:+.3f} V, V({ref_id})={vb:+.3f} V",
+        )
+
     def _sync_dot_anim_timer(self) -> None:
         should_run = (
             self.current_dots_enabled
@@ -4241,11 +4405,14 @@ class CircuitScene(QGraphicsScene):
             self._wire_graph, solution_obj, components=comp_map
         )
         self.latest_stress_reports = reports
+        from circuitsim.engine.teaching_helpers import evaluate_thermal_stress
+
         stress_diags: list[ProblemDiagnostic] = []
         for item in self._placed_items:
             cname = item.component.name
             rep = reports.get(cname)
-            if rep is not None:
+            th_rep = evaluate_thermal_stress(item.component)
+            if rep is not None and rep.level in (StressLevel.OVERLOAD, StressLevel.WARNING):
                 item.set_stress_state(
                     rep.level.value,
                     rep.reason,
@@ -4261,7 +4428,7 @@ class CircuitScene(QGraphicsScene):
                             component_names=(cname,),
                         )
                     )
-                elif rep.level == StressLevel.WARNING:
+                else:
                     stress_diags.append(
                         ProblemDiagnostic(
                             code="component_derating",
@@ -4270,6 +4437,21 @@ class CircuitScene(QGraphicsScene):
                             component_names=(cname,),
                         )
                     )
+            elif th_rep is not None and th_rep.severity in ("overload", "warning"):
+                item.set_stress_state(
+                    th_rep.severity,
+                    th_rep.message,
+                    th_rep.stress_ratio * 100.0,
+                    warnings_enabled=self.stress_warnings_enabled,
+                )
+                stress_diags.append(
+                    ProblemDiagnostic(
+                        code="component_overload" if th_rep.severity == "overload" else "component_derating",
+                        severity="warning",
+                        message=th_rep.message,
+                        component_names=(cname,),
+                    )
+                )
             else:
                 item.set_stress_state(
                     "normal", "", 0.0, warnings_enabled=self.stress_warnings_enabled
@@ -4284,6 +4466,7 @@ class CircuitScene(QGraphicsScene):
             or (self.net_logic_coloring_enabled and bool(self.latest_node_voltages))
         )
         if not has_live:
+            self._refresh_pinned_probe_badges()
             for wire in self._wire_items:
                 wire.set_overlay_state(
                     voltage_color_enabled=has_colors,
@@ -4299,6 +4482,7 @@ class CircuitScene(QGraphicsScene):
             and not self.current_dots_enabled
             and not self.probe_wire_ids
         ):
+            self._refresh_pinned_probe_badges()
             for wire in self._wire_items:
                 wire.set_overlay_state(
                     voltage_color_enabled=False,
@@ -4344,6 +4528,8 @@ class CircuitScene(QGraphicsScene):
                 if self.current_dots_enabled
                 else 0.0
             )
+            if vel != 0.0 and self.current_flow_direction == "electron":
+                vel = -vel
             wire.set_overlay_state(
                 voltage_color_enabled=has_colors,
                 current_dots_enabled=self.current_dots_enabled,
@@ -4358,7 +4544,7 @@ class CircuitScene(QGraphicsScene):
                         abs_i, arrow = directional_current_arrow(
                             (float(wire.points[0][0]), float(wire.points[0][1])),
                             (float(wire.points[-1][0]), float(wire.points[-1][1])),
-                            i_val,
+                            -i_val if self.current_flow_direction == "electron" else i_val,
                         )
                     else:
                         abs_i, arrow = abs(i_val), "→"
@@ -4369,6 +4555,7 @@ class CircuitScene(QGraphicsScene):
                 wire.set_probe_badge(True, badge_txt)
             else:
                 wire.set_probe_badge(False, "")
+        self._refresh_pinned_probe_badges()
 
     def get_alt_power_probe_text(self, item: ComponentItem) -> str:
         """Compute and format instantaneous `P = V_drop * I_branch` power reading for Alt-hover."""
@@ -4657,6 +4844,9 @@ class CircuitScene(QGraphicsScene):
             if note.scene() is self:
                 self.removeItem(note)
         self._note_items.clear()
+        self.clear_pinned_probes()
+        self.clear_differential_probe()
+        self.set_highlighted_net(None)
         self._wire_items.clear()
         self._wire_items_by_id.clear()
         self._wire_graph = WireGraph()
@@ -4884,6 +5074,21 @@ class CircuitScene(QGraphicsScene):
                 painter.setBrush(QBrush(fill_col))
                 ring_r = 8.0 if self._hovered_terminal_unconnected else 7.0
                 painter.drawEllipse(QPointF(float(hx), float(hy)), ring_r, ring_r)
+
+            # 4. Differential Probe (ΔV) dashed reference indicator
+            if self._diff_probe_ref is not None:
+                ref_id, rpt = self._diff_probe_ref
+                ref_col = QColor(palette.accent)
+                painter.setPen(QPen(ref_col, 1.8))
+                painter.setBrush(QBrush(QColor(palette.ui_bg_card)))
+                painter.drawEllipse(QPointF(float(rpt[0]), float(rpt[1])), 6.0, 6.0)
+                if self._diff_probe_target is not None:
+                    _, tpt = self._diff_probe_target
+                    painter.setPen(QPen(ref_col, 1.6, Qt.PenStyle.DashLine))
+                    painter.drawLine(
+                        QPointF(float(rpt[0]), float(rpt[1])),
+                        QPointF(float(tpt[0]), float(tpt[1])),
+                    )
 
             painter.restore()
         except Exception as exc:

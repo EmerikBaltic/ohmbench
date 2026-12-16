@@ -722,12 +722,28 @@ class MainWindow(QMainWindow):
         self.act_current_dots = QAction("Current &Dots", self, checkable=True)
         self.act_current_dots.setChecked(False)
         self.act_current_dots.setToolTip(
-            "Animate dots along wires showing conventional positive current flow"
+            "Animate dots along wires showing current flow"
         )
         self.act_current_dots.toggled.connect(
             self.circuit_scene.set_current_dots_enabled
         )
         self.view_menu.addAction(self.act_current_dots)
+
+        flow_menu = self.view_menu.addMenu("Flow &Direction")
+        self._flow_action_group = QActionGroup(self)
+        self._flow_action_group.setExclusive(True)
+        self.act_flow_conventional = QAction("Conventional (+ → -)", self, checkable=True)
+        self.act_flow_conventional.setChecked(True)
+        self.act_flow_conventional.triggered.connect(
+            lambda: self.circuit_scene.set_current_flow_direction("conventional")
+        )
+        self.act_flow_electron = QAction("Electron (- → +)", self, checkable=True)
+        self.act_flow_electron.triggered.connect(
+            lambda: self.circuit_scene.set_current_flow_direction("electron")
+        )
+        for act_f in (self.act_flow_conventional, self.act_flow_electron):
+            self._flow_action_group.addAction(act_f)
+            flow_menu.addAction(act_f)
 
         self.act_stress_warnings = QAction("Stress & Overload Warnings", self, checkable=True)
         self.act_stress_warnings.setChecked(True)

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QFont, QIcon
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -105,6 +105,70 @@ class _CollapsibleEDASection(QWidget):
         arrow = "▾" if checked else "▸"
         self.header_btn.setText(f"{arrow} {self._title_base}")
         self.body.setVisible(bool(checked))
+
+
+class ResistorColorBandWidget(QWidget):
+    """Crisp QPainter 4-band IEC axial resistor color-code preview."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._resistance_ohm: float = 1000.0
+        self._bands: list[tuple[str, str]] = []
+        self._theme: ThemeMode = ThemeMode.DARK
+        self.setFixedHeight(26)
+        self.setMinimumWidth(96)
+        self.set_resistance(1000.0)
+
+    def set_theme(self, theme: ThemeMode) -> None:
+        self._theme = theme
+        self.update()
+
+    def set_resistance(self, ohms: float) -> None:
+        from circuitsim.engine.teaching_helpers import resistance_to_color_bands
+
+        self._resistance_ohm = float(ohms)
+        self._bands = resistance_to_color_bands(self._resistance_ohm, bands=4, tolerance_pct=5.0)
+        names = " · ".join(name for name, _ in self._bands)
+        self.setToolTip(f"4-band IEC color code: {names}")
+        self.update()
+
+    @property
+    def bands(self) -> list[tuple[str, str]]:
+        return list(self._bands)
+
+    def paintEvent(self, event) -> None:
+        _ = event
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        tp = get_theme_palette(self._theme)
+
+        w = float(self.width())
+        h = float(self.height())
+        cy = h * 0.5
+        body_x = 12.0
+        body_w = max(48.0, w - 24.0)
+        body_h = 16.0
+        body_rect = QRectF(body_x, cy - body_h * 0.5, body_w, body_h)
+
+        # Axial leads
+        p.setPen(QPen(QColor(tp.ui_text_muted), 1.6))
+        p.drawLine(2, int(round(cy)), int(round(body_x)), int(round(cy)))
+        p.drawLine(int(round(body_rect.right())), int(round(cy)), int(round(w - 2.0)), int(round(cy)))
+
+        # Tan/beige ceramic resistor body with theme-safe outline
+        p.setPen(QPen(QColor(tp.ui_border), 1.0))
+        p.setBrush(QBrush(QColor("#E7D3AD")))
+        p.drawRoundedRect(body_rect, 4.0, 4.0)
+
+        # 4 crisp color bands
+        band_x_fracs = (0.16, 0.34, 0.52, 0.78)
+        band_w = max(4.5, body_w * 0.085)
+        for idx, (_name, hex_col) in enumerate(self._bands[:4]):
+            bx = body_x + body_w * band_x_fracs[idx]
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(QColor(hex_col)))
+            p.drawRect(QRectF(bx, body_rect.top() + 1.0, band_w, body_h - 2.0))
+        p.end()
 
 
 def _make_prop_grid_container(parent: QWidget) -> tuple[QFrame, QGridLayout]:
@@ -418,6 +482,23 @@ class WorkbenchInspectorWidget(QWidget):
         self.nudge_row_widget.hide()
         self.sec_params.body_layout.addWidget(self.nudge_row_widget)
 
+        # Resistor IEC Color-Code Preview + Snap E24 row (shown only for resistors)
+        self.resistor_tools_widget = QWidget(self.sec_params.body)
+        rt_lay = QHBoxLayout(self.resistor_tools_widget)
+        rt_lay.setContentsMargins(0, 3, 0, 0)
+        rt_lay.setSpacing(6)
+        self.resistor_color_widget = ResistorColorBandWidget(self.resistor_tools_widget)
+        self.btn_snap_e24 = QPushButton("Snap E24", self.resistor_tools_widget)
+        self.btn_snap_e24.setObjectName("InspectorFlatToolBtn")
+        self.btn_snap_e24.setFixedHeight(22)
+        self.btn_snap_e24.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_snap_e24.setToolTip("Snap resistance to nearest standard IEC E24 value")
+        self.btn_snap_e24.clicked.connect(self._on_snap_e24_clicked)
+        rt_lay.addWidget(self.resistor_color_widget, 1)
+        rt_lay.addWidget(self.btn_snap_e24)
+        self.resistor_tools_widget.hide()
+        self.sec_params.body_layout.addWidget(self.resistor_tools_widget)
+
         cp_lay.addWidget(self.sec_general)
         cp_lay.addWidget(self.sec_params)
 
@@ -456,6 +537,14 @@ class WorkbenchInspectorWidget(QWidget):
         self.sec_pins.body_layout.addWidget(self.chip_pin_table)
         self.sec_pins.hide()
         cp_lay.addWidget(self.sec_pins)
+
+        # Collapsible Learn & Formulas Card (Item 15)
+        self.sec_learn = _CollapsibleEDASection("Learn & Formulas", expanded=False, parent=self.component_page)
+        self.learn_label = QLabel("", self.sec_learn.body)
+        self.learn_label.setWordWrap(True)
+        self.learn_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.sec_learn.body_layout.addWidget(self.learn_label)
+        cp_lay.addWidget(self.sec_learn)
 
         self.stack.addWidget(self.component_page)
 
@@ -641,6 +730,18 @@ class WorkbenchInspectorWidget(QWidget):
         finally:
             self._populating_params = False
 
+    def _on_snap_e24_clicked(self) -> None:
+        from circuitsim.engine.teaching_helpers import snap_to_e_series
+
+        item = self._current_item
+        if item is None or item.component.component_type != "resistor":
+            return
+        cur_r = float(getattr(item.component, "resistance", 1000.0))
+        snapped = snap_to_e_series(cur_r, "E24")
+        if snapped > 0.0:
+            self.resistor_color_widget.set_resistance(snapped)
+            self.parameter_edited.emit("resistance", snapped)
+
     def _nudge_primary_parameter(self, direction: int) -> None:
         item = self._current_item
         if item is None:
@@ -766,6 +867,12 @@ class WorkbenchInspectorWidget(QWidget):
         self.gen_orient_val.setText(f"{item.rotation_deg}° · {flip_txt}")
 
         self._populate_parameters_table(item)
+        if comp.component_type == "resistor":
+            self.resistor_color_widget.set_resistance(float(getattr(comp, "resistance", 1000.0)))
+            self.resistor_color_widget.set_theme(self._theme)
+            self.resistor_tools_widget.show()
+        else:
+            self.resistor_tools_widget.hide()
 
         self.val_v.setText(v_text)
         self.val_i.setText(i_text)
@@ -784,6 +891,20 @@ class WorkbenchInspectorWidget(QWidget):
         else:
             self.terminals_label.clear()
             self.terminals_label.hide()
+
+        from circuitsim.engine.teaching_helpers import get_component_learning_info
+
+        learn_info = get_component_learning_info(comp)
+        learn_lines = [learn_info.summary, ""]
+        if learn_info.formulas:
+            learn_lines.append("Key Formulas:")
+            learn_lines.extend(f"  • {fm}" for fm in learn_info.formulas)
+        if learn_info.live_facts:
+            learn_lines.append("Live Values:")
+            learn_lines.extend(f"  • {lf}" for lf in learn_info.live_facts)
+        if learn_info.tip:
+            learn_lines.append(f"Tip: {learn_info.tip}")
+        self.learn_label.setText("\n".join(learn_lines))
 
         if comp.component_type == "custom_chip" and hasattr(comp, "pin_voltage_rows"):
             rows = comp.pin_voltage_rows()  # type: ignore[attr-defined]
@@ -929,6 +1050,8 @@ class WorkbenchInspectorWidget(QWidget):
         self.shortcuts_label.setStyleSheet(
             f"color: {muted}; font-size: 8pt; background: transparent;"
         )
+        if hasattr(self, "resistor_color_widget"):
+            self.resistor_color_widget.set_theme(self._theme)
         t_idx = self.theme_combo.findData(self._theme.value)
         if t_idx >= 0 and self.theme_combo.currentIndex() != t_idx:
             blocked = self.theme_combo.blockSignals(True)

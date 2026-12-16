@@ -520,9 +520,11 @@ class CircuitView(QGraphicsView):
             self.live_probe_hud_enabled = flag
             if not self.live_probe_hud_enabled:
                 self.probe_hud.hide()
+                self.circuit_scene.clear_differential_probe()
             self.probe_mode_changed.emit(self.live_probe_hud_enabled)
         elif not self.live_probe_hud_enabled:
             self.probe_hud.hide()
+            self.circuit_scene.clear_differential_probe()
 
     def set_minimap_visible(self, visible: bool) -> None:
         """Toggle the 160x110 px corner schematic overview minimap."""
@@ -640,6 +642,47 @@ class CircuitView(QGraphicsView):
             self.cancel_component_placement()
         if new_val != self._wire_mode_enabled:
             self._wire_mode_enabled = new_val
+            if (
+                self.live_probe_hud_enabled
+                and not self._wire_mode_enabled
+                and self._placing_component_type is None
+            ):
+                if event.modifiers() & Qt.KeyboardModifier.AltModifier:
+                    ref = self.circuit_scene.set_differential_probe_ref(scene_pt)
+                    if ref is not None:
+                        self.circuit_scene.status_notice.emit(
+                            f"Diff Probe Ref set to {ref[0]} — hover any node to read ΔV"
+                        )
+                    else:
+                        self.circuit_scene.clear_differential_probe()
+                    event.accept()
+                    return
+                conn = self.circuit_scene.extract_connectivity_result()
+                resolved_node = self.circuit_scene._resolve_probe_node_at(scene_pt, conn)
+                if resolved_node is not None:
+                    nid, rpt = resolved_node
+                    self.circuit_scene.pin_probe_badge(
+                        "node", nid, QPointF(float(rpt[0]), float(rpt[1])), title=nid
+                    )
+                    event.accept()
+                    return
+                comp_hit = self.circuit_scene.itemAt(scene_pt, self.transform())
+                while (
+                    comp_hit is not None
+                    and not isinstance(comp_hit, ComponentItem)
+                    and comp_hit.parentItem() is not None
+                ):
+                    comp_hit = comp_hit.parentItem()
+                if isinstance(comp_hit, ComponentItem):
+                    self.circuit_scene.pin_probe_badge(
+                        "component",
+                        comp_hit.component.name,
+                        comp_hit.pos(),
+                        title=comp_hit.component.name,
+                    )
+                    event.accept()
+                    return
+
             if not self._wire_mode_enabled:
                 self._wire_drag_active = False
                 self.circuit_scene.cancel_wire_preview()
@@ -1159,11 +1202,64 @@ class CircuitView(QGraphicsView):
                     return True
         return super().viewportEvent(event)
 
+    def _nudge_hovered_component_value(self, scene_pt: QPointF, direction: int) -> bool:
+        """Nudge primary parameter of hovered component with Shift+MouseWheel without stopping live sim."""
+        from circuitsim.dialogs.value_parser import format_engineering_value
+        from circuitsim.engine.teaching_helpers import E12_MANTISSAS
+
+        hit = self.circuit_scene.itemAt(scene_pt, self.transform())
+        while hit is not None and not isinstance(hit, ComponentItem) and hit.parentItem() is not None:
+            hit = hit.parentItem()
+        if not isinstance(hit, ComponentItem):
+            return False
+        comp = hit.component
+        params = comp.get_editable_parameters()
+        if not params:
+            return False
+        primary = params[0]
+        cur = float(comp.get_parameter_value(primary.key))
+        if primary.key == "alpha":
+            nxt = cur + (0.05 * direction)
+        elif comp.component_type in ("dc_voltage", "ac_voltage", "function_generator", "dc_current"):
+            step = 0.5 if abs(cur) <= 15.0 else max(0.5, abs(cur) * 0.1)
+            nxt = cur + step * direction
+        elif cur > 0.0:
+            import math
+
+            exp = int(math.floor(math.log10(cur)))
+            cands = [m * (10.0 ** d) for d in (exp - 1, exp, exp + 1) for m in E12_MANTISSAS]
+            if direction > 0:
+                above = [c for c in cands if c > cur * (1.0 + 1e-6)]
+                nxt = min(above) if above else cur * 1.2
+            else:
+                below = [c for c in cands if c < cur * (1.0 - 1e-6)]
+                nxt = max(below) if below else cur / 1.2
+            nxt = float(f"{nxt:.6g}")
+        else:
+            return False
+
+        if primary.min_value is not None:
+            nxt = max(float(primary.min_value), nxt)
+        if primary.max_value is not None:
+            nxt = min(float(primary.max_value), nxt)
+        if not primary.allow_zero and abs(nxt) < 1e-18:
+            return False
+        ok = self.circuit_scene.edit_component_parameters(hit, {primary.key: nxt})
+        if ok:
+            val_txt = format_engineering_value(nxt, primary.unit)
+            self.circuit_scene.status_notice.emit(f"{comp.name} {primary.label}: {val_txt}")
+        return ok
+
     def wheelEvent(self, event: QWheelEvent) -> None:
-        """Zoom smoothly anchored at the viewport center using the mouse wheel."""
+        """Zoom smoothly anchored at the viewport center, or nudge component value with Shift+Wheel."""
         delta = event.angleDelta().y()
         if delta == 0:
             delta = event.pixelDelta().y()
+        if delta != 0 and (event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
+            scene_pt = self.mapToScene(event.position().toPoint())
+            if self._nudge_hovered_component_value(scene_pt, 1 if delta > 0 else -1):
+                event.accept()
+                return
         if delta > 0:
             self._apply_zoom(self.ZOOM_STEP)
         elif delta < 0:
@@ -1252,6 +1348,47 @@ class CircuitView(QGraphicsView):
                 self._update_cursor_for_scene_pos(scene_pt)
                 event.accept()
                 return
+
+            if (
+                self.live_probe_hud_enabled
+                and not self._wire_mode_enabled
+                and self._placing_component_type is None
+            ):
+                if event.modifiers() & Qt.KeyboardModifier.AltModifier:
+                    ref = self.circuit_scene.set_differential_probe_ref(scene_pt)
+                    if ref is not None:
+                        self.circuit_scene.status_notice.emit(
+                            f"Diff Probe Ref set to {ref[0]} — hover any node to read ΔV"
+                        )
+                    else:
+                        self.circuit_scene.clear_differential_probe()
+                    event.accept()
+                    return
+                conn = self.circuit_scene.extract_connectivity_result()
+                resolved_node = self.circuit_scene._resolve_probe_node_at(scene_pt, conn)
+                if resolved_node is not None:
+                    nid, rpt = resolved_node
+                    self.circuit_scene.pin_probe_badge(
+                        "node", nid, QPointF(float(rpt[0]), float(rpt[1])), title=nid
+                    )
+                    event.accept()
+                    return
+                comp_hit = self.circuit_scene.itemAt(scene_pt, self.transform())
+                while (
+                    comp_hit is not None
+                    and not isinstance(comp_hit, ComponentItem)
+                    and comp_hit.parentItem() is not None
+                ):
+                    comp_hit = comp_hit.parentItem()
+                if isinstance(comp_hit, ComponentItem):
+                    self.circuit_scene.pin_probe_badge(
+                        "component",
+                        comp_hit.component.name,
+                        comp_hit.pos(),
+                        title=comp_hit.component.name,
+                    )
+                    event.accept()
+                    return
 
             if not self._wire_mode_enabled:
                 jitem = self.circuit_scene.find_junction_item_near(
@@ -1452,7 +1589,13 @@ class CircuitView(QGraphicsView):
             and not (event.buttons() & Qt.MouseButton.LeftButton)
             and self._placing_component_type is None
         ):
-            hud_data = self.circuit_scene.query_live_probe_at(scene_pt)
+            hud_data = (
+                self.circuit_scene.query_differential_probe_at(scene_pt)
+                if (self.live_probe_hud_enabled and self.circuit_scene._diff_probe_ref is not None)
+                else None
+            )
+            if hud_data is None:
+                hud_data = self.circuit_scene.query_live_probe_at(scene_pt)
             if hud_data is not None:
                 self.probe_hud.show_probe(hud_data[0], hud_data[1], event_pos)
             else:
