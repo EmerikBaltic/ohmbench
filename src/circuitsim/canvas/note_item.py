@@ -200,3 +200,6 @@ class SchematicNoteItem(QGraphicsObject):
             txt, col, fs = dlg.values()
             self.apply_edit(txt, col, fs)
         event.accept()
+
+
+AnnotationItem = SchematicNoteItem

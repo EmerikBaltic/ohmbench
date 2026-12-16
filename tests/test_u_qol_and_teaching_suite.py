@@ -301,3 +301,168 @@ def test_u2_e24_color_bands_thermal_stress_and_probe_badges(qapp: QApplication) 
         win.circuit_scene.undo_stack.setClean()
         win.close()
         _pump(qapp, 4)
+
+
+def test_u3_all_12_example_circuits_load_and_simulate_cleanly(qapp: QApplication) -> None:
+    """U3: All 12 curated examples load into CircuitScene, pass Circuit Doctor with 0 errors, and simulate cleanly."""
+    from circuitsim.components import CustomChip
+    from circuitsim.engine.circuit_doctor import run_circuit_doctor
+    from circuitsim.engine.examples_catalog import EXAMPLES_CATALOG, build_example_document
+    from circuitsim.engine.ngspice_driver import is_ngspice_available
+    from circuitsim.engine.ngspice_netlist import run_ngspice_op, run_ngspice_transient
+    from circuitsim.ui.examples_dialog import ExamplesGalleryDialog
+
+    assert len(EXAMPLES_CATALOG) == 12
+    scene = CircuitScene(SymbolLibrary())
+    try:
+        for entry in EXAMPLES_CATALOG:
+            doc = build_example_document(entry.id)
+            scene.load_document(doc)
+            assert len(scene.placed_items) >= 3, f"{entry.id} too few components"
+            conn = scene.extract_connectivity_result()
+            assert not conn.open_wire_ids, f"{entry.id} has open wires: {conn.open_wire_ids}"
+
+            has_spice = any(
+                isinstance(c, CustomChip)
+                and getattr(c.definition, "backend", "") == "spice_subckt"
+                for c in conn.circuit.flat_components()
+            )
+            nv = {}
+            if has_spice:
+                if is_ngspice_available():
+                    if entry.id == "lm7805_regulator":
+                        op = run_ngspice_op(conn.circuit)
+                        nv = dict(op.node_voltages)
+                        vout_n = conn.component_nodes["U1"]["3"]
+                        assert nv[vout_n] == pytest.approx(5.0, abs=0.25)
+                    else:
+                        tr = run_ngspice_transient(conn.circuit, 2e-3, 1e-5)
+                        vout_n = conn.component_nodes["U1"]["5"]
+                        v_arr = tr.node_voltages[vout_n]
+                        assert float(max(v_arr) - min(v_arr)) > 15.0
+            else:
+                solver = MNASolver(conn.circuit)
+                dc = solver.solve_dc()
+                nv = dict(dc.node_voltages)
+                tr = solver.step_transient(1e-4)
+                assert tr.node_voltages
+
+            findings = run_circuit_doctor(conn.circuit, node_voltages=nv)
+            errs = [f for f in findings if f.severity == "error"]
+            assert not errs, f"{entry.id} Circuit Doctor errors: {errs}"
+    finally:
+        scene.shutdown_scene()
+
+    dlg = ExamplesGalleryDialog(theme=ThemeMode.LIGHT)
+    try:
+        dlg.show()
+        _pump(qapp, 2)
+        assert dlg.list_widget.count() == 12
+        dlg.search_edit.setText("LM7805")
+        _pump(qapp, 2)
+        assert dlg.list_widget.count() == 1
+    finally:
+        dlg.close()
+
+
+def test_u3_guided_labs_verifier_and_circuit_explainer(qapp: QApplication) -> None:
+    """U3: Guided Labs starters & verifiers work end-to-end, and Circuit Explainer detects functional stages."""
+    from circuitsim.engine.circuit_explainer import explain_circuit
+    from circuitsim.engine.examples_catalog import build_example_document
+    from circuitsim.engine.guided_labs import (
+        GUIDED_LABS,
+        build_lab_starter,
+        verify_lab_circuit,
+    )
+    from circuitsim.ui.explain_dialog import CircuitExplainerDialog
+    from circuitsim.ui.guided_labs_dock import GuidedLabsDock
+
+    assert len(GUIDED_LABS) == 6
+    scene = CircuitScene(SymbolLibrary())
+    try:
+        # Lab 1: Starter fails -> change R2 to 1k -> passes
+        scene.load_document(build_lab_starter("lab_voltage_divider"))
+        res_fail = verify_lab_circuit("lab_voltage_divider", scene.extract_connectivity_result().circuit)
+        assert res_fail.passed is False
+        r2_item = next(it for it in scene.placed_items if it.component.name == "R2")
+        scene.edit_component_parameters(r2_item, {"resistance": 1000.0})
+        res_pass = verify_lab_circuit("lab_voltage_divider", scene.extract_connectivity_result().circuit)
+        assert res_pass.passed is True and res_pass.score_pct == 100
+
+        # Lab 2: Starter fails -> set R1 to 220 Ohm -> passes (10-20 mA)
+        scene.load_document(build_lab_starter("lab_safe_led"))
+        assert verify_lab_circuit("lab_safe_led", scene.extract_connectivity_result().circuit).passed is False
+        r1_led = next(it for it in scene.placed_items if it.component.name == "R1")
+        scene.edit_component_parameters(r1_led, {"resistance": 220.0})
+        assert verify_lab_circuit("lab_safe_led", scene.extract_connectivity_result().circuit).passed is True
+
+        # Lab 4: Starter fails -> set RF to 2k -> Gain = -2 passes
+        scene.load_document(build_lab_starter("lab_inverting_amp"))
+        assert verify_lab_circuit("lab_inverting_amp", scene.extract_connectivity_result().circuit).passed is False
+        rf_item = next(it for it in scene.placed_items if it.component.name == "RF")
+        scene.edit_component_parameters(rf_item, {"resistance": 2000.0})
+        assert verify_lab_circuit("lab_inverting_amp", scene.extract_connectivity_result().circuit).passed is True
+
+        # Lab 5: Half-wave rectifier starter verifies transient diode rectification
+        scene.load_document(build_lab_starter("lab_half_wave_rectifier"))
+        assert verify_lab_circuit("lab_half_wave_rectifier", scene.extract_connectivity_result().circuit).passed is True
+
+        # Explainer tests across Divider, RC Low-Pass, Op-Amp Inverting, and LM7805_SPICE
+        scene.load_document(build_example_document("rc_lowpass_filter"))
+        exp_rc = explain_circuit(scene.extract_connectivity_result().circuit)
+        assert any("Low-Pass" in b.title for b in exp_rc.blocks)
+        assert any("1 kHz" in f or "1.00 kHz" in f or "fc" in f for f in exp_rc.formulas)
+
+        scene.load_document(build_example_document("opamp_inverting_amp"))
+        exp_oa = explain_circuit(scene.extract_connectivity_result().circuit)
+        assert any("Inverting" in b.title for b in exp_oa.blocks)
+
+        scene.load_document(build_example_document("lm7805_regulator"))
+        exp_reg = explain_circuit(scene.extract_connectivity_result().circuit)
+        assert any("LM7805" in b.title for b in exp_reg.blocks)
+    finally:
+        scene.shutdown_scene()
+
+    dock = GuidedLabsDock(theme=ThemeMode.LIGHT)
+    dlg = CircuitExplainerDialog(exp_reg, theme=ThemeMode.LIGHT)
+    try:
+        dock.show()
+        dlg.show()
+        _pump(qapp, 2)
+        dock.set_check_result(res_pass)
+        assert "PASSED (100%)" in dock.result_lbl.text()
+    finally:
+        dock.close()
+        dlg.close()
+
+
+def test_u3_annotations_roundtrip_ohm_json(tmp_path: Path, qapp: QApplication) -> None:
+    """U3: AnnotationItem / SchematicNoteItem persists across .ohm / .circ JSON save and reload."""
+    from circuitsim.canvas.note_item import AnnotationItem, SchematicNoteItem
+    from circuitsim.wiring.serializer import load_document_v2, save_document_v2
+
+    assert AnnotationItem is SchematicNoteItem
+    scene = CircuitScene(SymbolLibrary())
+    try:
+        r1 = scene.place_new_component("resistor", QPointF(0.0, 0.0))
+        note = scene.add_note(
+            text="Divider midpoint = 2.5V",
+            color="blue",
+            font_size=13,
+            pos_px=(120.0, 80.0),
+        )
+        assert r1 is not None and note is not None
+
+        ohm_path = tmp_path / "annotated_circuit.ohm"
+        save_document_v2(ohm_path, scene.to_document_v2())
+        doc = load_document_v2(ohm_path)
+        scene.load_document(doc)
+
+        assert len(scene.note_items) == 1
+        loaded_note = scene.note_items[0]
+        assert loaded_note.text == "Divider midpoint = 2.5V"
+        assert loaded_note.color_key == "blue"
+        assert loaded_note.font_size == 13
+        assert (loaded_note.pos().x(), loaded_note.pos().y()) == pytest.approx((120.0, 80.0))
+    finally:
+        scene.shutdown_scene()

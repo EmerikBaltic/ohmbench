@@ -422,6 +422,11 @@ class MainWindow(QMainWindow):
         file_menu.addMenu(self.examples_menu)
         self._build_examples_menu()
 
+        self.act_examples_gallery = QAction("Examples &Gallery...", self)
+        self.act_examples_gallery.setToolTip("Browse 12 curated interactive circuit examples")
+        self.act_examples_gallery.triggered.connect(self.open_examples_gallery_dialog)
+        file_menu.addAction(self.act_examples_gallery)
+
         self.test_jigs_menu = file_menu.addMenu("Test &Jigs")
         self._build_test_jigs_menu()
 
@@ -999,6 +1004,17 @@ class MainWindow(QMainWindow):
         act_open_gr.triggered.connect(lambda _c=False: self.open_grapher_dialog())
         pro_menu.addAction(act_open_gr)
 
+        sim_menu.addSeparator()
+        self.act_guided_labs = QAction("Guided Interactive &Labs...", self, checkable=True)
+        self.act_guided_labs.setToolTip("Open step-by-step interactive circuit challenges with live checking")
+        self.act_guided_labs.triggered.connect(self.toggle_guided_labs_dock)
+        sim_menu.addAction(self.act_guided_labs)
+
+        self.act_explain_circuit = QAction("&Explain This Circuit...", self)
+        self.act_explain_circuit.setToolTip("Analyze schematic topology and show functional blocks & equations")
+        self.act_explain_circuit.triggered.connect(self.open_explain_circuit_dialog)
+        sim_menu.addAction(self.act_explain_circuit)
+
         # Help menu
         help_menu = menu_bar.addMenu("&Help")
         act_reload_svg = QAction("&Reload Custom SVGs", self)
@@ -1265,6 +1281,20 @@ class MainWindow(QMainWindow):
         self.problems_dock.visibilityChanged.connect(self._on_problems_visibility_changed)
         self.problems_dock.panel.problem_activated.connect(self._on_problem_part_selected)
         self.problems_dock.panel.autofix_requested.connect(self._on_autofix_diagnostic)
+
+        # 4. Guided Mini-Labs Dock (hidden until user opens Simulation > Guided Labs)
+        from circuitsim.ui.guided_labs_dock import GuidedLabsDock
+
+        self.guided_labs_dock = GuidedLabsDock(theme=self.theme, parent=self)
+        self.guided_labs_dock.setFloating(False)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.guided_labs_dock)
+        self.guided_labs_dock.hide()
+        self.guided_labs_dock.visibilityChanged.connect(
+            lambda vis: self.act_guided_labs.setChecked(bool(vis))
+        )
+        self.guided_labs_dock.load_starter_requested.connect(self.load_guided_lab_starter)
+        self.guided_labs_dock.check_circuit_requested.connect(self.check_guided_lab)
+        self.circuit_view.examples_gallery_requested.connect(self.open_examples_gallery_dialog)
 
         # Add dock panel visibility actions to View menu
         if hasattr(self, "view_menu"):
@@ -1891,6 +1921,90 @@ class MainWindow(QMainWindow):
         dlg = self.open_grapher_dialog()
         if isinstance(result, AnalysisResult):
             dlg.add_result(result)
+        return dlg
+
+    def open_examples_gallery_dialog(self):
+        """Open the searchable Curated Interactive Examples Gallery."""
+        from circuitsim.ui.examples_dialog import ExamplesGalleryDialog
+
+        dlg = ExamplesGalleryDialog(theme=self.theme, parent=self)
+        dlg.example_selected.connect(self.open_example_by_id)
+        self.examples_gallery_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        return dlg
+
+    def open_example_by_id(self, example_id: str) -> bool:
+        """Stop live simulation and load a curated example circuit by its ID."""
+        from circuitsim.engine.examples_catalog import build_example_document, get_example_entry
+
+        if not self._confirm_discard_changes("opening an example circuit"):
+            return False
+        self._stop_live_sim_before_spice_analysis()
+        entry = get_example_entry(example_id)
+        doc = build_example_document(example_id)
+        self.circuit_scene.load_document(doc)
+        self._current_path = None
+        self._switch_modified = False
+        self._update_window_title()
+        self._sync_schematic_to_worker()
+        self.circuit_view.zoom_to_fit()
+        self.circuit_view.update_onboarding_visibility()
+        self.statusBar().showMessage(f"Loaded example: {entry.title}", 4000)
+        return True
+
+    def toggle_guided_labs_dock(self) -> None:
+        if hasattr(self, "guided_labs_dock"):
+            vis = not self.guided_labs_dock.isVisible()
+            self.guided_labs_dock.setFloating(False)
+            self.guided_labs_dock.setVisible(vis)
+            if vis:
+                self.guided_labs_dock.raise_()
+
+    def load_guided_lab_starter(self, lab_id: str) -> bool:
+        """Load the starter schematic for `lab_id` onto the active canvas."""
+        from circuitsim.engine.guided_labs import build_lab_starter, get_guided_lab
+
+        if not self._confirm_discard_changes("loading the starter lab circuit"):
+            return False
+        self._stop_live_sim_before_spice_analysis()
+        lab = get_guided_lab(lab_id)
+        doc = build_lab_starter(lab_id)
+        self.circuit_scene.load_document(doc)
+        self._current_path = None
+        self._switch_modified = False
+        self._update_window_title()
+        self._sync_schematic_to_worker()
+        self.circuit_view.zoom_to_fit()
+        self.circuit_view.update_onboarding_visibility()
+        self.statusBar().showMessage(f"Starter loaded: {lab.title}", 4000)
+        return True
+
+    def check_guided_lab(self, lab_id: str):
+        """Evaluate current canvas against Guided Lab verification criteria."""
+        from circuitsim.engine.guided_labs import verify_lab_circuit
+
+        self._stop_live_sim_before_spice_analysis()
+        conn = self.circuit_scene.extract_connectivity_result()
+        res = verify_lab_circuit(lab_id, conn.circuit)
+        if hasattr(self, "guided_labs_dock"):
+            self.guided_labs_dock.set_check_result(res)
+        self.statusBar().showMessage(f"{res.lab_id}: {res.score_pct}% — {res.summary}", 5000)
+        return res
+
+    def open_explain_circuit_dialog(self):
+        """Analyze current schematic topology and display functional explanations."""
+        from circuitsim.engine.circuit_explainer import explain_circuit
+        from circuitsim.ui.explain_dialog import CircuitExplainerDialog
+
+        conn = self.circuit_scene.extract_connectivity_result()
+        exp = explain_circuit(conn.circuit, dc_solution=self.circuit_scene._last_sim_frame)
+        dlg = CircuitExplainerDialog(exp, theme=self.theme, parent=self)
+        self.explain_circuit_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
         return dlg
 
     def open_analysis_setup_dialog(self, tab_key: str | None = None):
@@ -3075,9 +3189,13 @@ class MainWindow(QMainWindow):
             self.problems_dock.panel.set_theme(resolved)
         if hasattr(self, "inspector_widget"):
             self.inspector_widget.set_theme(resolved)
+        if hasattr(self, "guided_labs_dock"):
+            self.guided_labs_dock.set_theme(resolved)
         for aux_attr in (
             "grapher_dialog",
             "analysis_setup_dialog",
+            "examples_gallery_dialog",
+            "explain_circuit_dialog",
             "instruments_dialog",
             "calculators_dialog",
             "sweep_dialog",

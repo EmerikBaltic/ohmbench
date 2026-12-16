@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMenu,
+    QPushButton,
     QSizePolicy,
     QToolButton,
     QToolTip,
@@ -405,6 +406,7 @@ class CircuitView(QGraphicsView):
     wire_mode_changed = Signal(bool)  # Synced with toolbar Wire button
     placement_mode_changed = Signal(str)  # Active placement component_id or ""
     probe_mode_changed = Signal(bool)  # Synced with toolbar Probe toggle
+    examples_gallery_requested = Signal()  # Emitted when user clicks Open an Example link
 
     MIN_ZOOM: float = 0.25
     MAX_ZOOM: float = 4.0
@@ -485,6 +487,10 @@ class CircuitView(QGraphicsView):
         self.quick_strip.search_requested.connect(lambda: self.open_quick_place_dialog())
         self.placement_mode_changed.connect(self.quick_strip.set_active_component)
         self.onboarding_card: EmptyCanvasOnboardingCard = EmptyCanvasOnboardingCard(self.viewport())
+        self.onboarding_example_btn: QPushButton = QPushButton("Open an Example...", self.viewport())
+        self.onboarding_example_btn.setObjectName("OnboardingExampleLink")
+        self.onboarding_example_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.onboarding_example_btn.clicked.connect(self.examples_gallery_requested.emit)
         self.circuit_scene.component_placed.connect(lambda _item: self.update_onboarding_visibility())
         self.circuit_scene.circuit_modified.connect(self.update_onboarding_visibility)
         self.circuit_scene.undo_stack.indexChanged.connect(lambda _idx: self.update_onboarding_visibility())
@@ -503,7 +509,10 @@ class CircuitView(QGraphicsView):
             return
         in_chip_edit = bool(getattr(self.circuit_scene, "chip_edit_active", False))
         is_empty = len(self.circuit_scene.placed_items) == 0 and len(self.circuit_scene.note_items) == 0
-        self.onboarding_card.setVisible(is_empty and not in_chip_edit)
+        vis = bool(is_empty and not in_chip_edit)
+        self.onboarding_card.setVisible(vis)
+        if hasattr(self, "onboarding_example_btn"):
+            self.onboarding_example_btn.setVisible(vis)
         self._reposition_minimap()
 
     def set_theme(self, theme: ThemeMode | str) -> None:
@@ -512,6 +521,15 @@ class CircuitView(QGraphicsView):
             self.quick_strip.set_theme(theme)
         if hasattr(self, "onboarding_card"):
             self.onboarding_card.set_theme(theme)
+        if hasattr(self, "onboarding_example_btn"):
+            tp = get_theme_palette(resolve_theme_mode(theme))
+            self.onboarding_example_btn.setStyleSheet(
+                f"QPushButton#OnboardingExampleLink {{ "
+                f"background-color: {tp.ui_bg_card}; color: {tp.accent}; "
+                f"border: 1px solid {tp.ui_border}; border-radius: 7px; "
+                f"padding: 5px 14px; font-weight: 600; font-size: 9pt; }}"
+                f"QPushButton#OnboardingExampleLink:hover {{ border: 1px solid {tp.accent}; }}"
+            )
 
     def set_live_probe_hud_enabled(self, enabled: bool) -> None:
         """Enable or disable sticky Live Hover-Probe HUD overlay mode."""
@@ -551,6 +569,11 @@ class CircuitView(QGraphicsView):
             cx = max(8, (vp.width() - self.onboarding_card.width()) // 2)
             cy = max(top_offset + 12, top_offset + (vp.height() - top_offset - self.onboarding_card.height()) // 2)
             self.onboarding_card.move(cx, cy)
+            if hasattr(self, "onboarding_example_btn"):
+                self.onboarding_example_btn.adjustSize()
+                bx = max(8, (vp.width() - self.onboarding_example_btn.width()) // 2)
+                by = min(vp.height() - self.onboarding_example_btn.height() - 10, cy + self.onboarding_card.height() + 10)
+                self.onboarding_example_btn.move(bx, by)
         self._minimap.move(
             max(8, vp.width() - self._minimap.width() - 10),
             max(top_offset + 8, vp.height() - self._minimap.height() - 10),
