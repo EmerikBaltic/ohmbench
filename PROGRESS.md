@@ -825,7 +825,7 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `T3` | Left `Components` dock polish & right `Properties` structured rounded cards (`Circuit`, `Simulation` solver, `View`, `Selected Component` / `Live Telemetry`, zero `QSlider`) | `[x]` | Done (`47 passed in 28.61s` across `test_p`, `test_q`, `test_r`, `test_s`, `test_paint_safety`; zero `QSlider` in Properties dock; `Solver`/`Symbols`/`Theme` persisted via `QSettings`) |
 | `T4` | Comprehensive stability audit: all components `get_editable_parameters()`/`reset_state()`, wire-graph delete/undo/redo resilience, live-edit safety & engineering-unit parsing | `[x]` | Done (`AddComponentCommand.undo()` dangling-wire guard, `MainWindow._update_info_panel` `WireGraphError` safety, `_parse_float_list` engineering notation, & 40+ component registry + `Counter4Bit` float-count audit passed) |
 | `T5` | Workflow & usability friction fixes: `Esc`/right-click mode cancel, window title & unsaved guard, navigation/`Ctrl+0` fit, gentle empty-circuit Run, persistent preferences | `[x]` | Done (`Esc`/right-click cancels wire/place/probe modes cleanly, empty-circuit Run shows status-bar hint, single-line title & `show_grid`/`symbol_standard`/`theme` `QSettings` persistence) |
-| `T6` | Packaging spec (`ohmbench.spec`) check & Qt-free core audit | `[ ]` | Pending |
+| `T6` | Packaging spec (`ohmbench.spec`) check & Qt-free core audit | `[x]` | Done (`packaging/ohmbench.spec` verified complete; Qt-free core audit across `components`/`engine`/`scope`/`io`/`wiring` returned `0` `PySide6`/`PyQt` imports) |
 | `GATE T` | Full Phase T regression suite verification & `checkpoint/T-done` tag | `[ ]` | Pending |
 
 
