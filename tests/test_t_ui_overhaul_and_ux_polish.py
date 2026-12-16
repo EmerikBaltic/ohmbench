@@ -139,3 +139,257 @@ def test_t4_bulk_delete_undo_redo_no_wire_graph_error(
         win._is_closing = True
         win.close()
         qapp.processEvents()
+
+
+def test_t1_all_themes_palette_completeness_and_live_switch(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """T1: All 6 themes share full ThemePalette tokens and switch cleanly across MainWindow + Grapher + Canvas."""
+    from PySide6.QtCore import QPointF
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.app.settings import AppSettings
+    from circuitsim.app.themes import (
+        THEME_ORDER,
+        ThemeMode,
+        ThemePalette,
+        get_theme_palette,
+        resolve_theme_mode,
+    )
+    from circuitsim.engine.ngspice_analyses import AnalysisResult, TraceSeries
+    import numpy as np
+
+    assert get_theme_palette("dark").display_name == "Midnight"
+    assert get_theme_palette("light").display_name == "Classic light"
+    assert resolve_theme_mode("Midnight") == ThemeMode.DARK
+    assert resolve_theme_mode("Classic light") == ThemeMode.LIGHT
+
+    required_fields = tuple(ThemePalette.__dataclass_fields__.keys())
+    for mode in THEME_ORDER:
+        pal = get_theme_palette(mode)
+        for field_name in required_fields:
+            assert hasattr(pal, field_name), f"{mode.value} missing ThemePalette field {field_name}"
+
+    win = MainWindow(settings=AppSettings(data_dir=tmp_path / "app_data"))
+    try:
+        win.resize(1280, 800)
+        win.show()
+        qapp.processEvents()
+
+        win.circuit_scene.place_new_component("resistor", QPointF(0.0, 0.0))
+        res = AnalysisResult(
+            analysis_type="dc_sweep",
+            title="Test",
+            x_label="Vin",
+            x_unit="V",
+            y_label="Vout",
+            y_unit="V",
+            traces=[TraceSeries("V(out)", np.array([0.0, 5.0]), np.array([0.0, 2.5]), "V", "V")],
+        )
+        grapher = win.show_analysis_in_grapher(res)
+        setup = win.open_analysis_setup_dialog()
+
+        for mode in THEME_ORDER:
+            win.apply_theme(mode)
+            qapp.processEvents()
+            assert win.theme == mode
+            assert grapher._theme_mode == mode
+            assert setup._theme_mode == mode
+            assert not grapher.current_page().plot_widget.grab().isNull()
+            assert not win.circuit_view.viewport().grab().isNull()
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._is_closing = True
+        win.close()
+        qapp.processEvents()
+
+
+def test_t2_toolbar_quick_add_and_onboarding_card_lifecycle(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """T2: Onboarding card lifecycle, Quick add bar buttons, and clean 1024x768 toolbar fit."""
+    from PySide6.QtCore import QPointF, Qt
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.app.settings import AppSettings
+
+    win = MainWindow(settings=AppSettings(data_dir=tmp_path / "app_data"))
+    try:
+        win.resize(1024, 768)
+        win.show()
+        qapp.processEvents()
+
+        # Onboarding card visible & mouse-transparent when empty
+        card = win.circuit_view.onboarding_card
+        assert card.isVisible()
+        assert bool(card.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
+        assert "Start your circuit" in card.title_lbl.text()
+
+        # Toolbar & Quick add visible at 1024x768 without clipping
+        assert win.main_tb.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonTextUnderIcon
+        assert win.speed_combo.isVisible()
+        assert win.engine_combo.isVisible()
+        assert win.theme_combo.isVisible()
+        strip = win.circuit_view.quick_strip
+        assert strip.isVisible()
+        assert len(strip.buttons) == 7
+
+        # Placing a part hides onboarding card; deleting restores it
+        r1 = win.circuit_scene.place_new_component("resistor", QPointF(0.0, 0.0))
+        qapp.processEvents()
+        assert not card.isVisible()
+
+        win.circuit_scene.clearSelection()
+        r1.setSelected(True)
+        win.circuit_scene.delete_selected()
+        qapp.processEvents()
+        assert card.isVisible()
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._is_closing = True
+        win.close()
+        qapp.processEvents()
+
+
+def test_t3_properties_cards_and_solver_selector(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """T3: Properties dock renders structured cards with zero QSlider, Solver/View selectors, and QSettings persistence."""
+    from PySide6.QtCore import QPointF, QSettings
+    from PySide6.QtWidgets import QSlider
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.app.settings import AppSettings
+    from circuitsim.app.themes import ThemeMode
+    from circuitsim.engine.simulation_session import SolverEngineMode
+
+    ini_path = tmp_path / "t3_prefs.ini"
+    qs = QSettings(str(ini_path), QSettings.Format.IniFormat)
+    app_settings = AppSettings(data_dir=tmp_path / "app_data")
+
+    win = MainWindow(settings=app_settings, qsettings=qs)
+    try:
+        win.resize(1280, 800)
+        win.show()
+        qapp.processEvents()
+
+        assert win.palette_dock.windowTitle() == "Components"
+        assert win.info_dock.windowTitle() == "Properties"
+        assert win.info_dock.findChildren(QSlider) == []
+
+        insp = win.inspector_widget
+        assert insp.stack.currentWidget() is insp.overview_page
+        assert insp.tile_components_val.text() == "0"
+
+        # Place & select a resistor -> switches to component card, still zero QSlider
+        r1 = win.circuit_scene.place_new_component("resistor", QPointF(0.0, 0.0))
+        qapp.processEvents()
+        assert insp.tile_components_val.text() == "1"
+        win.circuit_scene.clearSelection()
+        r1.setSelected(True)
+        qapp.processEvents()
+        assert insp.stack.currentWidget() is insp.component_page
+        assert win.info_dock.findChildren(QSlider) == []
+
+        # Solver, Grid, Symbols, Theme controls in Properties cards work live
+        idx_ng = insp.solver_combo.findData(SolverEngineMode.NGSPICE.value)
+        insp.solver_combo.setCurrentIndex(idx_ng)
+        assert win.engine_mode == SolverEngineMode.NGSPICE
+
+        insp.grid_visible_cb.setChecked(False)
+        assert win.circuit_scene.show_grid is False
+
+        idx_ieee = insp.symbols_combo.findData("IEEE")
+        insp.symbols_combo.setCurrentIndex(idx_ieee)
+        assert win._symbol_standard == "IEEE"
+
+        idx_light = insp.theme_combo.findData(ThemeMode.LIGHT.value)
+        insp.theme_combo.setCurrentIndex(idx_light)
+        assert win.theme == ThemeMode.LIGHT
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._is_closing = True
+        win.close()
+        qapp.processEvents()
+
+    # Re-open with QSettings restores Theme, Show grid, and Symbols
+    qs2 = QSettings(str(ini_path), QSettings.Format.IniFormat)
+    win2 = MainWindow(settings=app_settings, restore_saved_theme=True, qsettings=qs2)
+    try:
+        assert win2.theme == ThemeMode.LIGHT
+        assert win2.circuit_scene.show_grid is False
+        assert win2._symbol_standard == "IEEE"
+    finally:
+        win2.circuit_scene.undo_stack.setClean()
+        win2._is_closing = True
+        win2.close()
+        qapp.processEvents()
+
+
+def test_t5_esc_cancels_modes_and_eng_unit_parser(
+    qapp: QApplication, tmp_path: Path
+) -> None:
+    """T5: Esc resets active tools to Select, empty Run gives gentle message, eng units & SPICE list parse cleanly."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QKeyEvent
+    from PySide6.QtWidgets import QApplication
+    from circuitsim.app.main_window import MainWindow
+    from circuitsim.app.settings import AppSettings
+    from circuitsim.dialogs.value_parser import parse_engineering_value
+    from circuitsim.ui.analysis_setup_dialog import _parse_float_list
+
+    # Engineering unit parsing verification
+    assert parse_engineering_value("4.7k") == pytest.approx(4700.0)
+    assert parse_engineering_value("100n") == pytest.approx(1e-7)
+    assert parse_engineering_value("22u") == pytest.approx(2.2e-5)
+    assert parse_engineering_value("10µ") == pytest.approx(1e-5)
+    assert parse_engineering_value("1M") == pytest.approx(1e6)
+    assert parse_engineering_value("1meg") == pytest.approx(1e6)
+    assert parse_engineering_value("50m") == pytest.approx(0.05)
+    assert parse_engineering_value("2.2p") == pytest.approx(2.2e-12)
+    assert _parse_float_list("1k, 4.7k, 10k") == pytest.approx((1000.0, 4700.0, 10000.0))
+
+    win = MainWindow(settings=AppSettings(data_dir=tmp_path / "app_data"))
+    try:
+        win.show()
+        qapp.processEvents()
+
+        # Gentle empty-circuit Run guard (no error state / no dialog crash)
+        win.start_simulation()
+        qapp.processEvents()
+        assert "Place components to simulate" in win.statusBar().currentMessage()
+
+        # Esc cancels placement mode cleanly
+        win.circuit_view.start_component_placement("resistor")
+        assert win.circuit_view.placing_component_type == "resistor"
+        esc_ev = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(win.circuit_view, esc_ev)
+        qapp.processEvents()
+        assert win.circuit_view.placing_component_type is None
+
+        # Esc cancels wire mode cleanly
+        win.circuit_view.set_wire_mode(True)
+        assert win.circuit_view.wire_mode_enabled is True
+        QApplication.sendEvent(
+            win.circuit_view,
+            QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier),
+        )
+        qapp.processEvents()
+        assert win.circuit_view.wire_mode_enabled is False
+
+        # Esc cancels live probe HUD cleanly
+        win.act_live_probe_hud.setChecked(True)
+        assert win.circuit_view.live_probe_hud_enabled is True
+        QApplication.sendEvent(
+            win.circuit_view,
+            QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier),
+        )
+        qapp.processEvents()
+        assert win.circuit_view.live_probe_hud_enabled is False
+        assert win.act_live_probe_hud.isChecked() is False
+
+        # Single-line window title check
+        assert "\n" not in win.windowTitle()
+        assert "Untitled" in win.windowTitle()
+    finally:
+        win.circuit_scene.undo_stack.setClean()
+        win._is_closing = True
+        win.close()
+        qapp.processEvents()

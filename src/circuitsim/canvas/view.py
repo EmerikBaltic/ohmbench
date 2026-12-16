@@ -323,6 +323,7 @@ class CircuitView(QGraphicsView):
     zoom_changed = Signal(float)  # Zoom factor (1.0 = 100%)
     wire_mode_changed = Signal(bool)  # Synced with toolbar Wire button
     placement_mode_changed = Signal(str)  # Active placement component_id or ""
+    probe_mode_changed = Signal(bool)  # Synced with toolbar Probe toggle
 
     MIN_ZOOM: float = 0.25
     MAX_ZOOM: float = 4.0
@@ -433,8 +434,13 @@ class CircuitView(QGraphicsView):
 
     def set_live_probe_hud_enabled(self, enabled: bool) -> None:
         """Enable or disable sticky Live Hover-Probe HUD overlay mode."""
-        self.live_probe_hud_enabled = bool(enabled)
-        if not self.live_probe_hud_enabled:
+        flag = bool(enabled)
+        if self.live_probe_hud_enabled != flag:
+            self.live_probe_hud_enabled = flag
+            if not self.live_probe_hud_enabled:
+                self.probe_hud.hide()
+            self.probe_mode_changed.emit(self.live_probe_hud_enabled)
+        elif not self.live_probe_hud_enabled:
             self.probe_hud.hide()
 
     def set_minimap_visible(self, visible: bool) -> None:
@@ -1131,6 +1137,12 @@ class CircuitView(QGraphicsView):
                 self._update_cursor_for_scene_pos(scene_pt)
                 event.accept()
                 return
+            if self._wire_mode_enabled:
+                self._suppress_next_context_menu = True
+                self.set_wire_mode(False)
+                self._update_cursor_for_scene_pos(scene_pt)
+                event.accept()
+                return
 
         # 3. Left-click placement / wire drawing / endpoint drag / segment drag / component selection
         if event.button() == Qt.MouseButton.LeftButton:
@@ -1746,6 +1758,8 @@ class CircuitView(QGraphicsView):
                     self.set_wire_mode(False)
             elif self._wire_mode_enabled:
                 self.set_wire_mode(False)
+            elif self.live_probe_hud_enabled:
+                self.set_live_probe_hud_enabled(False)
             else:
                 self.circuit_scene.clearSelection()
             self._update_cursor_for_scene_pos(self._last_scene_pos)

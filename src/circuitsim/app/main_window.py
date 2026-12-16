@@ -1326,6 +1326,7 @@ class MainWindow(QMainWindow):
         self.circuit_view.zoom_changed.connect(self._on_zoom_changed)
         self.circuit_view.wire_mode_changed.connect(self._on_wire_mode_changed)
         self.circuit_view.placement_mode_changed.connect(self._on_placement_mode_changed)
+        self.circuit_view.probe_mode_changed.connect(self._on_probe_mode_changed)
         self.circuit_scene.component_placed.connect(self._on_component_placed)
         self.circuit_scene.selection_info_changed.connect(
             self._update_info_panel
@@ -1364,6 +1365,9 @@ class MainWindow(QMainWindow):
 
     def start_simulation(self) -> None:
         """Send current schematic to the worker thread and start simulation."""
+        if len(self.circuit_scene.placed_items) == 0:
+            self.statusBar().showMessage("Place components to simulate.", 4000)
+            return
         if self._sim_state != SimulationState.PAUSED:
             self._user_closed_problems_panel = False
             self._prev_error_count = 0
@@ -3160,6 +3164,16 @@ class MainWindow(QMainWindow):
                 self.status_tool_hint.setText("Select")
             if not self.circuit_view.wire_mode_enabled:
                 self.statusBar().clearMessage()
+
+    def _on_probe_mode_changed(self, enabled: bool) -> None:
+        if self.act_live_probe_hud.isChecked() != enabled:
+            blocked = self.act_live_probe_hud.blockSignals(True)
+            try:
+                self.act_live_probe_hud.setChecked(enabled)
+            finally:
+                self.act_live_probe_hud.blockSignals(blocked)
+        if hasattr(self, "status_tool_hint"):
+            self.status_tool_hint.setText("Probe" if enabled else "Select")
 
     def _on_wire_mode_changed(self, enabled: bool) -> None:
         if self.act_wire_mode.isChecked() != enabled:
