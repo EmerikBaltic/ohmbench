@@ -3373,8 +3373,11 @@ class MainWindow(QMainWindow):
             else (format_component_value_summary(comp) or "—")
         )
         terms = item.terminal_scene_positions()
-        conn_res = self.circuit_scene.extract_connectivity_result()
-        node_map = conn_res.component_nodes.get(comp.name, {})
+        try:
+            conn_res = self.circuit_scene.extract_connectivity_result()
+            node_map = conn_res.component_nodes.get(comp.name, {})
+        except Exception:
+            node_map = {}
         term_lines = "\n".join(
             f"  • {t_name}: ({int(pos[0])}, {int(pos[1])}) px  →  Node {node_map.get(t_name, '?')}"
             for t_name, pos in terms.items()

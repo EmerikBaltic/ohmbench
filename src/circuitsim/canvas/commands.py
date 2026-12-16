@@ -94,6 +94,11 @@ class AddComponentCommand(QUndoCommand):
             self.scene.clearSelection()
             if self.old_graph is not None:
                 self.scene.set_wire_graph(self.old_graph, refresh=False)
+            else:
+                self.scene.set_wire_graph(
+                    self.scene.wire_graph.remove_component(self.item.component.name),
+                    refresh=False,
+                )
             self.scene._remove_component_item(self.item, refresh=False)
 
 

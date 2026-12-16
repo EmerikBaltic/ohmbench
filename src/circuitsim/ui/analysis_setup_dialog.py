@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from circuitsim.app.themes import ThemeMode, resolve_theme_mode
+from circuitsim.dialogs.value_parser import parse_engineering_value
 from circuitsim.components.base import Component
 from circuitsim.components.diode import Diode
 from circuitsim.components.function_generator import FunctionGenerator
@@ -76,7 +77,7 @@ def _parse_float_list(raw: str) -> tuple[float, ...]:
         s = tok.strip()
         if not s:
             continue
-        vals.append(float(s))
+        vals.append(float(parse_engineering_value(s)))
     return tuple(vals)
 
 
