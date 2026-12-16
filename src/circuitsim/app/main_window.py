@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from PySide6.QtCore import QByteArray, QPointF, QSize, Qt, QUrl
+from PySide6.QtCore import QByteArray, QPointF, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -53,9 +53,12 @@ from circuitsim.app.themes import (
     build_stylesheet,
     get_theme_palette,
     load_saved_theme,
+    load_saved_ui_prefs,
     next_theme_mode,
     resolve_theme_mode,
     save_saved_theme,
+    save_saved_ui_prefs,
+    sync_native_window_title_bar,
 )
 from circuitsim.app_info import (
     APP_DESCRIPTION,
@@ -175,9 +178,20 @@ class DiagnosticStatusText(str):
 
 
 class _StatusWarningsLabel(QLabel):
+    clicked = Signal()
+
     def __init__(self, text: str = "Ready", parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
         self._custom_text: object = text
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Click to toggle Problems / Circuit Doctor dock (F8)")
+
+    def mousePressEvent(self, event) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
     def setText(self, text: str) -> None:
         self._custom_text = text
@@ -218,6 +232,13 @@ class MainWindow(QMainWindow):
             self.theme = load_saved_theme(fallback_theme, qsettings=qsettings)
         else:
             self.theme = ThemeMode.DARK
+        ui_prefs = (
+            load_saved_ui_prefs(qsettings=qsettings)
+            if (restore_saved_theme or qsettings is not None)
+            else {"show_grid": True, "symbol_standard": "IEC"}
+        )
+        self._saved_show_grid: bool = bool(ui_prefs.get("show_grid", True))
+        self._symbol_standard: str = str(ui_prefs.get("symbol_standard", "IEC"))
         from circuitsim.components.part_database import PartDatabase
         from circuitsim.io.chip_library import CustomChipLibrary
         from circuitsim.io.user_library import UserLibraryStore
@@ -353,6 +374,10 @@ class MainWindow(QMainWindow):
         self.settings.register_shortcuts_listener(self.apply_shortcuts)
         self.apply_shortcuts()
         self.circuit_scene.undo_stack.cleanChanged.connect(self._on_undo_clean_changed)
+        if not self._saved_show_grid:
+            self.act_toggle_grid.setChecked(False)
+        if hasattr(self, "inspector_widget"):
+            self.inspector_widget.set_symbol_standard(self._symbol_standard)
         self.apply_theme(self.theme, persist=False)
         self._update_window_title()
 
@@ -377,6 +402,7 @@ class MainWindow(QMainWindow):
         # File menu
         file_menu = menu_bar.addMenu("&File")
         self.act_new = QAction("&New", self)
+        self.act_new.setIconText("New")
         self.act_new.setToolTip("Clear schematic and start a new circuit (Ctrl+N)")
         self.act_new.setShortcut(QKeySequence.StandardKey.New)
         self.act_new.triggered.connect(self._on_new_circuit)
@@ -489,10 +515,18 @@ class MainWindow(QMainWindow):
         self.act_undo = self.circuit_scene.undo_stack.createUndoAction(
             self, "&Undo"
         )
+        self.act_undo.setIconText("Undo")
+        self.circuit_scene.undo_stack.undoTextChanged.connect(
+            lambda _txt: self.act_undo.setIconText("Undo")
+        )
         self.act_undo.setShortcut(QKeySequence.StandardKey.Undo)
         self.act_undo.setToolTip("Undo last action (Shortcut: Ctrl+Z)")
         self.act_redo = self.circuit_scene.undo_stack.createRedoAction(
             self, "&Redo"
+        )
+        self.act_redo.setIconText("Redo")
+        self.circuit_scene.undo_stack.redoTextChanged.connect(
+            lambda _txt: self.act_redo.setIconText("Redo")
         )
         redo_shortcuts = [QKeySequence.StandardKey.Redo]
         if QKeySequence("Ctrl+Y") not in redo_shortcuts:
@@ -528,7 +562,7 @@ class MainWindow(QMainWindow):
         edit_menu.addAction(self.act_duplicate)
 
         self.act_delete = QAction("&Delete", self)
-        self.act_delete.setIconText("Del")
+        self.act_delete.setIconText("Delete")
         self.act_delete.setShortcut(QKeySequence.StandardKey.Delete)
         self.act_delete.setToolTip("Delete selected items (Shortcut: Del)")
         self.act_delete.triggered.connect(
@@ -544,7 +578,7 @@ class MainWindow(QMainWindow):
 
         edit_menu.addSeparator()
         self.act_rotate = QAction("&Rotate (Ctrl+R)", self)
-        self.act_rotate.setIconText("Rot")
+        self.act_rotate.setIconText("Rotate")
         self.act_rotate.setShortcut(QKeySequence("Ctrl+R"))
         self.act_rotate.setToolTip(
             "Rotate selected component(s) 90° clockwise (Shortcut: Ctrl+R)"
@@ -591,7 +625,7 @@ class MainWindow(QMainWindow):
         edit_menu.addAction(self.act_wire_mode)
 
         self.act_junction = QAction("&Junction (J)", self)
-        self.act_junction.setIconText("Junc")
+        self.act_junction.setIconText("Junction")
         self.act_junction.setToolTip(
             "Place or remove an explicit junction dot at the cursor (Shortcut: J)"
         )
@@ -642,7 +676,7 @@ class MainWindow(QMainWindow):
             "Show &Grid (20 px)", self, checkable=True
         )
         self.act_toggle_grid.setChecked(True)
-        self.act_toggle_grid.toggled.connect(self.circuit_scene.set_show_grid)
+        self.act_toggle_grid.toggled.connect(self._on_grid_visibility_toggled)
         self.view_menu.addAction(self.act_toggle_grid)
 
         self.act_toggle_theme = QAction("Cycle &Theme", self)
@@ -732,6 +766,7 @@ class MainWindow(QMainWindow):
         self.view_menu.addAction(self.act_show_quick_strip)
 
         self.act_live_probe_hud = QAction("&Live Probe HUD (or Hold Shift)", self, checkable=True)
+        self.act_live_probe_hud.setIconText("Probe")
         self.act_live_probe_hud.setChecked(False)
         self.act_live_probe_hud.setToolTip(
             "Show floating live voltage/current/power HUD on hover and click wires to pin badges"
@@ -912,6 +947,7 @@ class MainWindow(QMainWindow):
         sim_menu.addAction(self.act_auto_bom)
 
         self.act_calculators = QAction("EE Pocket &Calculators...", self)
+        self.act_calculators.setIconText("Calculator")
         self.act_calculators.setToolTip(
             "Modeless LED resistor, E24 divider, RC/RLC filter, and 555 timer calculators"
         )
@@ -920,6 +956,7 @@ class MainWindow(QMainWindow):
 
         sim_menu.addSeparator()
         self.act_grapher = QAction("Analyses && &Grapher...", self)
+        self.act_grapher.setIconText("Graph")
         self.act_grapher.setShortcut(QKeySequence("Ctrl+Shift+G"))
         self.act_grapher.setToolTip(
             "Open Pro SPICE Analyses (DC/Param/Temp Sweep, Fourier/THD, Monte Carlo, Noise) & Simulation Grapher (Ctrl+Shift+G)"
@@ -968,14 +1005,18 @@ class MainWindow(QMainWindow):
         self.act_about.triggered.connect(self._show_about_dialog)
         help_menu.addAction(self.act_about)
 
-        # Unified Single-Row Grouped Command Bar
+        # Unified Single-Row Grouped Command Bar (labels below crisp 16px vector icons)
+        from PySide6.QtGui import QFont
+
         self.main_tb = QToolBar("Main Toolbar", self)
         self.main_tb.setObjectName("MainToolbar")
         self.main_tb.setMovable(False)
         self.main_tb.setIconSize(QSize(16, 16))
-        self.main_tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.main_tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        tb_font = QFont("Segoe UI", 8)
+        self.main_tb.setFont(tb_font)
         if self.main_tb.layout() is not None:
-            self.main_tb.layout().setSpacing(2)
+            self.main_tb.layout().setSpacing(1)
 
         # Group 1: File
         self.main_tb.addAction(self.act_new)
@@ -994,9 +1035,31 @@ class MainWindow(QMainWindow):
         self.main_tb.addAction(self.act_delete)
         self.main_tb.addSeparator()
 
+        # Constrain QToolBar action buttons cleanly so all 10 + Transport + Utilities fit 1024px
+        from PySide6.QtWidgets import QToolButton as _QTB
+
+        for tb_act in (
+            self.act_new,
+            self.act_open,
+            self.act_save,
+            self.act_undo,
+            self.act_redo,
+            self.act_rotate,
+            self.act_flip,
+            self.act_wire_mode,
+            self.act_junction,
+            self.act_delete,
+        ):
+            w_btn = self.main_tb.widgetForAction(tb_act)
+            if isinstance(w_btn, _QTB):
+                w_btn.setFont(tb_font)
+                w_btn.setMinimumWidth(0)
+                w_btn.setMaximumWidth(48)
+
         # Group 3: Hero Simulation Transport Pill
         self.sim_transport_pill = QFrame(self.main_tb)
         self.sim_transport_pill.setObjectName("SimTransportPill")
+        self.sim_transport_pill.setFont(tb_font)
         pill_layout = QHBoxLayout(self.sim_transport_pill)
         pill_layout.setContentsMargins(4, 2, 4, 2)
         pill_layout.setSpacing(3)
@@ -1004,82 +1067,81 @@ class MainWindow(QMainWindow):
         self.btn_run = QToolButton(self.sim_transport_pill)
         self.btn_run.setObjectName("HeroRunButton")
         self.btn_run.setDefaultAction(self.act_run)
+        self.btn_run.setFont(tb_font)
         self.btn_run.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.btn_run.setAutoRaise(True)
-        self.btn_run.setIconSize(QSize(14, 14))
+        self.btn_run.setAutoRaise(False)
+        self.btn_run.setFixedHeight(26)
+        self.btn_run.setMaximumWidth(68)
+        self.btn_run.setIconSize(QSize(12, 12))
 
         self.btn_pause = QToolButton(self.sim_transport_pill)
         self.btn_pause.setObjectName("HeroPauseButton")
         self.btn_pause.setDefaultAction(self.act_pause)
-        self.btn_pause.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.btn_pause.setAutoRaise(True)
-        self.btn_pause.setFixedSize(28, 26)
-        self.btn_pause.setIconSize(QSize(14, 14))
+        self.btn_pause.setFont(tb_font)
+        self.btn_pause.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.btn_pause.setAutoRaise(False)
+        self.btn_pause.setFixedHeight(26)
+        self.btn_pause.setMaximumWidth(58)
 
         self.btn_stop = QToolButton(self.sim_transport_pill)
         self.btn_stop.setObjectName("HeroStopButton")
         self.btn_stop.setDefaultAction(self.act_stop)
-        self.btn_stop.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.btn_stop.setAutoRaise(True)
-        self.btn_stop.setFixedSize(28, 26)
-        self.btn_stop.setIconSize(QSize(14, 14))
+        self.btn_stop.setFont(tb_font)
+        self.btn_stop.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.btn_stop.setAutoRaise(False)
+        self.btn_stop.setFixedHeight(26)
+        self.btn_stop.setMaximumWidth(52)
 
+        self._speed_lbl = QLabel("Speed", self.sim_transport_pill)
+        self._speed_lbl.setFont(tb_font)
+        self._speed_lbl.setMaximumWidth(38)
+        self._speed_lbl.setStyleSheet("padding-left: 1px; background: transparent;")
         self.speed_combo = QComboBox(self.sim_transport_pill)
+        self.speed_combo.setFont(tb_font)
         self.speed_combo.setToolTip("Select simulation speed relative to real time")
-        self.speed_combo.addItem("1x Real-Time", SimulationSpeed.REAL_TIME.value)
-        self.speed_combo.addItem("0.1x Slow", SimulationSpeed.SLOW_MOTION.value)
-        self.speed_combo.addItem("10x Fast", SimulationSpeed.FAST.value)
-        self.speed_combo.setMinimumWidth(94)
-        self.speed_combo.setMaximumWidth(114)
+        self.speed_combo.addItem("1x real-time", SimulationSpeed.REAL_TIME.value)
+        self.speed_combo.addItem("0.1x slow", SimulationSpeed.SLOW_MOTION.value)
+        self.speed_combo.addItem("10x fast", SimulationSpeed.FAST.value)
+        self.speed_combo.setFixedHeight(24)
+        self.speed_combo.setMinimumWidth(78)
+        self.speed_combo.setMaximumWidth(86)
         self.speed_combo.currentIndexChanged.connect(self._on_speed_combo_changed)
 
         pill_layout.addWidget(self.btn_run)
         pill_layout.addWidget(self.btn_pause)
         pill_layout.addWidget(self.btn_stop)
+        pill_layout.addWidget(self._speed_lbl)
         pill_layout.addWidget(self.speed_combo)
         self.main_tb.addWidget(self.sim_transport_pill)
 
-        # Group 4: Expanding Spacer & Right Utilities / Theme Picker
+        # Group 4: Expanding Spacer & Right Bordered Utility Buttons (Probe / Calculator / Graph)
         tb_spacer = QWidget(self.main_tb)
         tb_spacer.setMinimumWidth(0)
         tb_spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.main_tb.addWidget(tb_spacer)
 
-        self.main_tb.addAction(self.act_live_probe_hud)
-        self.main_tb.addAction(self.act_calculators)
-        self.main_tb.addAction(self.act_grapher)
-
-        self.engine_combo = QComboBox(self.main_tb)
-        self.engine_combo.setObjectName("EngineModeCombo")
-        self.engine_combo.setToolTip(
-            "Select solver backend: Auto (Hybrid), Ohmbench Live MNA, or ngspice SPICE"
-        )
-        self.engine_combo.addItem("Auto Engine", SolverEngineMode.AUTO.value)
-        self.engine_combo.addItem("Live MNA", SolverEngineMode.OHMBENCH_LIVE.value)
-        self.engine_combo.addItem("ngspice", SolverEngineMode.NGSPICE.value)
-        self.engine_combo.setMinimumWidth(94)
-        self.engine_combo.setMaximumWidth(114)
-        e_idx = self.engine_combo.findData(self.engine_mode.value)
-        if e_idx >= 0:
-            self.engine_combo.setCurrentIndex(e_idx)
-        self.engine_combo.currentIndexChanged.connect(self._on_engine_combo_changed)
-        self.main_tb.addWidget(self.engine_combo)
-
-        self.theme_combo = QComboBox(self.main_tb)
-        self.theme_combo.setObjectName("ThemePickerCombo")
-        self.theme_combo.setToolTip("Choose workbench & schematic color theme (Cycle: Ctrl+T)")
-        self.theme_combo.setIconSize(QSize(14, 14))
-        for mode in THEME_ORDER:
-            pal = THEME_REGISTRY[mode.value]
-            self.theme_combo.addItem(
-                make_theme_swatch_icon(pal.canvas_bg, pal.symbol_stroke, pal.accent),
-                pal.display_name,
-                mode.value,
-            )
-        self.theme_combo.setMinimumWidth(120)
-        self.theme_combo.setMaximumWidth(144)
-        self.theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
-        self.main_tb.addWidget(self.theme_combo)
+        self.util_pill = QWidget(self.main_tb)
+        self.util_pill.setFont(tb_font)
+        util_lay = QHBoxLayout(self.util_pill)
+        util_lay.setContentsMargins(0, 0, 0, 0)
+        util_lay.setSpacing(3)
+        self._util_buttons: list[QToolButton] = []
+        for act_u, max_w in (
+            (self.act_live_probe_hud, 52),
+            (self.act_calculators, 74),
+            (self.act_grapher, 52),
+        ):
+            ub = QToolButton(self.util_pill)
+            ub.setObjectName("ToolbarUtilityButton")
+            ub.setDefaultAction(act_u)
+            ub.setFont(tb_font)
+            ub.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+            ub.setFixedHeight(26)
+            ub.setMaximumWidth(max_w)
+            ub.setCursor(Qt.CursorShape.PointingHandCursor)
+            util_lay.addWidget(ub)
+            self._util_buttons.append(ub)
+        self.main_tb.addWidget(self.util_pill)
 
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.main_tb)
         self._refresh_toolbar_icons()
@@ -1091,8 +1153,8 @@ class MainWindow(QMainWindow):
             | QMainWindow.DockOption.AnimatedDocks
         )
 
-        # 1. Left Dock: Component Palette
-        self.palette_dock = QDockWidget("Component Palette", self)
+        # 1. Left Dock: Components
+        self.palette_dock = QDockWidget("Components", self)
         self.palette_widget = ComponentPaletteWidget(
             self.symbol_library,
             theme=self.theme,
@@ -1106,8 +1168,8 @@ class MainWindow(QMainWindow):
             Qt.DockWidgetArea.LeftDockWidgetArea, self.palette_dock
         )
 
-        # 2. Right Dock: Smart Workbench Overview & Properties Inspector (Zero QSlider - G2)
-        self.info_dock = QDockWidget("Properties / Info Panel", self)
+        # 2. Right Dock: Properties (Card-based inspector, Zero QSlider - G2)
+        self.info_dock = QDockWidget("Properties", self)
         self.info_dock.setFixedWidth(280)
 
         self.info_scroll = QScrollArea(self.info_dock)
@@ -1143,6 +1205,20 @@ class MainWindow(QMainWindow):
         )
         self.inspector_widget.pick_part_requested.connect(
             self._on_inspector_pick_part
+        )
+        self.engine_combo = self.inspector_widget.solver_combo
+        e_idx = self.engine_combo.findData(self.engine_mode.value)
+        if e_idx >= 0:
+            self.engine_combo.setCurrentIndex(e_idx)
+        self.inspector_widget.solver_mode_selected.connect(
+            lambda m: self.set_solver_engine_mode(m)
+        )
+        self.theme_combo = self.inspector_widget.theme_combo
+        self.inspector_widget.theme_mode_selected.connect(
+            lambda t: self.apply_theme(resolve_theme_mode(t))
+        )
+        self.inspector_widget.symbol_standard_changed.connect(
+            self._on_symbol_standard_changed
         )
 
         # Compatibility mirror label kept strictly in sync (hidden visually)
@@ -1185,27 +1261,28 @@ class MainWindow(QMainWindow):
         sb.setFixedHeight(26)
 
         # Zone 1: State indicator, sim clock & active tool
-        self.status_state_indicator = QLabel("■ Stopped")
+        self.status_state_indicator = QLabel("Simulation stopped")
         self.status_sim_time = QLabel("t = 0 s")
         self.status_sim_time.setObjectName("StatusSimTime")
         self.status_tool_hint = QLabel("Select")
         self.status_tool_hint.setObjectName("StatusToolHint")
 
         # Zone 2: Cursor grid & pixel coordinates
-        self.status_coords = QLabel("Grid: (0, 0) | Pos: (0, 0) px")
+        self.status_coords = QLabel("X 0, Y 0")
 
-        # Zone 3: Counts, active solver badge, clickable zoom-to-fit button, and diagnostics pill
+        # Zone 3: Counts, active solver badge, clickable diagnostics link & zoom button
         self.status_engine = QLabel("Engine: Live MNA")
         self.status_engine.setObjectName("StatusEngineLabel")
         self.status_counts = QLabel("0 parts · 0 wires")
-        self.status_zoom = QPushButton("Zoom: 100%")
+        self.status_zoom = QPushButton("Zoom 100%")
         self.status_zoom.setObjectName("StatusZoomButton")
         self.status_zoom.setFlat(True)
         self.status_zoom.setFixedHeight(20)
         self.status_zoom.setCursor(Qt.CursorShape.PointingHandCursor)
         self.status_zoom.setToolTip("Click to Zoom to Fit (Ctrl+0)")
         self.status_zoom.clicked.connect(lambda: self.circuit_view.zoom_to_fit())
-        self.status_warnings = _StatusWarningsLabel("Ready")
+        self.status_warnings = _StatusWarningsLabel("No problems found")
+        self.status_warnings.clicked.connect(self._toggle_problems_panel)
 
         # Hidden unparented compatibility mirror so status bar never duplicates "Sim: Stopped"
         self.status_sim = QLabel("Sim: Stopped (t = 0 s)")
@@ -1249,6 +1326,7 @@ class MainWindow(QMainWindow):
         self.circuit_view.zoom_changed.connect(self._on_zoom_changed)
         self.circuit_view.wire_mode_changed.connect(self._on_wire_mode_changed)
         self.circuit_view.placement_mode_changed.connect(self._on_placement_mode_changed)
+        self.circuit_view.probe_mode_changed.connect(self._on_probe_mode_changed)
         self.circuit_scene.component_placed.connect(self._on_component_placed)
         self.circuit_scene.selection_info_changed.connect(
             self._update_info_panel
@@ -1287,6 +1365,9 @@ class MainWindow(QMainWindow):
 
     def start_simulation(self) -> None:
         """Send current schematic to the worker thread and start simulation."""
+        if len(self.circuit_scene.placed_items) == 0:
+            self.statusBar().showMessage("Place components to simulate.", 4000)
+            return
         if self._sim_state != SimulationState.PAUSED:
             self._user_closed_problems_panel = False
             self._prev_error_count = 0
@@ -1323,63 +1404,76 @@ class MainWindow(QMainWindow):
         self.act_stop.setIconText(ui.stop_icon_text)
         self.act_stop.setToolTip(ui.stop_tooltip)
 
-        is_dark = get_theme_palette(self.theme).is_dark
+        pal_theme = get_theme_palette(self.theme)
+        is_dark = pal_theme.is_dark
         green_fg = "#3FB950" if is_dark else "#1A7F37"
         amber_fg = "#D29922" if is_dark else "#9A6700"
-        red_fg = "#FF6B6B" if is_dark else "#CF222E"
-        muted_fg = "#8B949E" if is_dark else "#57606A"
+        red_fg = pal_theme.stop_accent
+        muted_fg = pal_theme.ui_text_muted
 
         if self.btn_run is not None:
             if ui.run_visual_role == "active_green":
                 self.btn_run.setStyleSheet(
-                    f"background-color: rgba(46, 160, 67, 0.22); "
-                    f"border: 1.5px solid {green_fg}; border-radius: 5px; "
-                    f"color: {green_fg}; font-weight: 700; padding: 2px 7px;"
+                    f"QToolButton#HeroRunButton {{ background-color: {pal_theme.run_bg}; "
+                    f"border: 1px solid {pal_theme.run_bg}; border-radius: 6px; "
+                    f"color: #FFFFFF; font-weight: 700; padding: 2px 6px; font-size: 8.5pt; }}"
+                    f"QToolButton#HeroRunButton:hover {{ background-color: {pal_theme.run_hover}; }}"
+                    f"QToolButton#HeroRunButton:pressed {{ background-color: {pal_theme.run_pressed}; }}"
                 )
+                run_icon_fg = "#FFFFFF"
             elif ui.run_visual_role == "error_red":
                 self.btn_run.setStyleSheet(
-                    f"background-color: rgba(248, 81, 73, 0.14); "
-                    f"border: 1.5px solid {red_fg}; border-radius: 5px; "
-                    f"color: {red_fg}; font-weight: 700; padding: 2px 7px;"
+                    f"QToolButton#HeroRunButton {{ background-color: rgba(217, 56, 58, 0.16); "
+                    f"border: 1.5px solid {red_fg}; border-radius: 6px; "
+                    f"color: {red_fg}; font-weight: 700; padding: 2px 6px; font-size: 8.5pt; }}"
                 )
+                run_icon_fg = red_fg
             else:
                 self.btn_run.setStyleSheet(
-                    f"border-radius: 5px; color: {green_fg}; font-weight: 600; padding: 2px 7px;"
+                    f"QToolButton#HeroRunButton {{ background-color: {pal_theme.run_bg}; "
+                    f"border: 1px solid {pal_theme.run_bg}; border-radius: 6px; "
+                    f"color: #FFFFFF; font-weight: 700; padding: 2px 6px; font-size: 8.5pt; }}"
+                    f"QToolButton#HeroRunButton:hover {{ background-color: {pal_theme.run_hover}; }}"
+                    f"QToolButton#HeroRunButton:pressed {{ background-color: {pal_theme.run_pressed}; }}"
+                    f"QToolButton#HeroRunButton:disabled {{ background-color: {pal_theme.ui_border}; color: {muted_fg}; border-color: {pal_theme.ui_border}; }}"
                 )
-            self.act_run.setIcon(
-                make_ui_icon(
-                    "run",
-                    red_fg if ui.run_visual_role == "error_red" else green_fg,
-                    size=16,
-                )
-            )
+                run_icon_fg = "#FFFFFF"
+            self.act_run.setIcon(make_ui_icon("run", run_icon_fg, size=12))
 
         if self.btn_pause is not None:
             if ui.pause_visual_role == "active_amber":
                 self.btn_pause.setStyleSheet(
                     f"background-color: rgba(210, 153, 34, 0.22); "
-                    f"border: 1.5px solid {amber_fg}; border-radius: 5px; "
-                    f"color: {amber_fg}; font-weight: 700; padding: 2px 7px;"
+                    f"border: 1.5px solid {amber_fg}; border-radius: 6px; "
+                    f"color: {amber_fg}; font-weight: 700; padding: 2px 5px; font-size: 8.5pt;"
                 )
             else:
-                self.btn_pause.setStyleSheet("border-radius: 5px; padding: 2px 7px;")
+                self.btn_pause.setStyleSheet(
+                    f"background-color: transparent; border: 1px solid {pal_theme.ui_border}; "
+                    f"border-radius: 6px; color: {pal_theme.ui_text}; padding: 2px 5px; font-size: 8.5pt;"
+                )
             self.act_pause.setIcon(
                 make_ui_icon(
                     "pause",
-                    amber_fg if ui.pause_visual_role == "active_amber" else muted_fg,
-                    size=16,
+                    amber_fg if ui.pause_visual_role == "active_amber" else pal_theme.ui_text,
+                    size=12,
                 )
             )
 
         if self.btn_stop is not None:
-            self.btn_stop.setStyleSheet("border-radius: 5px; padding: 2px 7px;")
-            self.act_stop.setIcon(
-                make_ui_icon(
-                    "stop",
-                    red_fg if ui.stop_enabled else muted_fg,
-                    size=16,
+            if state == SimulationState.RUNNING:
+                self.btn_stop.setStyleSheet(
+                    f"background-color: transparent; border: 1px solid {red_fg}; "
+                    f"border-radius: 6px; color: {red_fg}; font-weight: 600; padding: 2px 5px; font-size: 8.5pt;"
                 )
-            )
+                stop_icon_fg = red_fg
+            else:
+                self.btn_stop.setStyleSheet(
+                    f"background-color: transparent; border: 1px solid {pal_theme.ui_border}; "
+                    f"border-radius: 6px; color: {muted_fg}; padding: 2px 5px; font-size: 8.5pt;"
+                )
+                stop_icon_fg = muted_fg
+            self.act_stop.setIcon(make_ui_icon("stop", stop_icon_fg, size=12))
 
         self.status_state_indicator.setText(ui.status_indicator_text)
         if ui.status_indicator_role == "running":
@@ -2906,7 +3000,9 @@ class MainWindow(QMainWindow):
         resolved = resolve_theme_mode(theme)
         self.theme = resolved
         palette = get_theme_palette(resolved)
-        self.setStyleSheet(build_stylesheet(palette))
+        qss = build_stylesheet(palette)
+        self.setStyleSheet(qss)
+        sync_native_window_title_bar(self, palette.is_dark)
         self.circuit_scene.set_theme(resolved)
         self.circuit_view.set_theme(resolved)
         self.palette_widget.set_theme(resolved)
@@ -2914,17 +3010,47 @@ class MainWindow(QMainWindow):
             self.problems_dock.panel.set_theme(resolved)
         if hasattr(self, "inspector_widget"):
             self.inspector_widget.set_theme(resolved)
-        if getattr(self, "grapher_dialog", None) is not None:
-            try:
-                self.grapher_dialog.set_theme(resolved)  # type: ignore[attr-defined]
-            except RuntimeError:
-                pass
-        if getattr(self, "analysis_setup_dialog", None) is not None:
-            try:
-                self.analysis_setup_dialog.set_theme(resolved)  # type: ignore[attr-defined]
-            except RuntimeError:
-                pass
+        for aux_attr in (
+            "grapher_dialog",
+            "analysis_setup_dialog",
+            "instruments_dialog",
+            "calculators_dialog",
+            "sweep_dialog",
+            "monte_carlo_dialog",
+            "truth_table_dialog",
+            "curve_tracer_dialog",
+        ):
+            aux = getattr(self, aux_attr, None)
+            if aux is not None:
+                try:
+                    if hasattr(aux, "set_theme"):
+                        aux.set_theme(resolved)  # type: ignore[attr-defined]
+                    if hasattr(aux, "setStyleSheet"):
+                        aux.setStyleSheet(qss)  # type: ignore[attr-defined]
+                    sync_native_window_title_bar(aux, palette.is_dark)
+                except RuntimeError:
+                    pass
+        for mapping_attr in ("_dso_dialogs", "_funcgen_dialogs", "_rlc_dialogs"):
+            mapping = getattr(self, mapping_attr, None)
+            if isinstance(mapping, dict):
+                for sub_dlg in list(mapping.values()):
+                    try:
+                        sync_native_window_title_bar(sub_dlg, palette.is_dark)
+                    except RuntimeError:
+                        pass
+        if hasattr(self, "_util_buttons"):
+            for ub in self._util_buttons:
+                ub.setStyleSheet(
+                    f"QToolButton#ToolbarUtilityButton {{ background-color: {palette.ui_bg_card}; "
+                    f"border: 1px solid {palette.ui_border}; border-radius: 6px; "
+                    f"color: {palette.ui_text}; padding: 2px 7px; font-size: 8.5pt; font-weight: 600; }}"
+                    f"QToolButton#ToolbarUtilityButton:hover {{ border-color: {palette.hover_border}; }}"
+                    f"QToolButton#ToolbarUtilityButton:checked {{ background-color: {palette.selection_accent}; "
+                    f"border-color: {palette.selection_accent}; color: #FFFFFF; }}"
+                )
         self._refresh_toolbar_icons()
+        if hasattr(self, "_sim_state"):
+            self._apply_transport_controls_ui(self._sim_state, error_reason=getattr(self, "_last_error_reason", ""))
         if hasattr(self, "status_sim_time"):
             self.status_sim_time.setStyleSheet(
                 f"color: {palette.ui_text_muted}; padding: 0 6px; font-size: 9pt;"
@@ -3011,12 +3137,20 @@ class MainWindow(QMainWindow):
     def _on_cursor_moved(
         self, x_px: float, y_px: float, gx: int, gy: int
     ) -> None:
-        self.status_coords.setText(
-            f"Grid: ({gx}, {gy}) | Pos: ({int(x_px)}, {int(y_px)}) px"
-        )
+        self.status_coords.setText(f"X {gx}, Y {gy}")
 
     def _on_zoom_changed(self, zoom: float) -> None:
-        self.status_zoom.setText(f"Zoom: {int(round(zoom * 100.0))}%")
+        self.status_zoom.setText(f"Zoom {int(round(zoom * 100.0))}%")
+
+    def _on_grid_visibility_toggled(self, visible: bool) -> None:
+        self.circuit_scene.set_show_grid(visible)
+        save_saved_ui_prefs(show_grid=bool(visible), qsettings=self._qsettings)
+
+    def _on_symbol_standard_changed(self, standard: str) -> None:
+        self._symbol_standard = "IEEE" if str(standard).strip().upper() == "IEEE" else "IEC"
+        save_saved_ui_prefs(symbol_standard=self._symbol_standard, qsettings=self._qsettings)
+        self._refresh_warnings_display()
+        self.circuit_scene.update()
 
     def _on_placement_mode_changed(self, component_id: str) -> None:
         if component_id:
@@ -3030,6 +3164,16 @@ class MainWindow(QMainWindow):
                 self.status_tool_hint.setText("Select")
             if not self.circuit_view.wire_mode_enabled:
                 self.statusBar().clearMessage()
+
+    def _on_probe_mode_changed(self, enabled: bool) -> None:
+        if self.act_live_probe_hud.isChecked() != enabled:
+            blocked = self.act_live_probe_hud.blockSignals(True)
+            try:
+                self.act_live_probe_hud.setChecked(enabled)
+            finally:
+                self.act_live_probe_hud.blockSignals(blocked)
+        if hasattr(self, "status_tool_hint"):
+            self.status_tool_hint.setText("Probe" if enabled else "Select")
 
     def _on_wire_mode_changed(self, enabled: bool) -> None:
         if self.act_wire_mode.isChecked() != enabled:
@@ -3217,11 +3361,12 @@ class MainWindow(QMainWindow):
         self._refresh_inspector_overview(recompute_nets=True)
 
     def _refresh_warnings_display(self) -> None:
+        std = getattr(self, "_symbol_standard", "IEC")
         if self.symbol_library.warnings:
             latest = self.symbol_library.warnings[-1]
             self.status_warnings.setText(f"SVG Warning: {latest}")
         else:
-            self.status_warnings.setText("Ready (IEC Symbols)")
+            self.status_warnings.setText(f"No problems found ({std})")
 
     def _update_info_panel(self, item: ComponentItem | None) -> None:
         self._update_status_counts()
@@ -3242,8 +3387,11 @@ class MainWindow(QMainWindow):
             else (format_component_value_summary(comp) or "—")
         )
         terms = item.terminal_scene_positions()
-        conn_res = self.circuit_scene.extract_connectivity_result()
-        node_map = conn_res.component_nodes.get(comp.name, {})
+        try:
+            conn_res = self.circuit_scene.extract_connectivity_result()
+            node_map = conn_res.component_nodes.get(comp.name, {})
+        except Exception:
+            node_map = {}
         term_lines = "\n".join(
             f"  • {t_name}: ({int(pos[0])}, {int(pos[1])}) px  →  Node {node_map.get(t_name, '?')}"
             for t_name, pos in terms.items()

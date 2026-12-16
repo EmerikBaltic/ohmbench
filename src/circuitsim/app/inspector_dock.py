@@ -1,4 +1,4 @@
-"""Native 2-column EDA Properties Manager dock (KiCad / Altium style, Qt 6, Zero QSlider)."""
+"""Right-hand card-based Properties dock (Phase T3, Qt 6, strictly zero QSlider — G2)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -22,7 +23,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from circuitsim.app.themes import THEME_REGISTRY, ThemeMode, get_theme_palette, resolve_theme_mode
+from circuitsim.app.themes import (
+    THEME_ORDER,
+    THEME_REGISTRY,
+    ThemeMode,
+    get_theme_palette,
+    resolve_theme_mode,
+)
 from circuitsim.dialogs.value_parser import format_engineering_value, parse_engineering_expression
 
 if TYPE_CHECKING:
@@ -45,7 +52,7 @@ _PART_DB_ELIGIBLE_TYPES: frozenset[str] = frozenset(
 
 
 class _CollapsibleEDASection(QWidget):
-    """Flat, collapsible native EDA section (`▾ SECTION NAME`) with zero heavy card borders."""
+    """Structured rounded card (`QFrame#InspectorCard`) with collapsible body & hairline divider."""
 
     def __init__(
         self,
@@ -59,11 +66,21 @@ class _CollapsibleEDASection(QWidget):
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(2)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
-        self.header_btn = QPushButton(self)
+        self.card = QFrame(self)
+        self.card.setObjectName("InspectorCard")
+        self.card.setMinimumWidth(0)
+        self.card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        outer.addWidget(self.card)
+
+        root = QVBoxLayout(self.card)
+        root.setContentsMargins(10, 8, 10, 8)
+        root.setSpacing(6)
+
+        self.header_btn = QPushButton(self.card)
         self.header_btn.setObjectName("InspectorSectionHeader")
         self.header_btn.setCheckable(True)
         self.header_btn.setChecked(expanded)
@@ -73,12 +90,12 @@ class _CollapsibleEDASection(QWidget):
         self.header_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         root.addWidget(self.header_btn)
 
-        self.body = QWidget(self)
+        self.body = QWidget(self.card)
         self.body.setMinimumWidth(0)
         self.body.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.body_layout = QVBoxLayout(self.body)
-        self.body_layout.setContentsMargins(0, 0, 0, 4)
-        self.body_layout.setSpacing(0)
+        self.body_layout.setContentsMargins(0, 2, 0, 0)
+        self.body_layout.setSpacing(5)
         root.addWidget(self.body)
 
         self.header_btn.toggled.connect(self._on_toggled)
@@ -92,13 +109,13 @@ class _CollapsibleEDASection(QWidget):
 
 def _make_prop_grid_container(parent: QWidget) -> tuple[QFrame, QGridLayout]:
     frame = QFrame(parent)
-    frame.setObjectName("InspectorPropGrid")
+    frame.setObjectName("InspectorCardBodyGrid")
     frame.setMinimumWidth(0)
     frame.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
     grid = QGridLayout(frame)
     grid.setContentsMargins(0, 0, 0, 0)
-    grid.setHorizontalSpacing(0)
-    grid.setVerticalSpacing(0)
+    grid.setHorizontalSpacing(8)
+    grid.setVerticalSpacing(5)
     grid.setColumnStretch(0, 4)
     grid.setColumnStretch(1, 5)
     return frame, grid
@@ -114,43 +131,46 @@ def _add_prop_row(
     initial_val: str = "—",
     monospace: bool = True,
 ) -> QLabel:
-    k_cell = QFrame(frame)
-    k_cell.setObjectName("InspectorCellKey")
-    k_cell.setMinimumHeight(24)
-    k_lay = QHBoxLayout(k_cell)
-    k_lay.setContentsMargins(6, 2, 6, 2)
-    k_lbl = QLabel(label_text, k_cell)
+    k_lbl = QLabel(label_text, frame)
     k_lbl.setProperty("kvKey", True)
+    k_lbl.setMinimumHeight(22)
     k_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-    k_lay.addWidget(k_lbl)
 
-    v_cell = QFrame(frame)
-    v_cell.setObjectName("InspectorCellVal")
-    v_cell.setMinimumHeight(24)
-    v_lay = QHBoxLayout(v_cell)
-    v_lay.setContentsMargins(6, 2, 6, 2)
-    v_lay.setSpacing(4)
-
-    v_lbl = QLabel(initial_val, v_cell)
+    v_lbl = QLabel(initial_val, frame)
     v_lbl.setProperty("propValue", True)
     v_lbl.setProperty("mono", bool(monospace))
+    v_lbl.setMinimumHeight(22)
     v_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
     v_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
+    grid.addWidget(k_lbl, row, 0)
     if value_widget is not None:
-        v_lay.addStretch(1)
-        v_lay.addWidget(value_widget)
+        grid.addWidget(value_widget, row, 1)
         v_lbl.hide()
     else:
-        v_lay.addWidget(v_lbl, 1)
-
-    grid.addWidget(k_cell, row, 0)
-    grid.addWidget(v_cell, row, 1)
+        grid.addWidget(v_lbl, row, 1)
     return v_lbl
 
 
+def _make_theme_swatch(bg: str, stroke: str, accent: str) -> QIcon:
+    from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QPixmap
+
+    pm = QPixmap(14, 14)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.setBrush(QBrush(QColor(bg)))
+    p.setPen(QPen(QColor(stroke), 1.2))
+    p.drawRoundedRect(1, 1, 12, 12, 3, 3)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(QColor(accent)))
+    p.drawEllipse(8, 3, 4, 4)
+    p.end()
+    return QIcon(pm)
+
+
 class WorkbenchInspectorWidget(QWidget):
-    """Right-hand native 2-column EDA Properties Manager dock (strictly zero `QSlider` — G2)."""
+    """Right-hand card-based Properties dock (strictly zero `QSlider` — G2)."""
 
     open_problems_requested = Signal()
     quick_place_requested = Signal()
@@ -164,6 +184,9 @@ class WorkbenchInspectorWidget(QWidget):
     grid_visible_toggled = Signal(bool)
     pick_part_requested = Signal()
     parameter_edited = Signal(str, float)
+    solver_mode_selected = Signal(str)
+    theme_mode_selected = Signal(str)
+    symbol_standard_changed = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -179,8 +202,8 @@ class WorkbenchInspectorWidget(QWidget):
         self._current_item: ComponentItem | None = None
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(6, 6, 6, 6)
-        root.setSpacing(6)
+        root.setContentsMargins(8, 8, 8, 8)
+        root.setSpacing(8)
 
         self.stack = QStackedWidget(self)
         self.stack.setMinimumWidth(0)
@@ -188,11 +211,13 @@ class WorkbenchInspectorWidget(QWidget):
 
         self._build_overview_page()
         self._build_component_page()
+        self._build_persistent_workbench_cards(root)
+
         self.stack.setCurrentWidget(self.overview_page)
         self.set_theme(ThemeMode.DARK)
 
     # ------------------------------------------------------------------
-    # Page construction
+    # Page & Card Construction
     # ------------------------------------------------------------------
 
     def _build_overview_page(self) -> None:
@@ -200,62 +225,50 @@ class WorkbenchInspectorWidget(QWidget):
         self.overview_page.setMinimumWidth(0)
         ov_lay = QVBoxLayout(self.overview_page)
         ov_lay.setContentsMargins(0, 0, 0, 0)
-        ov_lay.setSpacing(6)
+        ov_lay.setSpacing(8)
 
-        # 1. DOCUMENT section (flat 2-col table)
-        self.sec_document = _CollapsibleEDASection("DOCUMENT", expanded=True, parent=self.overview_page)
+        # 1. Circuit Card
+        self.sec_document = _CollapsibleEDASection("Circuit", expanded=True, parent=self.overview_page)
         doc_grid_frame, doc_grid = _make_prop_grid_container(self.sec_document.body)
-        self.doc_name_val = _add_prop_row(doc_grid_frame, doc_grid, 0, "Circuit", initial_val="Untitled")
+        self.doc_name_val = _add_prop_row(doc_grid_frame, doc_grid, 0, "Name", initial_val="Untitled", monospace=False)
         self.tile_components_val = _add_prop_row(doc_grid_frame, doc_grid, 1, "Components", initial_val="0")
         self.tile_wires_val = _add_prop_row(doc_grid_frame, doc_grid, 2, "Wires", initial_val="0")
         self.tile_nets_val = _add_prop_row(doc_grid_frame, doc_grid, 3, "Nets", initial_val="0")
-        self.tile_sim_status_val = _add_prop_row(doc_grid_frame, doc_grid, 4, "Sim Status", initial_val="Stopped")
         self.sec_document.body_layout.addWidget(doc_grid_frame)
-        ov_lay.addWidget(self.sec_document)
 
-        # 2. VIEW & GRID section
-        self.sec_view = _CollapsibleEDASection("VIEW & GRID", expanded=True, parent=self.overview_page)
-        view_grid_frame, view_grid = _make_prop_grid_container(self.sec_view.body)
-        self.view_theme_val = _add_prop_row(view_grid_frame, view_grid, 0, "Theme", initial_val="Dark", monospace=False)
-        self.grid_visible_cb = QCheckBox("Visible", view_grid_frame)
-        self.grid_visible_cb.setObjectName("InspectorGridCheck")
-        self.grid_visible_cb.setChecked(True)
-        self.grid_visible_cb.toggled.connect(self.grid_visible_toggled.emit)
-        _add_prop_row(view_grid_frame, view_grid, 1, "Grid", value_widget=self.grid_visible_cb)
-        self.view_symbols_val = _add_prop_row(view_grid_frame, view_grid, 2, "Symbols", initial_val="IEC")
-        self.sec_view.body_layout.addWidget(view_grid_frame)
-        ov_lay.addWidget(self.sec_view)
-
-        # 3. DIAGNOSTICS section
-        self.sec_diagnostics = _CollapsibleEDASection("DIAGNOSTICS", expanded=True, parent=self.overview_page)
-        diag_frame, diag_grid = _make_prop_grid_container(self.sec_diagnostics.body)
-        self.health_btn = QPushButton("0 issues", diag_frame)
+        # Inline diagnostics link row inside Circuit card
+        diag_row = QHBoxLayout()
+        diag_row.setContentsMargins(0, 2, 0, 0)
+        diag_lbl = QLabel("Diagnostics", self.sec_document.body)
+        diag_lbl.setProperty("kvKey", True)
+        self.health_btn = QPushButton("0 issues", self.sec_document.body)
         self.health_btn.setObjectName("InspectorHealthBtn")
         self.health_btn.setFlat(True)
         self.health_btn.setMinimumWidth(0)
-        self.health_btn.setFixedHeight(22)
+        self.health_btn.setFixedHeight(20)
         self.health_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.health_btn.setToolTip("Open Problems / Circuit Doctor panel (F8)")
         self.health_btn.clicked.connect(self.open_problems_requested.emit)
-        _add_prop_row(diag_frame, diag_grid, 0, "Status", value_widget=self.health_btn)
-        self.sec_diagnostics.body_layout.addWidget(diag_frame)
-        ov_lay.addWidget(self.sec_diagnostics)
+        diag_row.addWidget(diag_lbl)
+        diag_row.addWidget(self.health_btn, 1)
+        self.sec_document.body_layout.addLayout(diag_row)
+        ov_lay.addWidget(self.sec_document)
 
-        # 4. Flat hairline SHORTCUTS accordion (collapsed by default)
+        # 2. Collapsed Shortcuts Card
         self.shortcuts_frame = QFrame(self.overview_page)
-        self.shortcuts_frame.setObjectName("InspectorShortcutsFrame")
+        self.shortcuts_frame.setObjectName("InspectorCard")
         self.shortcuts_frame.setMinimumWidth(0)
         sh_lay = QVBoxLayout(self.shortcuts_frame)
-        sh_lay.setContentsMargins(0, 2, 0, 0)
+        sh_lay.setContentsMargins(10, 6, 10, 6)
         sh_lay.setSpacing(4)
 
-        self.btn_shortcuts_toggle = QPushButton("▸ SHORTCUTS", self.shortcuts_frame)
+        self.btn_shortcuts_toggle = QPushButton("▸ Shortcuts", self.shortcuts_frame)
         self.btn_shortcuts_toggle.setObjectName("InspectorSectionHeader")
         self.btn_shortcuts_toggle.setCheckable(True)
         self.btn_shortcuts_toggle.setChecked(False)
         self.btn_shortcuts_toggle.setFlat(True)
         self.btn_shortcuts_toggle.setMinimumWidth(0)
-        self.btn_shortcuts_toggle.setFixedHeight(22)
+        self.btn_shortcuts_toggle.setFixedHeight(20)
         self.btn_shortcuts_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_shortcuts_toggle.toggled.connect(self._on_shortcuts_toggled)
         sh_lay.addWidget(self.btn_shortcuts_toggle)
@@ -268,7 +281,6 @@ class WorkbenchInspectorWidget(QWidget):
         sh_lay.addWidget(self.shortcuts_label)
         ov_lay.addWidget(self.shortcuts_frame)
 
-        ov_lay.addStretch(1)
         self.stack.addWidget(self.overview_page)
 
     def _build_component_page(self) -> None:
@@ -276,14 +288,16 @@ class WorkbenchInspectorWidget(QWidget):
         self.component_page.setMinimumWidth(0)
         cp_lay = QVBoxLayout(self.component_page)
         cp_lay.setContentsMargins(0, 0, 0, 0)
-        cp_lay.setSpacing(6)
+        cp_lay.setSpacing(8)
 
-        # 1. Flat Header Strip (Designator + Type + tiny flat actions)
-        self.comp_header_strip = QFrame(self.component_page)
+        # Selected Component Card
+        self.sec_general = _CollapsibleEDASection("Selected Component", expanded=True, parent=self.component_page)
+
+        self.comp_header_strip = QFrame(self.sec_general.body)
         self.comp_header_strip.setObjectName("InspectorHeaderStrip")
         self.comp_header_strip.setMinimumWidth(0)
         hs_lay = QHBoxLayout(self.comp_header_strip)
-        hs_lay.setContentsMargins(2, 2, 2, 4)
+        hs_lay.setContentsMargins(0, 0, 0, 4)
         hs_lay.setSpacing(4)
 
         self.comp_icon_lbl = QLabel(self.comp_header_strip)
@@ -319,10 +333,9 @@ class WorkbenchInspectorWidget(QWidget):
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(sig.emit)
             hs_lay.addWidget(btn)
-        cp_lay.addWidget(self.comp_header_strip)
+        self.sec_general.body_layout.addWidget(self.comp_header_strip)
 
-        # 2. Compact 1-line Stress / Diagnostic Alert Bar
-        self.alert_card = QFrame(self.component_page)
+        self.alert_card = QFrame(self.sec_general.body)
         self.alert_card.setObjectName("InspectorAlertBar")
         al_lay = QVBoxLayout(self.alert_card)
         al_lay.setContentsMargins(6, 4, 6, 4)
@@ -331,10 +344,8 @@ class WorkbenchInspectorWidget(QWidget):
         self.alert_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         al_lay.addWidget(self.alert_label)
         self.alert_card.hide()
-        cp_lay.addWidget(self.alert_card)
+        self.sec_general.body_layout.addWidget(self.alert_card)
 
-        # 3. GENERAL Section (2-column grid + Model '...' / Edit Internals)
-        self.sec_general = _CollapsibleEDASection("GENERAL", expanded=True, parent=self.component_page)
         gen_frame, gen_grid = _make_prop_grid_container(self.sec_general.body)
         self.gen_designator_val = _add_prop_row(gen_frame, gen_grid, 0, "Designator", initial_val="R1")
         self.gen_type_val = _add_prop_row(gen_frame, gen_grid, 1, "Type", initial_val="Resistor", monospace=False)
@@ -348,7 +359,7 @@ class WorkbenchInspectorWidget(QWidget):
         self.gen_model_val.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.btn_pick_part = QPushButton("...", model_cell)
         self.btn_pick_part.setObjectName("InspectorPickPartBtn")
-        self.btn_pick_part.setFixedSize(24, 18)
+        self.btn_pick_part.setFixedSize(24, 20)
         self.btn_pick_part.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_pick_part.setToolTip("Pick real part from Component Database...")
         self.btn_pick_part.clicked.connect(self.pick_part_requested.emit)
@@ -356,7 +367,7 @@ class WorkbenchInspectorWidget(QWidget):
         mc_lay.addWidget(self.gen_model_val, 1)
         mc_lay.addWidget(self.btn_pick_part)
         _add_prop_row(gen_frame, gen_grid, 2, "Model / Part", value_widget=model_cell)
-        self.gen_orient_val = _add_prop_row(gen_frame, gen_grid, 3, "Rotation", initial_val="0°")
+        self.gen_orient_val = _add_prop_row(gen_frame, gen_grid, 3, "Orientation", initial_val="0°")
         self.sec_general.body_layout.addWidget(gen_frame)
 
         self.btn_edit_chip_internals = QPushButton("Edit Chip Internals...", self.sec_general.body)
@@ -366,10 +377,9 @@ class WorkbenchInspectorWidget(QWidget):
         self.btn_edit_chip_internals.clicked.connect(self.edit_chip_internals_requested.emit)
         self.btn_edit_chip_internals.hide()
         self.sec_general.body_layout.addWidget(self.btn_edit_chip_internals)
-        cp_lay.addWidget(self.sec_general)
 
-        # 4. PARAMETERS Section (Direct inline-editable 2-column Property Grid!)
-        self.sec_params = _CollapsibleEDASection("PARAMETERS", expanded=True, parent=self.component_page)
+        # Inline-editable parameter grid
+        self.sec_params = _CollapsibleEDASection("Parameters", expanded=True, parent=self.component_page)
         self.params_table = QTableWidget(0, 2, self.sec_params.body)
         self.params_table.setObjectName("InspectorPropGrid")
         self.params_table.verticalHeader().setVisible(False)
@@ -383,10 +393,36 @@ class WorkbenchInspectorWidget(QWidget):
         phdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.params_table.itemChanged.connect(self._on_param_item_changed)
         self.sec_params.body_layout.addWidget(self.params_table)
+
+        # Compact parameter nudge controls (STRICTLY zero QSlider — G2!)
+        self.nudge_row_widget = QWidget(self.sec_params.body)
+        nr_lay = QHBoxLayout(self.nudge_row_widget)
+        nr_lay.setContentsMargins(0, 2, 0, 0)
+        nr_lay.setSpacing(4)
+        nudge_lbl = QLabel("Quick Step:", self.nudge_row_widget)
+        nudge_lbl.setProperty("kvKey", True)
+        self.btn_nudge_down = QPushButton("−", self.nudge_row_widget)
+        self.btn_nudge_down.setObjectName("InspectorFlatToolBtn")
+        self.btn_nudge_down.setFixedSize(28, 22)
+        self.btn_nudge_down.setToolTip("Step primary parameter down")
+        self.btn_nudge_up = QPushButton("+", self.nudge_row_widget)
+        self.btn_nudge_up.setObjectName("InspectorFlatToolBtn")
+        self.btn_nudge_up.setFixedSize(28, 22)
+        self.btn_nudge_up.setToolTip("Step primary parameter up")
+        self.btn_nudge_down.clicked.connect(lambda: self._nudge_primary_parameter(-1))
+        self.btn_nudge_up.clicked.connect(lambda: self._nudge_primary_parameter(+1))
+        nr_lay.addWidget(nudge_lbl)
+        nr_lay.addStretch(1)
+        nr_lay.addWidget(self.btn_nudge_down)
+        nr_lay.addWidget(self.btn_nudge_up)
+        self.nudge_row_widget.hide()
+        self.sec_params.body_layout.addWidget(self.nudge_row_widget)
+
+        cp_lay.addWidget(self.sec_general)
         cp_lay.addWidget(self.sec_params)
 
-        # 5. OPERATING POINT Section (Clean monospace 2-column values)
-        self.sec_op = _CollapsibleEDASection("OPERATING POINT", expanded=True, parent=self.component_page)
+        # Live Telemetry Card
+        self.sec_op = _CollapsibleEDASection("Live Telemetry", expanded=True, parent=self.component_page)
         op_frame, op_grid = _make_prop_grid_container(self.sec_op.body)
         self.val_v = _add_prop_row(op_frame, op_grid, 0, "Voltage", initial_val="0 V")
         self.val_i = _add_prop_row(op_frame, op_grid, 1, "Current", initial_val="0 A")
@@ -405,8 +441,8 @@ class WorkbenchInspectorWidget(QWidget):
         self.sec_op.body_layout.addWidget(self.terminals_label)
         cp_lay.addWidget(self.sec_op)
 
-        # 6. PIN VOLTAGES Section (for CustomChip)
-        self.sec_pins = _CollapsibleEDASection("PIN VOLTAGES", expanded=True, parent=self.component_page)
+        # Pin Voltages Card (for CustomChip)
+        self.sec_pins = _CollapsibleEDASection("Pin Voltages", expanded=True, parent=self.component_page)
         self.chip_pin_table = QTableWidget(0, 3, self.sec_pins.body)
         self.chip_pin_table.setObjectName("InspectorChipPinTable")
         self.chip_pin_table.setHorizontalHeaderLabels(["Pin", "Name", "Voltage"])
@@ -421,16 +457,95 @@ class WorkbenchInspectorWidget(QWidget):
         self.sec_pins.hide()
         cp_lay.addWidget(self.sec_pins)
 
-        cp_lay.addStretch(1)
         self.stack.addWidget(self.component_page)
+
+    def _build_persistent_workbench_cards(self, root: QVBoxLayout) -> None:
+        # Simulation Card (Always visible — houses Status + Solver combo!)
+        self.sec_simulation = _CollapsibleEDASection("Simulation", expanded=True, parent=self)
+        sim_frame, sim_grid = _make_prop_grid_container(self.sec_simulation.body)
+        self.tile_sim_status_val = _add_prop_row(sim_frame, sim_grid, 0, "Status", initial_val="Stopped")
+
+        self.solver_combo = QComboBox(sim_frame)
+        self.solver_combo.setObjectName("EngineModeCombo")
+        self.solver_combo.setToolTip(
+            "Select solver backend: Auto (Hybrid), Live MNA, or ngspice SPICE"
+        )
+        self.solver_combo.addItem("Auto Engine", "auto")
+        self.solver_combo.addItem("Live MNA", "ohmbench_live")
+        self.solver_combo.addItem("ngspice 47", "ngspice")
+        self.solver_combo.currentIndexChanged.connect(
+            lambda _i: self.solver_mode_selected.emit(str(self.solver_combo.currentData() or "auto"))
+        )
+        _add_prop_row(sim_frame, sim_grid, 1, "Solver", value_widget=self.solver_combo)
+        self.sec_simulation.body_layout.addWidget(sim_frame)
+        root.addWidget(self.sec_simulation)
+
+        # View Card (Always visible — houses Show grid, Symbols, and Theme!)
+        self.sec_view = _CollapsibleEDASection("View", expanded=True, parent=self)
+        view_frame, view_grid = _make_prop_grid_container(self.sec_view.body)
+
+        self.grid_visible_cb = QCheckBox("Show grid", view_frame)
+        self.grid_visible_cb.setObjectName("InspectorGridCheck")
+        self.grid_visible_cb.setChecked(True)
+        self.grid_visible_cb.toggled.connect(self.grid_visible_toggled.emit)
+        _add_prop_row(view_frame, view_grid, 0, "Grid", value_widget=self.grid_visible_cb)
+
+        self.symbols_combo = QComboBox(view_frame)
+        self.symbols_combo.setObjectName("SymbolsStandardCombo")
+        self.symbols_combo.addItem("IEC", "IEC")
+        self.symbols_combo.addItem("IEEE", "IEEE")
+        self.symbols_combo.currentIndexChanged.connect(self._on_symbols_combo_changed)
+        _add_prop_row(view_frame, view_grid, 1, "Symbols", value_widget=self.symbols_combo)
+
+        self.theme_combo = QComboBox(view_frame)
+        self.theme_combo.setObjectName("ThemePickerCombo")
+        self.theme_combo.setToolTip("Choose workbench & schematic color theme (Cycle: Ctrl+T)")
+        self.theme_combo.setIconSize(QSize(14, 14))
+        for mode in THEME_ORDER:
+            tp_item = THEME_REGISTRY[mode.value]
+            self.theme_combo.addItem(
+                _make_theme_swatch(tp_item.canvas_bg, tp_item.symbol_stroke, tp_item.accent),
+                tp_item.display_name,
+                mode.value,
+            )
+        self.theme_combo.currentIndexChanged.connect(
+            lambda _i: self.theme_mode_selected.emit(str(self.theme_combo.currentData() or "dark"))
+        )
+        _add_prop_row(view_frame, view_grid, 2, "Theme", value_widget=self.theme_combo)
+
+        # Compatibility mirror labels kept synced quietly
+        self.view_theme_val = QLabel("Midnight", self.sec_view)
+        self.view_theme_val.hide()
+        self.view_symbols_val = QLabel("IEC", self.sec_view)
+        self.view_symbols_val.hide()
+
+        self.sec_view.body_layout.addWidget(view_frame)
+        root.addWidget(self.sec_view)
+        root.addStretch(1)
 
     # ------------------------------------------------------------------
     # Slots & Public Update API
     # ------------------------------------------------------------------
 
+    def _on_symbols_combo_changed(self, _index: int) -> None:
+        sym = str(self.symbols_combo.currentData() or "IEC")
+        self.view_symbols_val.setText(sym)
+        self.symbol_standard_changed.emit(sym)
+
+    def set_symbol_standard(self, standard: str) -> None:
+        norm = "IEEE" if str(standard).strip().upper() == "IEEE" else "IEC"
+        self.view_symbols_val.setText(norm)
+        idx = self.symbols_combo.findData(norm)
+        if idx >= 0 and self.symbols_combo.currentIndex() != idx:
+            blocked = self.symbols_combo.blockSignals(True)
+            try:
+                self.symbols_combo.setCurrentIndex(idx)
+            finally:
+                self.symbols_combo.blockSignals(blocked)
+
     def _on_shortcuts_toggled(self, checked: bool) -> None:
         arrow = "▾" if checked else "▸"
-        self.btn_shortcuts_toggle.setText(f"{arrow} SHORTCUTS")
+        self.btn_shortcuts_toggle.setText(f"{arrow} Shortcuts")
         self.shortcuts_label.setVisible(bool(checked))
 
     def set_shortcuts_text(self, text: str) -> None:
@@ -466,18 +581,20 @@ class WorkbenchInspectorWidget(QWidget):
         t_meta = THEME_REGISTRY.get(self._theme)
         self.view_theme_val.setText(theme_name or (t_meta.display_name if t_meta else self._theme.value))
         if self.grid_visible_cb.isChecked() != bool(grid_visible):
-            self.grid_visible_cb.blockSignals(True)
-            self.grid_visible_cb.setChecked(bool(grid_visible))
-            self.grid_visible_cb.blockSignals(False)
+            blocked = self.grid_visible_cb.blockSignals(True)
+            try:
+                self.grid_visible_cb.setChecked(bool(grid_visible))
+            finally:
+                self.grid_visible_cb.blockSignals(blocked)
 
         if error_count > 0 and warning_count > 0:
-            h_txt = f"{error_count} err, {warning_count} warn — View Problems"
+            h_txt = f"{error_count} err, {warning_count} warn — View"
         elif error_count > 0:
-            h_txt = f"{error_count} error(s) — View Problems"
+            h_txt = f"{error_count} problem(s) found"
         elif warning_count > 0:
-            h_txt = f"{warning_count} warning(s) — View Problems"
+            h_txt = f"{warning_count} warning(s)"
         else:
-            h_txt = "0 issues"
+            h_txt = "No problems found"
         self.health_btn.setText(h_txt)
         self._refresh_dynamic_accents()
 
@@ -511,10 +628,38 @@ class WorkbenchInspectorWidget(QWidget):
             if params:
                 self.params_table.setFixedHeight(len(params) * 24 + 2)
                 self.sec_params.show()
+                show_nudge = comp.component_type in (
+                    "potentiometer",
+                    "dc_voltage",
+                    "dc_current",
+                    "ac_voltage",
+                )
+                self.nudge_row_widget.setVisible(show_nudge)
             else:
                 self.sec_params.hide()
+                self.nudge_row_widget.hide()
         finally:
             self._populating_params = False
+
+    def _nudge_primary_parameter(self, direction: int) -> None:
+        item = self._current_item
+        if item is None:
+            return
+        comp = item.component
+        params = comp.get_editable_parameters()
+        if not params:
+            return
+        target = next((p for p in params if p.key == "alpha"), params[0])
+        cur = float(comp.get_parameter_value(target.key))
+        if target.key == "alpha":
+            nxt = cur + (0.05 * direction)
+        elif abs(cur) > 1e-12:
+            nxt = cur * (1.1 if direction > 0 else 0.9)
+        else:
+            nxt = float(direction) * 0.5
+        valid = self._validate_param_value(target, nxt)
+        if valid is not None:
+            self.parameter_edited.emit(target.key, valid)
 
     def _validate_param_value(self, param: ComponentParameter, val: float) -> float | None:
         if not param.allow_zero and abs(val) < 1e-18:
@@ -667,7 +812,6 @@ class WorkbenchInspectorWidget(QWidget):
             self.chip_pin_table.hide()
             self.chip_pin_table.setRowCount(0)
 
-        # Compact 1-line Stress / Diagnostic Alert Bar
         tp = get_theme_palette(self._theme)
         is_dark = tp.is_dark
         red_fg = "#FF6B6B" if is_dark else "#CF222E"
@@ -692,7 +836,7 @@ class WorkbenchInspectorWidget(QWidget):
             bg_rgba = "rgba(248, 81, 73, 0.12)" if severity == "error" else "rgba(210, 153, 34, 0.12)"
             self.alert_card.setStyleSheet(
                 f"QFrame#InspectorAlertBar {{ background-color: {bg_rgba}; "
-                f"border: 1px solid {border_c}; border-radius: 2px; }}"
+                f"border: 1px solid {border_c}; border-radius: 6px; }}"
             )
             self.alert_label.setStyleSheet(
                 f"color: {border_c}; font-weight: 600; font-size: 8.5pt;"
@@ -712,44 +856,35 @@ class WorkbenchInspectorWidget(QWidget):
 
         self.setStyleSheet(
             f"""
+            QFrame#InspectorCard {{
+                background-color: {card_bg};
+                border: 1px solid {border};
+                border-radius: 8px;
+            }}
             QPushButton#InspectorSectionHeader {{
                 text-align: left;
                 font-weight: 700;
-                font-size: 8pt;
-                letter-spacing: 0.5px;
-                padding: 2px 2px;
+                font-size: 9pt;
+                padding: 2px 2px 4px 2px;
                 border: none;
                 border-bottom: 1px solid {border};
                 border-radius: 0px;
                 background: transparent;
-                color: {muted};
-            }}
-            QPushButton#InspectorSectionHeader:hover {{
                 color: {text_fg};
             }}
-            QFrame#InspectorPropGrid {{
-                background-color: {card_bg};
-                border: 1px solid {border};
-                border-radius: 2px;
-            }}
-            QFrame#InspectorCellKey {{
-                background-color: {panel_bg};
-                border-right: 1px solid {border};
-                border-bottom: 1px solid {border};
-            }}
-            QFrame#InspectorCellVal {{
-                background-color: {card_bg};
-                border-bottom: 1px solid {border};
+            QPushButton#InspectorSectionHeader:hover {{
+                color: {tp.accent};
             }}
             QLabel[kvKey="true"] {{
                 color: {muted};
                 font-size: 8.5pt;
-                font-weight: 600;
+                font-weight: 500;
                 background: transparent;
             }}
             QLabel[propValue="true"] {{
                 color: {text_fg};
                 font-size: 9pt;
+                font-weight: 600;
                 background: transparent;
             }}
             QLabel[mono="true"] {{
@@ -760,19 +895,19 @@ class WorkbenchInspectorWidget(QWidget):
                 color: {text_fg};
                 gridline-color: {border};
                 border: 1px solid {border};
-                border-radius: 2px;
+                border-radius: 6px;
                 font-size: 8.5pt;
             }}
             QPushButton#InspectorFlatToolBtn, QPushButton#InspectorPickPartBtn {{
                 background-color: {panel_bg};
                 color: {text_fg};
                 border: 1px solid {border};
-                border-radius: 2px;
+                border-radius: 5px;
                 padding: 1px 6px;
                 font-size: 8.5pt;
             }}
             QPushButton#InspectorFlatToolBtn:hover, QPushButton#InspectorPickPartBtn:hover {{
-                border: 1px solid {tp.accent};
+                border: 1px solid {tp.hover_border};
             }}
             """
         )
@@ -794,6 +929,13 @@ class WorkbenchInspectorWidget(QWidget):
         self.shortcuts_label.setStyleSheet(
             f"color: {muted}; font-size: 8pt; background: transparent;"
         )
+        t_idx = self.theme_combo.findData(self._theme.value)
+        if t_idx >= 0 and self.theme_combo.currentIndex() != t_idx:
+            blocked = self.theme_combo.blockSignals(True)
+            try:
+                self.theme_combo.setCurrentIndex(t_idx)
+            finally:
+                self.theme_combo.blockSignals(blocked)
         self._refresh_dynamic_accents()
 
     def _refresh_dynamic_accents(self) -> None:
@@ -801,7 +943,7 @@ class WorkbenchInspectorWidget(QWidget):
         is_dark = tp.is_dark
         green_fg = "#3FB950" if is_dark else "#1A7F37"
         amber_fg = "#D29922" if is_dark else "#9A6700"
-        red_fg = "#FF6B6B" if is_dark else "#CF222E"
+        red_fg = tp.stop_accent
         text_fg = tp.ui_text
         muted = tp.ui_text_muted
 
