@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QByteArray, QMimeData, QPoint, QPointF, QSize, Qt, Signal
-from PySide6.QtGui import QAction, QDrag
+from PySide6.QtGui import QAction, QColor, QDrag, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from circuitsim.app.themes import ThemeMode, resolve_theme_mode
+from circuitsim.app.themes import ThemeMode, get_theme_palette, resolve_theme_mode
 from circuitsim.canvas.symbol_renderer import SymbolLibrary
 from circuitsim.canvas.view import MIME_COMPONENT_ID
 
@@ -165,23 +165,18 @@ class ComponentPaletteWidget(QWidget):
         layout.setSpacing(4)
 
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("Search components (e.g. NPN, Op-Amp, 555)...")
+        self.search_input.setPlaceholderText("Search parts")
         self.search_input.setClearButtonEnabled(True)
         self.search_input.textChanged.connect(self._apply_search_filter)
         layout.addWidget(self.search_input)
 
-        btn_row = QHBoxLayout()
-        btn_row.setContentsMargins(0, 0, 0, 0)
-        btn_row.setSpacing(4)
+        # Keep compatibility references without taking vertical space in the sidebar
         self.btn_expand_all = QPushButton("Expand All", self)
-        self.btn_expand_all.setToolTip("Expand all component categories")
+        self.btn_expand_all.hide()
         self.btn_expand_all.clicked.connect(self.expand_all)
         self.btn_collapse_all = QPushButton("Collapse All", self)
-        self.btn_collapse_all.setToolTip("Collapse all component categories")
+        self.btn_collapse_all.hide()
         self.btn_collapse_all.clicked.connect(self.collapse_all)
-        btn_row.addWidget(self.btn_expand_all)
-        btn_row.addWidget(self.btn_collapse_all)
-        layout.addLayout(btn_row)
 
         self.tree = _PaletteTreeWidget(symbol_library, self)
         self.tree.theme = theme
@@ -239,10 +234,15 @@ class ComponentPaletteWidget(QWidget):
     def _populate_tree(self) -> None:
         self.tree.clear()
         catalog = self.symbol_library.metadata_catalog
+        tp = get_theme_palette(self.theme)
+        cat_brush = QColor(tp.accent)
+        cat_font = QFont("Segoe UI", 9, QFont.Weight.DemiBold)
 
         if self._chip_edit_mode and "chip_pin" in catalog:
             pin_meta = catalog["chip_pin"]
             pin_cat = QTreeWidgetItem(self.tree, ["Chip Edit Tools"])
+            pin_cat.setForeground(0, cat_brush)
+            pin_cat.setFont(0, cat_font)
             pin_cat.setFlags(Qt.ItemFlag.ItemIsEnabled)
             pin_cat.setSizeHint(0, QSize(0, 26))
             pin_cat.setExpanded(True)
@@ -307,6 +307,8 @@ class ComponentPaletteWidget(QWidget):
             )
             cat_item = QTreeWidgetItem(self.tree, [category])
             cat_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            cat_item.setForeground(0, cat_brush)
+            cat_item.setFont(0, cat_font)
             cat_item.setSizeHint(0, QSize(0, 26))
             cat_item.setExpanded(True)
 
@@ -337,6 +339,8 @@ class ComponentPaletteWidget(QWidget):
             chips = list(self.chip_library.list_chips())  # type: ignore[attr-defined]
             chip_cat = QTreeWidgetItem(self.tree, ["Custom Chips"])
             chip_cat.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            chip_cat.setForeground(0, cat_brush)
+            chip_cat.setFont(0, cat_font)
             chip_cat.setSizeHint(0, QSize(0, 26))
             chip_cat.setExpanded(True)
             for defn in chips:
@@ -365,14 +369,24 @@ class ComponentPaletteWidget(QWidget):
 
     def _on_tree_context_menu(self, pos: QPoint) -> None:
         item = self.tree.itemAt(pos)
+        menu = QMenu(self)
+        act_exp_all = QAction("Expand All Categories", menu)
+        act_exp_all.triggered.connect(self.expand_all)
+        menu.addAction(act_exp_all)
+        act_col_all = QAction("Collapse All Categories", menu)
+        act_col_all.triggered.connect(self.collapse_all)
+        menu.addAction(act_col_all)
+
         if item is None:
+            menu.exec(self.tree.viewport().mapToGlobal(pos))
             return
         role = str(item.data(0, Qt.ItemDataRole.UserRole) or "")
         is_chip_item = role.startswith("chip:")
         is_chip_header = item.parent() is None and item.text(0) == "Custom Chips"
         if not is_chip_item and not is_chip_header:
+            menu.exec(self.tree.viewport().mapToGlobal(pos))
             return
-        menu = QMenu(self)
+        menu.addSeparator()
         act_new = QAction("+ New Custom Chip...", menu)
         act_new.triggered.connect(self.new_custom_chip_requested.emit)
         menu.addAction(act_new)
