@@ -56,42 +56,52 @@ class ThemePalette:
     origin_cross: str
     grid_style: str  # "dot_line" | "ltspice_dots" | "lines"
     dock_title_bg: str
+    hover_border: str = "#3B4A66"
+    run_bg: str = "#1F883D"
+    run_hover: str = "#26A148"
+    run_pressed: str = "#196F32"
+    stop_accent: str = "#D9383A"
 
 
 DARK_PALETTE = ThemePalette(
     mode=ThemeMode.DARK,
-    display_name="Ohmbench Midnight",
+    display_name="Midnight",
     is_dark=True,
-    window_bg="#0E131B",
-    panel_bg="#111722",
-    canvas_bg="#0B0F14",
-    grid_minor="#223041",
-    grid_major="#182230",
-    grid_origin="#38BDF8",
-    symbol_stroke="#E6EDF3",
-    symbol_text="#E6EDF3",
-    symbol_label="#8B949E",
+    window_bg="#141923",
+    panel_bg="#19202D",
+    canvas_bg="#0F141C",
+    grid_minor="#18202D",
+    grid_major="#222D3F",
+    grid_origin="#4C9AFF",
+    symbol_stroke="#E6EDF7",
+    symbol_text="#E6EDF7",
+    symbol_label="#8B9BB4",
     terminal_dot="#38BDF8",
     terminal_hover="#FF7B72",
-    selection_accent="#388BFD",
+    selection_accent="#4C9AFF",
     ghost_tint="#60A5FA",
-    border_color="#283446",
-    ui_bg_deep="#0E131B",
-    ui_bg_panel="#111722",
-    ui_bg_card="#1A2230",
-    ui_border="#283446",
-    ui_text="#E6EDF3",
-    ui_text_muted="#8B949E",
-    accent="#38BDF8",
+    border_color="#263042",
+    ui_bg_deep="#141923",
+    ui_bg_panel="#19202D",
+    ui_bg_card="#19202D",
+    ui_border="#263042",
+    ui_text="#E6EDF7",
+    ui_text_muted="#8B9BB4",
+    accent="#4C9AFF",
     wire_color="#CBD5E1",
-    wire_junction="#E6EDF3",
+    wire_junction="#E6EDF7",
     symbol_fill="transparent",
     symbol_pin="#38BDF8",
-    label_text="#E6EDF3",
-    selection_color="#388BFD",
-    origin_cross="#38BDF8",
+    label_text="#E6EDF7",
+    selection_color="#4C9AFF",
+    origin_cross="#4C9AFF",
     grid_style="dot_line",
-    dock_title_bg="#161E2B",
+    dock_title_bg="#141923",
+    hover_border="#3B4A66",
+    run_bg="#1F883D",
+    run_hover="#26A148",
+    run_pressed="#196F32",
+    stop_accent="#D9383A",
 )
 
 LTSPICE_PALETTE = ThemePalette(
@@ -128,42 +138,52 @@ LTSPICE_PALETTE = ThemePalette(
     origin_cross="#404060",
     grid_style="ltspice_dots",
     dock_title_bg="#DCDCDC",
+    hover_border="#707090",
+    run_bg="#157347",
+    run_hover="#198754",
+    run_pressed="#115C38",
+    stop_accent="#C00000",
 )
 
 LIGHT_PALETTE = ThemePalette(
     mode=ThemeMode.LIGHT,
-    display_name="KiCad Paper Light",
+    display_name="Classic light",
     is_dark=False,
-    window_bg="#E2E8F0",
+    window_bg="#F5F7FA",
     panel_bg="#EDF1F5",
-    canvas_bg="#F8FAFC",
-    grid_minor="#CBD5E1",
-    grid_major="#DFE6EE",
+    canvas_bg="#FDFEFF",
+    grid_minor="#EDF2F7",
+    grid_major="#DCE4EE",
     grid_origin="#2563EB",
-    symbol_stroke="#840000",
+    symbol_stroke="#1E293B",
     symbol_text="#1E293B",
-    symbol_label="#475569",
+    symbol_label="#64748B",
     terminal_dot="#840000",
     terminal_hover="#DC2626",
-    selection_accent="#2563EB",
+    selection_accent="#1D4ED8",
     ghost_tint="#3B82F6",
-    border_color="#CBD5E1",
-    ui_bg_deep="#E2E8F0",
+    border_color="#DCE3EC",
+    ui_bg_deep="#F5F7FA",
     ui_bg_panel="#EDF1F5",
     ui_bg_card="#FFFFFF",
-    ui_border="#CBD5E1",
+    ui_border="#DCE3EC",
     ui_text="#1E293B",
-    ui_text_muted="#475569",
+    ui_text_muted="#64748B",
     accent="#2563EB",
     wire_color="#008400",
     wire_junction="#008400",
-    symbol_fill="#FFFDF0",
+    symbol_fill="#FDFEFF",
     symbol_pin="#840000",
     label_text="#1E293B",
     selection_color="#2563EB",
-    origin_cross="#475569",
+    origin_cross="#64748B",
     grid_style="dot_line",
     dock_title_bg="#DCE2EA",
+    hover_border="#B8C5D6",
+    run_bg="#157347",
+    run_hover="#198754",
+    run_pressed="#115C38",
+    stop_accent="#DC2626",
 )
 
 CATPPUCCIN_PALETTE = ThemePalette(
@@ -200,6 +220,7 @@ CATPPUCCIN_PALETTE = ThemePalette(
     origin_cross="#89B4FA",
     grid_style="dot_line",
     dock_title_bg="#212132",
+    hover_border="#45475A",
 )
 
 GRUVBOX_PALETTE = ThemePalette(
@@ -236,6 +257,7 @@ GRUVBOX_PALETTE = ThemePalette(
     origin_cross="#FABD2F",
     grid_style="dot_line",
     dock_title_bg="#282828",
+    hover_border="#665C54",
 )
 
 RETRO_CRT_PALETTE = ThemePalette(
@@ -272,13 +294,14 @@ RETRO_CRT_PALETTE = ThemePalette(
     origin_cross="#4ADE80",
     grid_style="dot_line",
     dock_title_bg="#141C16",
+    hover_border="#2F4A36",
 )
 
 
 THEME_ORDER: tuple[ThemeMode, ...] = (
     ThemeMode.DARK,
-    ThemeMode.LTSPICE,
     ThemeMode.LIGHT,
+    ThemeMode.LTSPICE,
     ThemeMode.CATPPUCCIN,
     ThemeMode.GRUVBOX,
     ThemeMode.RETRO_CRT,
@@ -304,6 +327,15 @@ def resolve_theme_mode(mode: ThemeMode | str | None) -> ThemeMode:
     lowered = raw.lower()
     if lowered in THEME_REGISTRY:
         return ThemeMode(lowered)
+    aliases = {
+        "ohmbench midnight": ThemeMode.DARK,
+        "midnight": ThemeMode.DARK,
+        "kicad paper light": ThemeMode.LIGHT,
+        "classic light": ThemeMode.LIGHT,
+        "old mode": ThemeMode.LTSPICE,
+    }
+    if lowered in aliases:
+        return aliases[lowered]
     for key, pal in THEME_REGISTRY.items():
         if pal.display_name.lower() == lowered:
             return ThemeMode(key)
@@ -368,44 +400,144 @@ def save_saved_theme(
         pass
 
 
+def load_saved_ui_prefs(*, qsettings: Any = None) -> dict[str, Any]:
+    """Load persisted `show_grid` and `symbol_standard` UI preferences."""
+    defaults: dict[str, Any] = {"show_grid": True, "symbol_standard": "IEC"}
+    if qsettings is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        return defaults
+    try:
+        store = qsettings
+        if store is None:
+            from PySide6.QtCore import QSettings
+
+            store = QSettings("Ohmbench", "Ohmbench")
+        raw_grid = store.value("ui/show_grid", True)
+        if isinstance(raw_grid, str):
+            show_grid = raw_grid.strip().lower() not in ("0", "false", "no", "off")
+        else:
+            show_grid = bool(raw_grid)
+        raw_sym = str(store.value("ui/symbol_standard", "IEC") or "IEC").strip().upper()
+        sym = raw_sym if raw_sym in ("IEC", "IEEE") else "IEC"
+        return {"show_grid": show_grid, "symbol_standard": sym}
+    except Exception:
+        return defaults
+
+
+def save_saved_ui_prefs(
+    *,
+    show_grid: bool | None = None,
+    symbol_standard: str | None = None,
+    qsettings: Any = None,
+) -> None:
+    """Persist `show_grid` and `symbol_standard` preferences via `QSettings`."""
+    if qsettings is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        store = qsettings
+        if store is None:
+            from PySide6.QtCore import QSettings
+
+            store = QSettings("Ohmbench", "Ohmbench")
+        if show_grid is not None:
+            store.setValue("ui/show_grid", bool(show_grid))
+        if symbol_standard is not None:
+            store.setValue("ui/symbol_standard", str(symbol_standard).upper())
+        store.sync()
+    except Exception:
+        pass
+
+
+def sync_native_window_title_bar(widget: Any, is_dark: bool) -> None:
+    """Sync Windows DWM dark/light title bar & Qt ColorScheme safely (no-op offscreen)."""
+    import sys
+
+    if os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen":
+        return
+    try:
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QGuiApplication
+
+        hints = QGuiApplication.styleHints()
+        if hasattr(hints, "setColorScheme"):
+            hints.setColorScheme(
+                Qt.ColorScheme.Dark if is_dark else Qt.ColorScheme.Light
+            )
+    except Exception:
+        pass
+
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import byref, c_int, sizeof
+
+        if widget is None or not hasattr(widget, "winId"):
+            return
+        hwnd = int(widget.winId())
+        if hwnd <= 0:
+            return
+        dwmapi = ctypes.windll.dwmapi  # type: ignore[attr-defined]
+        val = c_int(1 if is_dark else 0)
+        # DWMWA_USE_IMMERSIVE_DARK_MODE (20 on Win11/20H1+, 19 on older Win10)
+        for attr in (20, 19):
+            dwmapi.DwmSetWindowAttribute(hwnd, attr, byref(val), sizeof(val))
+    except Exception:
+        pass
+
+
 def build_stylesheet(palette: ThemePalette) -> str:
     """Build a 3-step tonal Qt Style Sheet (QSS) matching any of the 6 community themes."""
     if palette.is_dark:
-        input_bg = palette.ui_bg_card
+        input_bg = palette.canvas_bg
         btn_bg = palette.ui_bg_card
         btn_hover = palette.ui_border
         tb_hover = palette.ui_bg_card
         checked_fg = "#0B0F14" if palette.accent in ("#38BDF8", "#FAB387", "#FABD2F", "#22C55E") else "#FFFFFF"
         menu_sel_fg = "#0B0F14" if palette.accent in ("#38BDF8", "#FAB387", "#FABD2F", "#22C55E") else "#FFFFFF"
-        tree_sel_bg = palette.ui_bg_card
-        card_hover = palette.ui_border
+        tree_sel_bg = palette.ui_border
     else:
         is_ltspice = palette.mode == ThemeMode.LTSPICE
         input_bg = palette.ui_bg_card if is_ltspice else "#FFFFFF"
         btn_bg = palette.ui_bg_card if is_ltspice else "#FFFFFF"
-        btn_hover = "#D4DCF0" if is_ltspice else "#DCE6F5"
-        tb_hover = "#D4DCF0" if is_ltspice else "#DCE6F5"
+        btn_hover = "#D4DCF0" if is_ltspice else "#EEF2F7"
+        tb_hover = "#D4DCF0" if is_ltspice else "#E8EFF8"
         checked_fg = "#FFFFFF"
         menu_sel_fg = "#FFFFFF"
-        tree_sel_bg = "#D6E2F8" if not is_ltspice else "#CFD8EC"
-        card_hover = "#E4E8EE" if is_ltspice else "#E2E8F0"
+        tree_sel_bg = "#CFD8EC" if is_ltspice else "#E0ECFF"
 
-    return f"""
-    QMainWindow, QWidget {{
+    qss_str = f"""
+    QMainWindow, QDialog {{
         background-color: {palette.window_bg};
         color: {palette.ui_text};
         font-family: "Segoe UI", sans-serif;
-        font-size: 10pt;
+        font-size: 9.5pt;
+    }}
+    QWidget {{
+        background-color: {palette.window_bg};
+        color: {palette.ui_text};
+        font-family: "Segoe UI", sans-serif;
+        font-size: 9.5pt;
+    }}
+    QLabel {{
+        background-color: transparent;
+    }}
+    QToolTip {{
+        background-color: {palette.ui_bg_card};
+        color: {palette.ui_text};
+        border: 1px solid {palette.hover_border};
+        border-radius: 5px;
+        padding: 4px 8px;
     }}
     QMenuBar {{
-        background-color: {palette.ui_bg_panel};
+        background-color: {palette.window_bg};
         color: {palette.ui_text};
         border-bottom: 1px solid {palette.ui_border};
-        padding: 1px 4px;
+        padding: 2px 6px;
     }}
     QMenuBar::item {{
         padding: 4px 8px;
         border-radius: 4px;
+        background: transparent;
     }}
     QMenuBar::item:selected {{
         background-color: {palette.selection_accent};
@@ -415,15 +547,21 @@ def build_stylesheet(palette: ThemePalette) -> str:
         background-color: {palette.ui_bg_panel};
         color: {palette.ui_text};
         border: 1px solid {palette.ui_border};
+        border-radius: 6px;
         padding: 4px;
     }}
     QMenu::item {{
-        padding: 5px 18px 5px 12px;
+        padding: 5px 20px 5px 12px;
         border-radius: 4px;
     }}
     QMenu::item:selected {{
         background-color: {palette.selection_accent};
         color: {menu_sel_fg};
+    }}
+    QMenu::separator {{
+        height: 1px;
+        background-color: {palette.ui_border};
+        margin: 4px 8px;
     }}
     QToolBar {{
         background-color: {palette.ui_bg_panel};
@@ -438,17 +576,18 @@ def build_stylesheet(palette: ThemePalette) -> str:
     }}
     QToolBar QToolButton {{
         padding: 3px 4px;
+        font-size: 8.5pt;
     }}
     QToolButton {{
         background-color: transparent;
         color: {palette.ui_text};
         border: 1px solid transparent;
-        border-radius: 5px;
-        padding: 3px 5px;
+        border-radius: 6px;
+        padding: 4px 6px;
     }}
     QToolButton:hover {{
         background-color: {tb_hover};
-        border: 1px solid {palette.ui_border};
+        border: 1px solid {palette.hover_border};
     }}
     QToolButton:pressed {{
         background-color: {btn_hover};
@@ -464,6 +603,11 @@ def build_stylesheet(palette: ThemePalette) -> str:
         color: {checked_fg};
     }}
     QFrame#SimTransportPill {{
+        background-color: {palette.ui_bg_card};
+        border: 1px solid {palette.ui_border};
+        border-radius: 8px;
+    }}
+    QFrame#InspectorCard {{
         background-color: {palette.ui_bg_card};
         border: 1px solid {palette.ui_border};
         border-radius: 8px;
@@ -490,27 +634,34 @@ def build_stylesheet(palette: ThemePalette) -> str:
     QDockWidget::title {{
         background-color: {palette.dock_title_bg};
         color: {palette.ui_text};
-        padding: 6px 10px;
+        padding: 7px 10px;
         border: 1px solid {palette.ui_border};
+        font-weight: 600;
     }}
-    QLineEdit, QTreeWidget, QListWidget, QTextEdit {{
+    QLineEdit, QTreeWidget, QListWidget, QTextEdit, QDoubleSpinBox, QSpinBox {{
         background-color: {input_bg};
         color: {palette.ui_text};
         border: 1px solid {palette.ui_border};
-        border-radius: 5px;
-        padding: 4px;
+        border-radius: 6px;
+        padding: 4px 6px;
     }}
-    QLineEdit:focus {{
+    QLineEdit:hover, QDoubleSpinBox:hover, QSpinBox:hover {{
+        border: 1px solid {palette.hover_border};
+    }}
+    QLineEdit:focus, QDoubleSpinBox:focus, QSpinBox:focus {{
         border: 1px solid {palette.accent};
     }}
     QComboBox {{
         background-color: {input_bg};
         color: {palette.ui_text};
         border: 1px solid {palette.ui_border};
-        border-radius: 5px;
+        border-radius: 6px;
         padding: 3px 8px;
     }}
     QComboBox:hover {{
+        border: 1px solid {palette.hover_border};
+    }}
+    QComboBox:focus {{
         border: 1px solid {palette.accent};
     }}
     QComboBox::drop-down {{
@@ -524,10 +675,60 @@ def build_stylesheet(palette: ThemePalette) -> str:
         selection-background-color: {palette.selection_accent};
         selection-color: {menu_sel_fg};
     }}
+    QGroupBox {{
+        background-color: {palette.ui_bg_card};
+        border: 1px solid {palette.ui_border};
+        border-radius: 8px;
+        margin-top: 10px;
+        padding-top: 8px;
+        font-weight: 600;
+    }}
+    QGroupBox::title {{
+        subcontrol-origin: margin;
+        subcontrol-position: top left;
+        padding: 0 6px;
+        color: {palette.accent};
+    }}
+    QTabWidget::pane {{
+        border: 1px solid {palette.ui_border};
+        border-radius: 6px;
+        background-color: {palette.ui_bg_panel};
+    }}
+    QTabBar::tab {{
+        background-color: {palette.window_bg};
+        color: {palette.ui_text_muted};
+        border: 1px solid {palette.ui_border};
+        padding: 5px 12px;
+        border-top-left-radius: 6px;
+        border-top-right-radius: 6px;
+        margin-right: 2px;
+    }}
+    QTabBar::tab:selected {{
+        background-color: {palette.ui_bg_card};
+        color: {palette.ui_text};
+        border-bottom-color: {palette.accent};
+        font-weight: 600;
+    }}
+    QTableWidget, QHeaderView::section {{
+        background-color: {palette.ui_bg_card};
+        color: {palette.ui_text};
+        gridline-color: {palette.ui_border};
+        border: 1px solid {palette.ui_border};
+    }}
+    QHeaderView::section {{
+        background-color: {palette.window_bg};
+        padding: 4px 6px;
+        font-weight: 600;
+    }}
+    QCheckBox {{
+        spacing: 6px;
+        background: transparent;
+        color: {palette.ui_text};
+    }}
     QTreeWidget::item {{
-        min-height: 26px;
-        padding: 1px 4px;
-        border-radius: 3px;
+        min-height: 28px;
+        padding: 2px 6px;
+        border-radius: 4px;
     }}
     QTreeWidget::item:selected {{
         background-color: {tree_sel_bg};
@@ -540,12 +741,12 @@ def build_stylesheet(palette: ThemePalette) -> str:
         background-color: {btn_bg};
         color: {palette.ui_text};
         border: 1px solid {palette.ui_border};
-        border-radius: 5px;
+        border-radius: 6px;
         padding: 4px 10px;
     }}
     QPushButton:hover {{
         background-color: {btn_hover};
-        border: 1px solid {palette.selection_accent};
+        border: 1px solid {palette.hover_border};
     }}
     QScrollBar:vertical {{
         background-color: {palette.ui_bg_panel};
@@ -574,3 +775,4 @@ def build_stylesheet(palette: ThemePalette) -> str:
         border-top: 1px solid {palette.ui_border};
     }}
     """
+    return qss_str

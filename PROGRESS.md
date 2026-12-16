@@ -820,7 +820,7 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | Item | Description | Status | Notes |
 | :--- | :--- | :--- | :--- |
 | `T0` | Branch setup (`phase-t-ui-overhaul-and-ux-polish`), Phase T queue in `PROGRESS.md` & `tests/test_t_ui_overhaul_and_ux_polish.py` | `[x]` | Done |
-| `T1` | Unified Design System (`Midnight` & `Classic light` themes, `hover_border`/`run_*`/`stop_accent` tokens, Windows DWM title bar sync & multi-window sync) | `[ ]` | Pending |
+| `T1` | Unified Design System (`Midnight` & `Classic light` themes, `hover_border`/`run_*`/`stop_accent` tokens, Windows DWM title bar sync & multi-window sync) | `[x]` | Done (`13 passed in 20.10s` across `test_paint_safety_and_theme_palette.py` [6/6] & `test_p_ui_themes_and_fluidity.py` [7/7]; Windows DWM dark/light sync + multi-dialog theme sync) |
 | `T2` | Spacious `ToolButtonTextUnderIcon` Command Bar, solid emerald Run pill, full-width `Quick add` bar & `Start your circuit` empty-canvas onboarding card | `[ ]` | Pending |
 | `T3` | Left `Components` dock polish & right `Properties` structured rounded cards (`Circuit`, `Simulation` solver, `View`, `Selected Component` / `Live Telemetry`, zero `QSlider`) | `[ ]` | Pending |
 | `T4` | Comprehensive stability audit: all components `get_editable_parameters()`/`reset_state()`, wire-graph delete/undo/redo resilience, live-edit safety & engineering-unit parsing | `[ ]` | Pending |

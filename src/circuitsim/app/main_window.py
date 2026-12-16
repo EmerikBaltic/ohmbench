@@ -53,9 +53,12 @@ from circuitsim.app.themes import (
     build_stylesheet,
     get_theme_palette,
     load_saved_theme,
+    load_saved_ui_prefs,
     next_theme_mode,
     resolve_theme_mode,
     save_saved_theme,
+    save_saved_ui_prefs,
+    sync_native_window_title_bar,
 )
 from circuitsim.app_info import (
     APP_DESCRIPTION,
@@ -1323,56 +1326,76 @@ class MainWindow(QMainWindow):
         self.act_stop.setIconText(ui.stop_icon_text)
         self.act_stop.setToolTip(ui.stop_tooltip)
 
-        is_dark = get_theme_palette(self.theme).is_dark
+        pal_theme = get_theme_palette(self.theme)
+        is_dark = pal_theme.is_dark
         green_fg = "#3FB950" if is_dark else "#1A7F37"
         amber_fg = "#D29922" if is_dark else "#9A6700"
-        red_fg = "#FF6B6B" if is_dark else "#CF222E"
-        muted_fg = "#8B949E" if is_dark else "#57606A"
+        red_fg = pal_theme.stop_accent
+        muted_fg = pal_theme.ui_text_muted
 
         if self.btn_run is not None:
             if ui.run_visual_role == "active_green":
                 self.btn_run.setStyleSheet(
-                    f"background-color: rgba(46, 160, 67, 0.22); "
-                    f"border: 1.5px solid {green_fg}; border-radius: 5px; "
-                    f"color: {green_fg}; font-weight: 700; padding: 2px 7px;"
+                    f"QToolButton#HeroRunButton {{ background-color: {pal_theme.run_bg}; "
+                    f"border: 1px solid {pal_theme.run_bg}; border-radius: 6px; "
+                    f"color: #FFFFFF; font-weight: 700; padding: 2px 7px; }}"
+                    f"QToolButton#HeroRunButton:hover {{ background-color: {pal_theme.run_hover}; }}"
+                    f"QToolButton#HeroRunButton:pressed {{ background-color: {pal_theme.run_pressed}; }}"
                 )
+                run_icon_fg = "#FFFFFF"
             elif ui.run_visual_role == "error_red":
                 self.btn_run.setStyleSheet(
-                    f"background-color: rgba(248, 81, 73, 0.14); "
-                    f"border: 1.5px solid {red_fg}; border-radius: 5px; "
-                    f"color: {red_fg}; font-weight: 700; padding: 2px 7px;"
+                    f"QToolButton#HeroRunButton {{ background-color: rgba(217, 56, 58, 0.16); "
+                    f"border: 1.5px solid {red_fg}; border-radius: 6px; "
+                    f"color: {red_fg}; font-weight: 700; padding: 2px 7px; }}"
                 )
+                run_icon_fg = red_fg
             else:
                 self.btn_run.setStyleSheet(
-                    f"border-radius: 5px; color: {green_fg}; font-weight: 600; padding: 2px 7px;"
+                    f"QToolButton#HeroRunButton {{ background-color: {pal_theme.run_bg}; "
+                    f"border: 1px solid {pal_theme.run_bg}; border-radius: 6px; "
+                    f"color: #FFFFFF; font-weight: 700; padding: 2px 7px; }}"
+                    f"QToolButton#HeroRunButton:hover {{ background-color: {pal_theme.run_hover}; }}"
+                    f"QToolButton#HeroRunButton:pressed {{ background-color: {pal_theme.run_pressed}; }}"
+                    f"QToolButton#HeroRunButton:disabled {{ background-color: {pal_theme.ui_border}; color: {muted_fg}; border-color: {pal_theme.ui_border}; }}"
                 )
-            self.act_run.setIcon(
-                make_ui_icon(
-                    "run",
-                    red_fg if ui.run_visual_role == "error_red" else green_fg,
-                    size=16,
-                )
-            )
+                run_icon_fg = "#FFFFFF"
+            self.act_run.setIcon(make_ui_icon("run", run_icon_fg, size=14))
 
         if self.btn_pause is not None:
             if ui.pause_visual_role == "active_amber":
                 self.btn_pause.setStyleSheet(
                     f"background-color: rgba(210, 153, 34, 0.22); "
-                    f"border: 1.5px solid {amber_fg}; border-radius: 5px; "
-                    f"color: {amber_fg}; font-weight: 700; padding: 2px 7px;"
+                    f"border: 1.5px solid {amber_fg}; border-radius: 6px; "
+                    f"color: {amber_fg}; font-weight: 700; padding: 3px 8px;"
                 )
             else:
-                self.btn_pause.setStyleSheet("border-radius: 5px; padding: 2px 7px;")
+                self.btn_pause.setStyleSheet(
+                    f"background-color: transparent; border: 1px solid {pal_theme.ui_border}; "
+                    f"border-radius: 6px; color: {pal_theme.ui_text}; padding: 3px 8px;"
+                )
             self.act_pause.setIcon(
                 make_ui_icon(
                     "pause",
-                    amber_fg if ui.pause_visual_role == "active_amber" else muted_fg,
-                    size=16,
+                    amber_fg if ui.pause_visual_role == "active_amber" else pal_theme.ui_text,
+                    size=14,
                 )
             )
 
         if self.btn_stop is not None:
-            self.btn_stop.setStyleSheet("border-radius: 5px; padding: 2px 7px;")
+            if state == SimulationState.RUNNING:
+                self.btn_stop.setStyleSheet(
+                    f"background-color: transparent; border: 1px solid {red_fg}; "
+                    f"border-radius: 6px; color: {red_fg}; font-weight: 600; padding: 3px 8px;"
+                )
+                stop_icon_fg = red_fg
+            else:
+                self.btn_stop.setStyleSheet(
+                    f"background-color: transparent; border: 1px solid {pal_theme.ui_border}; "
+                    f"border-radius: 6px; color: {muted_fg}; padding: 3px 8px;"
+                )
+                stop_icon_fg = muted_fg
+            self.act_stop.setIcon(make_ui_icon("stop", stop_icon_fg, size=14))
             self.act_stop.setIcon(
                 make_ui_icon(
                     "stop",
@@ -2906,7 +2929,9 @@ class MainWindow(QMainWindow):
         resolved = resolve_theme_mode(theme)
         self.theme = resolved
         palette = get_theme_palette(resolved)
-        self.setStyleSheet(build_stylesheet(palette))
+        qss = build_stylesheet(palette)
+        self.setStyleSheet(qss)
+        sync_native_window_title_bar(self, palette.is_dark)
         self.circuit_scene.set_theme(resolved)
         self.circuit_view.set_theme(resolved)
         self.palette_widget.set_theme(resolved)
@@ -2914,17 +2939,37 @@ class MainWindow(QMainWindow):
             self.problems_dock.panel.set_theme(resolved)
         if hasattr(self, "inspector_widget"):
             self.inspector_widget.set_theme(resolved)
-        if getattr(self, "grapher_dialog", None) is not None:
-            try:
-                self.grapher_dialog.set_theme(resolved)  # type: ignore[attr-defined]
-            except RuntimeError:
-                pass
-        if getattr(self, "analysis_setup_dialog", None) is not None:
-            try:
-                self.analysis_setup_dialog.set_theme(resolved)  # type: ignore[attr-defined]
-            except RuntimeError:
-                pass
+        for aux_attr in (
+            "grapher_dialog",
+            "analysis_setup_dialog",
+            "instruments_dialog",
+            "calculators_dialog",
+            "sweep_dialog",
+            "monte_carlo_dialog",
+            "truth_table_dialog",
+            "curve_tracer_dialog",
+        ):
+            aux = getattr(self, aux_attr, None)
+            if aux is not None:
+                try:
+                    if hasattr(aux, "set_theme"):
+                        aux.set_theme(resolved)  # type: ignore[attr-defined]
+                    if hasattr(aux, "setStyleSheet"):
+                        aux.setStyleSheet(qss)  # type: ignore[attr-defined]
+                    sync_native_window_title_bar(aux, palette.is_dark)
+                except RuntimeError:
+                    pass
+        for mapping_attr in ("_dso_dialogs", "_funcgen_dialogs", "_rlc_dialogs"):
+            mapping = getattr(self, mapping_attr, None)
+            if isinstance(mapping, dict):
+                for sub_dlg in list(mapping.values()):
+                    try:
+                        sync_native_window_title_bar(sub_dlg, palette.is_dark)
+                    except RuntimeError:
+                        pass
         self._refresh_toolbar_icons()
+        if hasattr(self, "_sim_state"):
+            self._apply_transport_controls_ui(self._sim_state, error_reason=getattr(self, "_last_error_reason", ""))
         if hasattr(self, "status_sim_time"):
             self.status_sim_time.setStyleSheet(
                 f"color: {palette.ui_text_muted}; padding: 0 6px; font-size: 9pt;"
