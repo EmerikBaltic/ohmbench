@@ -842,6 +842,18 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | `Hotfix U6` | Fix stiff switching solver/UI freeze, live Flip/Edit thread deadlock, toolbar `Speed` label clipping (`Spee|1x real-time`), & live inspector frame stall | `[x]` | Done (`51 passed in 46.91s` across `test_u` [10/10], `test_t` [7/7], `test_simulation_session_and_step2c` [18/18], `test_transient_and_reactive` [10/10], `test_problems_panel` [6/6]; `0` Qt imports in core packages; guarded `_step_linear_lu_cached` arc re-check recursion, added cooperative `cancel_event`/`deadline_mono` & stiff Backward Euler fallback regularization in `solver.py`/`simulation_session.py`, replaced `BlockingQueuedConnection` with bounded `QueuedConnection` + `threading.Event` acks in `sim_worker.py`, unclipped `_speed_lbl` in `main_window.py`, and added live inspector telemetry fast path in `inspector_dock.py`/`main_window.py`) |
 | `Security Audit (Pre-v0.2.0)` | Full 7-area security, leak & suspicious-code audit + hardening (MCU AST/runtime sandbox, Qt-free SPICE/SUBCKT/command sanitizer, pinned `winmode` DLL loading, path/reserved-name & WAV bounds guards, CSV formula neutralization, parser depth cap, `.gitignore` + `.spec` hygiene, `tests/test_security_audit.py`) | `[x]` | Done (`117 passed in 17.69s` across `test_security_audit.py` [57/57], `test_r` [13/13], `test_s` [9/9], `test_u` [10/10], `test_q` [12/12], `test_f11` [5/5], `test_h` [11/11]; `0` Qt imports in core packages) |
 
+## PHASE V QUEUE (LIVING WORKBENCH POLISH â€” CUSTOM WIRE COLORS, POPULAR TRANSISTORS/PARTS & LIVE ANIMATED COMPONENTS)
+
+| Item | Description | Status | Notes |
+| :--- | :--- | :--- | :--- |
+| `V0` | Pre-flight Hotfix U6 check, branch `phase-v-living-workbench`, Phase V queue & `tests/test_v_living_workbench.py` | `[x]` | Done (`1 passed in 2.35s`: verified U6 stiff closed loop + live `"1m"` edit + flip/rotate, zero `QBasicTimer::stop`, non-overlapping `Speed` label at `1024x768`) |
+| `V1` | Custom wire colors (`WIRE_COLOR_PALETTE` incl. `green_yellow` PE stripe), toolbar swatch picker next to `Wire`, context menu, Inspector & `.ohm` v2 roundtrip | `[~]` | In progress |
+| `V2` | Expanded real-world transistors/parts (`BC337`, `TIP120`, `TIP125`, etc.), 6 verified SPICE `.SUBCKT` ICs (`TL072_SPICE`, `LM741_SPICE`, `LM7812_SPICE`, `AMS1117_3V3_SPICE`, `LM317_SPICE`, `NE555_SPICE`) & instant palette/command search | `[ ]` | Pending |
+| `V3` | Living animated components: multi-color LED current bloom, warm incandescent `Lightbulb`, spinning `DCMotor`, acoustic-arc `Buzzer`, energized `SPDTRelay`, one-click `Fuse` reset & glowing current beads | `[ ]` | Pending |
+| `V4` | Two new living demo examples (`traffic_light_relay_demo`, `dc_motor_speed_controller`) & inspector polish (0 `QSlider`, updated Learn & Formulas) | `[ ]` | Pending |
+| `V5` | `packaging/ohmbench.spec` update, `spice_security` audit, theme paint parity & Qt-free core audit | `[ ]` | Pending |
+| `GATE V` | Full Phase V regression verification suite & `checkpoint/V-done` tag | `[ ]` | Pending |
+
 
 
 
