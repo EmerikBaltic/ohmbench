@@ -1,0 +1,20 @@
+{
+  "format": "ohmbench_custom_chip",
+  "schema_version": 1,
+  "chip_id": "tl072_spice_5pin",
+  "name": "TL072_SPICE",
+  "description": "TL072 low-noise JFET-input operational amplifier SPICE macromodel (1 TΩ JFET inputs, ~13 V/us slew rate, diode rail clamp)",
+  "package_style": "custom",
+  "backend": "spice_subckt",
+  "spice_subckt_name": "TL072_SPICE",
+  "spice_pin_order": ["INP", "INN", "VCC", "VEE", "OUT"],
+  "spice_subckt_text": ".SUBCKT TL072_SPICE INP INN VCC VEE OUT\nRinp INP n_mid 1T\nRinn INN n_mid 1T\nB_mid n_mid 0 V = 0.5 * (V(VCC) + V(VEE))\nRmid_gnd n_mid 0 100MEG\nB_vcc VCC VEE I = 1.4m\nRvcc_gnd VCC 0 100MEG\nRvee_gnd VEE 0 100MEG\nB_diff 0 n_pole I = 0.1 * tanh(25.0 * (V(INP) - V(INN)))\nR_pole n_pole 0 100k\nC_pole n_pole 0 530p\nB_vhi n_hi 0 V = V(VCC) - 1.5\nB_vlo n_lo 0 V = V(VEE) + 1.5\nD_hi n_pole n_hi DCLAMP_TL072\nD_lo n_lo n_pole DCLAMP_TL072\n.MODEL DCLAMP_TL072 D (IS=1e-9 N=1.0 RS=1.0)\nB_out n_int 0 V = V(n_pole)\nRout n_int OUT 45\nRpin_gnd OUT 0 100MEG\n.ENDS TL072_SPICE",
+  "pins": [
+    {"pin_number": 1, "name": "IN+", "side": "left", "order": 0},
+    {"pin_number": 2, "name": "IN-", "side": "left", "order": 1},
+    {"pin_number": 3, "name": "V+", "side": "top", "order": 0},
+    {"pin_number": 4, "name": "V-", "side": "bottom", "order": 0},
+    {"pin_number": 5, "name": "OUT", "side": "right", "order": 0}
+  ],
+  "internal_circuit": {}
+}

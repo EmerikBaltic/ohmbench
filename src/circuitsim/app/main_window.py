@@ -2080,6 +2080,54 @@ class MainWindow(QMainWindow):
                     lambda eid=ex.id: self.open_example_by_id(eid),
                 )
             )
+        try:
+            for chip_def in self.chip_library.list_chips():
+                entries.append(
+                    CommandEntry(
+                        f"chip_{chip_def.chip_id}",
+                        f"Place {chip_def.name} ({len(chip_def.pins)}p)",
+                        "IC / Custom Chip",
+                        "",
+                        (
+                            chip_def.chip_id,
+                            chip_def.name,
+                            chip_def.description,
+                            chip_def.spice_subckt_name,
+                            "spice" if chip_def.backend == "spice_subckt" else "chip",
+                        ),
+                        lambda cid=chip_def.chip_id: self.circuit_view.start_component_placement(
+                            f"chip:{cid}"
+                        ),
+                    )
+                )
+        except Exception:
+            pass
+        try:
+            from circuitsim.components.part_database import get_default_part_database
+
+            pdb = get_default_part_database()
+            for rec in pdb.list_parts():
+                entries.append(
+                    CommandEntry(
+                        f"part_{rec.component_type}_{rec.part_number}",
+                        f"Place {rec.part_number} — {rec.type_display_name}",
+                        "Part Catalog",
+                        "",
+                        (
+                            rec.part_number,
+                            rec.component_type,
+                            rec.type_display_name,
+                            rec.polarity_or_subtype,
+                            rec.summary,
+                            *rec.tags,
+                        ),
+                        lambda ctype=rec.component_type, pnum=rec.part_number: self.circuit_view.start_component_placement(
+                            f"partdb:{ctype}:{pnum}"
+                        ),
+                    )
+                )
+        except Exception:
+            pass
         return entries
 
     def open_command_palette_dialog(self):

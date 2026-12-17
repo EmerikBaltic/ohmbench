@@ -123,6 +123,18 @@
       "ratings": {"v_ceo": 45.0, "v_max": 45.0, "i_c_max": 0.1, "i_max": 0.1, "p_max": 0.5}
     },
     {
+      "part_number": "BC337",
+      "component_type": "npn_bjt",
+      "category": "Semiconductors",
+      "manufacturer": "ON Semi / Diotec",
+      "package": "TO-92",
+      "polarity_or_subtype": "NPN Medium-Current (EU)",
+      "summary": "General-purpose 800 mA European NPN switch/driver (45 V, 800 mA, β≈250)",
+      "tags": ["npn", "bjt", "eu", "driver", "to92"],
+      "parameters": {"beta_f": 250.0, "beta_r": 6.0, "i_s": 1.6e-14, "v_af": 75.0, "max_power_w": 0.625},
+      "ratings": {"v_ceo": 45.0, "v_max": 45.0, "i_c_max": 0.8, "i_max": 0.8, "p_max": 0.625}
+    },
+    {
       "part_number": "BC337-40",
       "component_type": "npn_bjt",
       "category": "Semiconductors",
@@ -339,6 +351,20 @@
       "ratings": {"v_ceo": 100.0, "v_max": 100.0, "i_c_max": 6.0, "i_max": 6.0, "p_max": 65.0}
     },
     {
+      "part_number": "TIP120",
+      "component_type": "npn_bjt",
+      "category": "Semiconductors",
+      "manufacturer": "STMicroelectronics / ON Semi",
+      "package": "TO-220",
+      "polarity_or_subtype": "NPN Darlington (5 A)",
+      "summary": "Classic 60 V / 5 A NPN Darlington motor & solenoid driver (β≈1000)",
+      "tags": ["npn", "darlington", "power", "motor-driver", "to220"],
+      "parameters": {"beta_f": 1000.0, "beta_r": 5.0, "i_s": 1.0e-13, "v_af": 100.0, "max_power_w": 65.0},
+      "ratings": {"v_ceo": 60.0, "v_max": 60.0, "i_c_max": 5.0, "i_max": 5.0, "p_max": 65.0},
+      "extra_attrs": {"vt": 0.0517126},
+      "source_ref": "STMicroelectronics TIP120 Datasheet"
+    },
+    {
       "part_number": "TIP122",
       "component_type": "npn_bjt",
       "category": "Semiconductors",
@@ -351,6 +377,20 @@
       "ratings": {"v_ceo": 100.0, "v_max": 100.0, "i_c_max": 5.0, "i_max": 5.0, "p_max": 65.0},
       "extra_attrs": {"vt": 0.0517126},
       "source_ref": "STMicroelectronics TIP122 Datasheet"
+    },
+    {
+      "part_number": "TIP125",
+      "component_type": "pnp_bjt",
+      "category": "Semiconductors",
+      "manufacturer": "STMicroelectronics / ON Semi",
+      "package": "TO-220",
+      "polarity_or_subtype": "PNP Darlington (5 A)",
+      "summary": "60 V / 5 A PNP Darlington high-side driver complement to TIP120 (β≈1000)",
+      "tags": ["pnp", "darlington", "power", "motor-driver", "to220"],
+      "parameters": {"beta_f": 1000.0, "beta_r": 5.0, "i_s": 1.0e-13, "v_af": 95.0, "max_power_w": 65.0},
+      "ratings": {"v_ceo": 60.0, "v_max": 60.0, "i_c_max": 5.0, "i_max": 5.0, "p_max": 65.0},
+      "extra_attrs": {"vt": 0.0517126},
+      "source_ref": "STMicroelectronics TIP125 Datasheet"
     },
     {
       "part_number": "TIP127",

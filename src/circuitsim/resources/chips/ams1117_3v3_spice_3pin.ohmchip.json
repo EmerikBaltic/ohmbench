@@ -1,0 +1,18 @@
+{
+  "format": "ohmbench_custom_chip",
+  "schema_version": 1,
+  "chip_id": "ams1117_3v3_spice_3pin",
+  "name": "AMS1117_3V3_SPICE",
+  "description": "AMS1117-3.3 fixed +3.3 V LDO voltage regulator SPICE macromodel (~1.1 V dropout, 30 mΩ output impedance)",
+  "package_style": "custom",
+  "backend": "spice_subckt",
+  "spice_subckt_name": "AMS1117_3V3_SPICE",
+  "spice_pin_order": ["IN", "GND", "OUT"],
+  "spice_subckt_text": ".SUBCKT AMS1117_3V3_SPICE IN GND OUT\nRin IN GND 100k\nBq GND IN I = -4.0m * (0.5 + 0.5 * tanh((V(IN, GND) - 1.1) / 0.2))\nB_reg n_reg GND V = 0.5 * (0.5 * ((V(IN, GND) - 1.1) + 3.3 - sqrt(((V(IN, GND) - 1.1) - 3.3)*((V(IN, GND) - 1.1) - 3.3) + 1e-4)) + sqrt((0.5 * ((V(IN, GND) - 1.1) + 3.3 - sqrt(((V(IN, GND) - 1.1) - 3.3)*((V(IN, GND) - 1.1) - 3.3) + 1e-4)))^2 + 1e-4))\nRout n_reg OUT 0.03\nCout OUT GND 100n\n.ENDS AMS1117_3V3_SPICE",
+  "pins": [
+    {"pin_number": 1, "name": "IN", "side": "left", "order": 0},
+    {"pin_number": 2, "name": "GND", "side": "bottom", "order": 0},
+    {"pin_number": 3, "name": "OUT", "side": "right", "order": 0}
+  ],
+  "internal_circuit": {}
+}

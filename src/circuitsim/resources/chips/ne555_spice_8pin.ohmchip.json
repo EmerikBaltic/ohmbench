@@ -1,0 +1,23 @@
+{
+  "format": "ohmbench_custom_chip",
+  "schema_version": 1,
+  "chip_id": "ne555_spice_8pin",
+  "name": "NE555_SPICE",
+  "description": "NE555 precision timer IC SPICE behavioral macromodel (5k-5k-5k divider, comparators, SR latch & open-collector DISCH)",
+  "package_style": "dip",
+  "backend": "spice_subckt",
+  "spice_subckt_name": "NE555_SPICE",
+  "spice_pin_order": ["GND", "TRIG", "OUT", "RESET", "CTRL", "THRESH", "DISCH", "VCC"],
+  "spice_subckt_text": ".SUBCKT NE555_SPICE GND TRIG OUT RESET CTRL THRESH DISCH VCC\nRgnd0 GND 0 100MEG\nRvcc0 VCC 0 100MEG\nRtrig0 TRIG 0 100MEG\nRrst0 RESET 0 100MEG\nRctrl0 CTRL 0 100MEG\nRthr0 THRESH 0 100MEG\nRdis0 DISCH 0 100MEG\nRout0 OUT 0 100MEG\nR_div1 VCC CTRL 5k\nR_div2 CTRL n_13 5k\nR_div3 n_13 GND 5k\nB_vcc_q VCC GND I = 3.0m * (0.5 + 0.5 * tanh((V(VCC, GND) - 2.0) / 0.3))\nB_set n_set 0 V = 0.5 * (1.0 - tanh(40.0 * (V(TRIG) - V(n_13))))\nB_rst n_rst 0 V = 0.5 * (1.0 + tanh(40.0 * (V(THRESH) - V(CTRL))))\nB_ren n_ren 0 V = 0.5 * (1.0 + tanh(20.0 * (V(RESET, GND) - 0.7)))\nB_latch n_q_drv 0 V = V(n_ren) * 0.5 * (1.0 + tanh(20.0 * (V(n_q) - 0.5 + 1.2 * V(n_set) - 1.2 * V(n_rst))))\nR_latch n_q_drv n_q 1k\nC_latch n_q 0 50p\nV_por n_por 0 PULSE(0 1.8 1n 1n 1n 2u 1e6)\nD_por n_por n_q DPOR_555\n.MODEL DPOR_555 D (IS=1e-9 N=1.0 RS=1.0)\nB_out n_out_int 0 V = V(GND) + V(n_q) * 0.5 * ((V(VCC, GND) - 1.2) + sqrt((V(VCC, GND) - 1.2)*(V(VCC, GND) - 1.2) + 1e-4))\nRout n_out_int OUT 25\nB_disch DISCH GND I = 0.5 * (1.0 - tanh(30.0 * (V(n_q) - 0.5))) * V(DISCH, GND) / 10.0\n.ENDS NE555_SPICE",
+  "pins": [
+    {"pin_number": 1, "name": "GND", "side": "left", "order": 0},
+    {"pin_number": 2, "name": "TRIG", "side": "left", "order": 1},
+    {"pin_number": 3, "name": "OUT", "side": "left", "order": 2},
+    {"pin_number": 4, "name": "RESET", "side": "left", "order": 3},
+    {"pin_number": 5, "name": "CTRL", "side": "right", "order": 3},
+    {"pin_number": 6, "name": "THRESH", "side": "right", "order": 2},
+    {"pin_number": 7, "name": "DISCH", "side": "right", "order": 1},
+    {"pin_number": 8, "name": "VCC", "side": "right", "order": 0}
+  ],
+  "internal_circuit": {}
+}

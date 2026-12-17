@@ -1,0 +1,18 @@
+{
+  "format": "ohmbench_custom_chip",
+  "schema_version": 1,
+  "chip_id": "lm317_spice_3pin",
+  "name": "LM317_SPICE",
+  "description": "LM317 adjustable 1.25 V reference linear voltage regulator SPICE macromodel (Vout = Vadj + 1.25 V, ~1.5 V dropout, 50 uA ADJ current)",
+  "package_style": "custom",
+  "backend": "spice_subckt",
+  "spice_subckt_name": "LM317_SPICE",
+  "spice_pin_order": ["IN", "ADJ", "OUT"],
+  "spice_subckt_text": ".SUBCKT LM317_SPICE IN ADJ OUT\nRin_gnd IN 0 100MEG\nRadj_gnd ADJ 0 100MEG\nRout_gnd OUT 0 100MEG\nBadj IN ADJ I = 50u * (0.5 + 0.5 * tanh((V(IN) - V(ADJ) - 1.5) / 0.25))\nB_tar n_tar 0 V = V(ADJ) + 1.25\nB_lim n_lim 0 V = V(IN) - 1.5\nB_reg n_reg 0 V = 0.5 * (V(n_tar) + V(n_lim) - sqrt((V(n_tar) - V(n_lim))*(V(n_tar) - V(n_lim)) + 1e-4))\nRout n_reg OUT 0.05\n.ENDS LM317_SPICE",
+  "pins": [
+    {"pin_number": 1, "name": "IN", "side": "left", "order": 0},
+    {"pin_number": 2, "name": "ADJ", "side": "bottom", "order": 0},
+    {"pin_number": 3, "name": "OUT", "side": "right", "order": 0}
+  ],
+  "internal_circuit": {}
+}

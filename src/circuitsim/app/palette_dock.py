@@ -114,7 +114,10 @@ class _PaletteTreeWidget(QTreeWidget):
                     "custom_chip", theme=self.theme, size=(80, 40)
                 )
         else:
-            if icon_id.startswith("custom:"):
+            if icon_id.startswith("partdb:"):
+                parts_tok = icon_id.removeprefix("partdb:").split(":", 1)
+                icon_id = parts_tok[0].strip() if parts_tok else "resistor"
+            elif icon_id.startswith("custom:"):
                 user_lib = getattr(parent_pal, "user_library", None)
                 icon_id = "custom_macro"
                 if user_lib is not None:
@@ -149,6 +152,7 @@ class ComponentPaletteWidget(QWidget):
         theme: ThemeMode = ThemeMode.DARK,
         user_library: object | None = None,
         chip_library: object | None = None,
+        part_database: object | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -156,6 +160,8 @@ class ComponentPaletteWidget(QWidget):
         self.theme: ThemeMode = theme
         self.user_library: object | None = user_library
         self.chip_library: object | None = chip_library
+        self.part_database: object | None = part_database
+        self._part_search_group: QTreeWidgetItem | None = None
         self._chip_edit_mode: bool = False
         self._saved_expanded_states: dict[str, bool] | None = None
         self.setMinimumHeight(0)
@@ -231,7 +237,18 @@ class ComponentPaletteWidget(QWidget):
             self._populate_tree()
             self._apply_search_filter(self.search_input.text())
 
+    def _get_part_database(self) -> object | None:
+        if self.part_database is None:
+            try:
+                from circuitsim.components.part_database import get_default_part_database
+
+                self.part_database = get_default_part_database()
+            except Exception:
+                return None
+        return self.part_database
+
     def _populate_tree(self) -> None:
+        self._part_search_group = None
         self.tree.clear()
         catalog = self.symbol_library.metadata_catalog
         tp = get_theme_palette(self.theme)
@@ -424,8 +441,16 @@ class ComponentPaletteWidget(QWidget):
                     menu.addAction(act_del)
         menu.exec(self.tree.viewport().mapToGlobal(pos))
 
+    def _remove_part_search_group(self) -> None:
+        if self._part_search_group is not None:
+            idx = self.tree.indexOfTopLevelItem(self._part_search_group)
+            if idx >= 0:
+                self.tree.takeTopLevelItem(idx)
+            self._part_search_group = None
+
     def _apply_search_filter(self, query: str) -> None:
         needle = query.strip().lower()
+        self._remove_part_search_group()
         if needle and self._saved_expanded_states is None:
             self._saved_expanded_states = {
                 self.tree.topLevelItem(i).text(0): self.tree.topLevelItem(i).isExpanded()
@@ -445,11 +470,13 @@ class ComponentPaletteWidget(QWidget):
                     continue
                 comp_id = str(child.data(0, Qt.ItemDataRole.UserRole) or "").lower()
                 label = child.text(0).lower()
+                tip_txt = child.toolTip(0).lower()
                 matches = (
                     not needle
                     or needle in label
                     or needle in comp_id
                     or needle in cat_name
+                    or needle in tip_txt
                 )
                 child.setHidden(not matches)
                 if matches:
@@ -457,6 +484,47 @@ class ComponentPaletteWidget(QWidget):
             cat_item.setHidden(visible_children == 0)
             if needle and visible_children > 0:
                 cat_item.setExpanded(True)
+
+        if needle:
+            db = self._get_part_database()
+            if db is not None and hasattr(db, "list_parts"):
+                try:
+                    hits = list(db.list_parts(query=needle))[:15]  # type: ignore[attr-defined]
+                except Exception:
+                    hits = []
+                if hits:
+                    tp = get_theme_palette(self.theme)
+                    cat_brush = QColor(tp.accent)
+                    cat_font = QFont("Segoe UI", 9, QFont.Weight.DemiBold)
+                    grp = QTreeWidgetItem(self.tree, ["Part Catalog Matches"])
+                    grp.setFlags(Qt.ItemFlag.ItemIsEnabled)
+                    grp.setForeground(0, cat_brush)
+                    grp.setFont(0, cat_font)
+                    grp.setSizeHint(0, QSize(0, 26))
+                    grp.setExpanded(True)
+                    catalog = self.symbol_library.metadata_catalog
+                    for rec in hits:
+                        tok = f"partdb:{rec.component_type}:{rec.part_number}"
+                        item = QTreeWidgetItem(
+                            grp, [f"{rec.part_number} ({rec.type_display_name})"]
+                        )
+                        item.setData(0, Qt.ItemDataRole.UserRole, tok)
+                        item.setSizeHint(0, QSize(0, 30))
+                        spec = rec.key_spec_text()
+                        item.setToolTip(
+                            0,
+                            f"{rec.part_number} — {rec.summary or rec.type_display_name}\n"
+                            f"Package: {rec.package or '—'} | {spec}\n"
+                            "Drag onto canvas or double-click to place.",
+                        )
+                        icon_cid = rec.component_type if rec.component_type in catalog else "resistor"
+                        item.setIcon(
+                            0,
+                            self.symbol_library.create_palette_icon(
+                                icon_cid, theme=self.theme, size=(40, 22)
+                            ),
+                        )
+                    self._part_search_group = grp
 
         if not needle and self._saved_expanded_states is not None:
             for i in range(self.tree.topLevelItemCount()):
