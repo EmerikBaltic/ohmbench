@@ -35,3 +35,12 @@ Thumbs.db
 src/circuitsim/resources/ngspice/
 src/circuitsim/resources/Spice64_dll/
 *.7z
+
+# Secrets, logs, certificates, and runtime scratch files
+.env
+.env.*
+*.log
+crash_out.txt
+*.pem
+*.key
+autosave_recovery.json

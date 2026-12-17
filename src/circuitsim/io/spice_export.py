@@ -47,6 +47,12 @@ from circuitsim.components import (
     ZenerDiode,
 )
 from circuitsim.engine.netlist import Circuit
+from circuitsim.engine.spice_security import (
+    sanitize_spice_comment,
+    sanitize_spice_identifier,
+    validate_spice_deck_lines,
+    validate_spice_subckt_text,
+)
 
 _SPICE_SCALE_TABLE: tuple[tuple[float, str], ...] = (
     (1e12, "T"),
@@ -185,9 +191,13 @@ def export_to_spice_netlist(
         node_map[raw_n] = mapped
 
     def n_str(raw_n: str) -> str:
-        return node_map.get(raw_n, "0" if raw_n in grounded else raw_n)
+        mapped = node_map.get(raw_n, "0" if raw_n in grounded else raw_n)
+        return "0" if mapped == "0" else sanitize_spice_identifier(mapped, fallback="N0")
 
-    lines: list[str] = [f"* {title}", "* Exported from Ohmbench"]
+    lines: list[str] = [
+        f"* {sanitize_spice_comment(title, fallback='Ohmbench Circuit')}",
+        "* Exported from Ohmbench",
+    ]
     model_cards: list[str] = []
     seen_models: set[str] = set()
     subckt_defs: dict[str, CustomChipDefinition] = {}
@@ -199,12 +209,13 @@ def export_to_spice_netlist(
                 continue
             if isinstance(comp, CustomChip):
                 if getattr(comp.definition, "backend", "ohmbench") == "spice_subckt":
-                    sub_name = (
+                    raw_sub = (
                         comp.definition.spice_subckt_name
                         or re.sub(r"[^A-Za-z0-9_]", "_", comp.chip_id or comp.definition.chip_id).upper()
                     )
                 else:
-                    sub_name = re.sub(r"[^A-Za-z0-9_]", "_", comp.chip_id or comp.definition.chip_id).upper()
+                    raw_sub = re.sub(r"[^A-Za-z0-9_]", "_", comp.chip_id or comp.definition.chip_id).upper()
+                sub_name = sanitize_spice_identifier(raw_sub, fallback="CHIP")
                 subckt_defs.setdefault(sub_name, comp.definition)
                 xname = _spice_card_name("X", comp.name)
                 pin_nodes = " ".join(resolve_node(n) for n in comp.nodes)
@@ -232,13 +243,14 @@ def export_to_spice_netlist(
                 out_lines.append(f"{cname} {resolve_node(comp.nodes[0])} {resolve_node(comp.nodes[1])} DC {format_spice_value(comp.dc_voltage)}")
             elif isinstance(comp, FunctionGenerator):
                 cname = _spice_card_name("V", comp.name)
+                safe_name = sanitize_spice_comment(comp.name, fallback="FG")
                 if not comp.output_enabled:
-                    out_lines.append(f"{cname} {resolve_node(comp.nodes[0])} {resolve_node(comp.nodes[1])} DC 0 ; {comp.name} OUTPUT OFF")
+                    out_lines.append(f"{cname} {resolve_node(comp.nodes[0])} {resolve_node(comp.nodes[1])} DC 0 ; {safe_name} OUTPUT OFF")
                 else:
                     out_lines.append(
                         f"{cname} {resolve_node(comp.nodes[0])} {resolve_node(comp.nodes[1])} "
                         f"SIN({format_spice_value(comp.dc_offset)} {format_spice_value(comp.amplitude)} {format_spice_value(comp.frequency)}) "
-                        f"; {comp.name} {comp.waveform.value} Zout={format_spice_value(comp.output_impedance)}Ohm"
+                        f"; {safe_name} {sanitize_spice_comment(comp.waveform.value)} Zout={format_spice_value(comp.output_impedance)}Ohm"
                     )
             elif isinstance(comp, ACVoltageSource):
                 cname = _spice_card_name("V", comp.name)
@@ -252,33 +264,38 @@ def export_to_spice_netlist(
             elif isinstance(comp, Switch):
                 r_eq = comp.r_on if comp.closed else comp.r_off
                 cname = _spice_card_name("R", f"SW_{comp.name}")
+                safe_name = sanitize_spice_comment(comp.name, fallback="SW")
                 out_lines.append(
-                    f"{cname} {resolve_node(comp.nodes[0])} {resolve_node(comp.nodes[1])} {format_spice_value(r_eq)} ; Switch {comp.name} ({'ON' if comp.closed else 'OFF'})"
+                    f"{cname} {resolve_node(comp.nodes[0])} {resolve_node(comp.nodes[1])} {format_spice_value(r_eq)} ; Switch {safe_name} ({'ON' if comp.closed else 'OFF'})"
                 )
             elif isinstance(comp, PushButton):
                 cname = _spice_card_name("R", f"PB_{comp.name}")
+                safe_name = sanitize_spice_comment(comp.name, fallback="PB")
                 out_lines.append(
-                    f"{cname} {resolve_node(comp.nodes[0])} {resolve_node(comp.nodes[1])} {format_spice_value(comp.effective_resistance)} ; PushButton {comp.name} {comp.contact_type} ({'CLOSED' if comp.is_closed else 'OPEN'})"
+                    f"{cname} {resolve_node(comp.nodes[0])} {resolve_node(comp.nodes[1])} {format_spice_value(comp.effective_resistance)} ; PushButton {safe_name} {sanitize_spice_comment(comp.contact_type)} ({'CLOSED' if comp.is_closed else 'OPEN'})"
                 )
             elif isinstance(comp, SPDTSwitch):
                 c_a = _spice_card_name("R", f"SWA_{comp.name}")
                 c_b = _spice_card_name("R", f"SWB_{comp.name}")
+                safe_name = sanitize_spice_comment(comp.name, fallback="SPDT")
                 out_lines.append(
-                    f"{c_a} {resolve_node(comp.node_com)} {resolve_node(comp.node_a)} {format_spice_value(comp.r_ab)} ; SPDT {comp.name} COM->A"
+                    f"{c_a} {resolve_node(comp.node_com)} {resolve_node(comp.node_a)} {format_spice_value(comp.r_ab)} ; SPDT {safe_name} COM->A"
                 )
                 out_lines.append(
-                    f"{c_b} {resolve_node(comp.node_com)} {resolve_node(comp.node_b)} {format_spice_value(comp.r_ac)} ; SPDT {comp.name} COM->B"
+                    f"{c_b} {resolve_node(comp.node_com)} {resolve_node(comp.node_b)} {format_spice_value(comp.r_ac)} ; SPDT {safe_name} COM->B"
                 )
             elif isinstance(comp, Fuse):
                 r_eq = comp.r_blown_ohm if comp.is_blown else comp.r_on_ohm
                 cname = _spice_card_name("R", f"F_{comp.name}")
+                safe_name = sanitize_spice_comment(comp.name, fallback="F")
                 out_lines.append(
-                    f"{cname} {resolve_node(comp.nodes[0])} {resolve_node(comp.nodes[1])} {format_spice_value(r_eq)} ; Fuse {comp.name} rating={format_spice_value(comp.rating_amps)}A"
+                    f"{cname} {resolve_node(comp.nodes[0])} {resolve_node(comp.nodes[1])} {format_spice_value(r_eq)} ; Fuse {safe_name} rating={format_spice_value(comp.rating_amps)}A"
                 )
             elif isinstance(comp, Lightbulb):
                 cname = _spice_card_name("R", f"LAMP_{comp.name}")
+                safe_name = sanitize_spice_comment(comp.name, fallback="LAMP")
                 out_lines.append(
-                    f"{cname} {resolve_node(comp.nodes[0])} {resolve_node(comp.nodes[1])} {format_spice_value(comp.r_hot)} ; Lightbulb {comp.name} ({comp.rated_power:g}W/{comp.rated_voltage:g}V)"
+                    f"{cname} {resolve_node(comp.nodes[0])} {resolve_node(comp.nodes[1])} {format_spice_value(comp.r_hot)} ; Lightbulb {safe_name} ({comp.rated_power:g}W/{comp.rated_voltage:g}V)"
                 )
             elif isinstance(comp, ZenerDiode):
                 dname = _spice_card_name("D", comp.name)
@@ -290,7 +307,7 @@ def export_to_spice_netlist(
             elif isinstance(comp, LED):
                 dname = _spice_card_name("D", comp.name)
                 mname = f"DLED_{re.sub(r'[^A-Za-z0-9_]', '_', comp.name)}"
-                out_lines.append(f"{dname} {resolve_node(comp.nodes[0])} {resolve_node(comp.nodes[1])} {mname} ; LED {comp.color_name}")
+                out_lines.append(f"{dname} {resolve_node(comp.nodes[0])} {resolve_node(comp.nodes[1])} {mname} ; LED {sanitize_spice_comment(comp.color_name)}")
                 if mname not in seen_models:
                     seen_models.add(mname)
                     model_cards.append(f".MODEL {mname} D(IS=1e-12 N=2.0)")
@@ -335,24 +352,24 @@ def export_to_spice_netlist(
                 out_lines.append(f"K{base} L{base}_P L{base}_S1 L{base}_S2 {comp.coupling_k:.6g}")
             elif isinstance(comp, Oscilloscope):
                 out_lines.append(
-                    f"* Oscilloscope {comp.name} CH1={resolve_node(comp.nodes[0])} CH2={resolve_node(comp.nodes[1])} "
+                    f"* Oscilloscope {sanitize_spice_comment(comp.name)} CH1={resolve_node(comp.nodes[0])} CH2={resolve_node(comp.nodes[1])} "
                     f"EXT_TRIG={resolve_node(comp.nodes[2])} GND={resolve_node(comp.nodes[3])} RIN={format_spice_value(comp.r_in)}"
                 )
             elif isinstance(comp, LogicProbe):
                 out_lines.append(
-                    f"* LogicProbe {comp.name} IN={resolve_node(comp.nodes[0])} family={comp.family} RIN={format_spice_value(comp.r_in)}"
+                    f"* LogicProbe {sanitize_spice_comment(comp.name)} IN={resolve_node(comp.nodes[0])} family={sanitize_spice_comment(comp.family)} RIN={format_spice_value(comp.r_in)}"
                 )
             elif isinstance(comp, (Voltmeter, Ammeter, RLCMeter)):
                 r_val = comp.r_in if isinstance(comp, RLCMeter) else comp.r_internal
                 out_lines.append(
-                    f"* {comp.__class__.__name__} {comp.name} ({resolve_node(comp.nodes[0])}, {resolve_node(comp.nodes[1])}) R={format_spice_value(r_val)}"
+                    f"* {comp.__class__.__name__} {sanitize_spice_comment(comp.name)} ({resolve_node(comp.nodes[0])}, {resolve_node(comp.nodes[1])}) R={format_spice_value(r_val)}"
                 )
             elif isinstance(comp, (OpAmp, Comparator, NE555, MCUBlock, DigitalSequentialBlock, LogicGate, SPDTRelay)):
                 pin_list = " ".join(resolve_node(n) for n in comp.nodes)
-                out_lines.append(f"* {comp.__class__.__name__} {comp.name} nodes=[{pin_list}]")
+                out_lines.append(f"* {comp.__class__.__name__} {sanitize_spice_comment(comp.name)} nodes=[{pin_list}]")
             else:
                 pin_list = " ".join(resolve_node(n) for n in comp.nodes)
-                out_lines.append(f"* {comp.component_type} {comp.name} nodes=[{pin_list}]")
+                out_lines.append(f"* {sanitize_spice_comment(comp.component_type)} {sanitize_spice_comment(comp.name)} nodes=[{pin_list}]")
         return out_lines
 
     lines.extend(_emit_comps(export_comps, n_str))
@@ -368,8 +385,12 @@ def export_to_spice_netlist(
             if getattr(defn, "backend", "ohmbench") == "spice_subckt" and str(
                 getattr(defn, "spice_subckt_text", "")
             ).strip():
+                validated_sub = validate_spice_subckt_text(
+                    str(defn.spice_subckt_text).strip(),
+                    context=f"Export .SUBCKT {sub_name}",
+                )
                 lines.append("*")
-                lines.extend(str(defn.spice_subckt_text).strip().splitlines())
+                lines.extend(validated_sub.splitlines())
                 continue
             sorted_pins = defn.sorted_pins()
             pin_formal = [
@@ -402,6 +423,7 @@ def export_to_spice_netlist(
         lines.append("*")
         lines.extend(model_cards)
     lines.append(".end")
+    lines = validate_spice_deck_lines(lines, context="Exported SPICE netlist")
     netlist_text = "\n".join(lines) + "\n"
 
     if output_path is not None:

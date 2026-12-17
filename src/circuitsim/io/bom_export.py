@@ -19,6 +19,7 @@ from circuitsim.components.sources import (
     WavVoltageSource,
 )
 from circuitsim.engine.stress import StressLevel, evaluate_component_stress
+from circuitsim.io.bom import sanitize_csv_cell
 
 
 _PACKAGE_BY_TYPE: dict[str, str] = {
@@ -215,11 +216,11 @@ def export_bom_csv(report: BOMReport, path: str | Path | None = None) -> str:
     for item in report.items:
         writer.writerow(
             [
-                item.component_type,
-                item.value,
-                item.package,
+                sanitize_csv_cell(item.component_type),
+                sanitize_csv_cell(item.value),
+                sanitize_csv_cell(item.package),
                 item.quantity,
-                ", ".join(item.designators),
+                sanitize_csv_cell(", ".join(item.designators)),
                 f"{item.unit_power_mw:.3f}",
                 f"{item.total_power_mw:.3f}",
                 f"{item.max_power_mw:.2f}",
@@ -252,10 +253,10 @@ def export_bom_csv_simple(
         writer.writerow(
             [
                 item.quantity,
-                ", ".join(item.designators),
-                item.component_type,
-                item.value,
-                rating_col,
+                sanitize_csv_cell(", ".join(item.designators)),
+                sanitize_csv_cell(item.component_type),
+                sanitize_csv_cell(item.value),
+                sanitize_csv_cell(rating_col),
             ]
         )
     text = buf.getvalue()

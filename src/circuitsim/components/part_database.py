@@ -343,10 +343,33 @@ class PartDatabase:
         self, records: Sequence[PartRecord], pack_name: str = "user_parts.json"
     ) -> Path:
         """Persist multiple `PartRecord` items cleanly in one JSON write and reload once."""
-        udir = self.user_dir
+        raw_pack = str(pack_name or "").strip()
+        if (
+            not raw_pack
+            or "\x00" in raw_pack
+            or "/" in raw_pack
+            or "\\" in raw_pack
+            or ".." in raw_pack
+            or ":" in raw_pack
+        ):
+            raise ValueError(f"Invalid part pack filename {pack_name!r}.")
+        stem = raw_pack[:-5] if raw_pack.lower().endswith(".json") else raw_pack
+        if not stem or stem in (".", ".."):
+            raise ValueError(f"Invalid part pack filename {pack_name!r}.")
+        reserved = {
+            "con", "prn", "aux", "nul",
+            *(f"com{i}" for i in range(1, 10)),
+            *(f"lpt{i}" for i in range(1, 10)),
+        }
+        if stem.lower().split(".", 1)[0] in reserved:
+            raise ValueError(f"Reserved Windows device name not allowed for part pack: {pack_name!r}.")
+
+        udir = self.user_dir.resolve()
         udir.mkdir(parents=True, exist_ok=True)
-        fname = pack_name if pack_name.endswith(".json") else f"{pack_name}.json"
-        target = udir / fname
+        fname = raw_pack if raw_pack.lower().endswith(".json") else f"{raw_pack}.json"
+        target = (udir / fname).resolve()
+        if not target.is_relative_to(udir):
+            raise ValueError(f"Part pack path escapes user parts directory: {pack_name!r}.")
 
         existing: list[PartRecord] = []
         if target.is_file():

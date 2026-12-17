@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 from dataclasses import dataclass
 import io
+import math
 import re
 from typing import Iterable, Sequence
 
@@ -204,6 +205,31 @@ def generate_bom(
     return rows
 
 
+_CSV_FORMULA_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@", "\t", "\r")
+
+
+def sanitize_csv_cell(value: object) -> str:
+    """Neutralize spreadsheet formula injection while preserving finite numeric values."""
+    if value is None:
+        return ""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    s = str(value)
+    if not s:
+        return s
+    stripped = s.lstrip(" ")
+    if stripped and stripped[0] in _CSV_FORMULA_PREFIXES:
+        if stripped[0] in ("+", "-") and "_" not in stripped:
+            try:
+                num = float(stripped)
+                if math.isfinite(num):
+                    return s
+            except ValueError:
+                pass
+        return f"'{s}"
+    return s
+
+
 def bom_to_csv(rows: Sequence[BOMRow]) -> str:
     """Serialize `BOMRow` items into an RFC 4180 CSV string."""
     buf = io.StringIO()
@@ -213,10 +239,10 @@ def bom_to_csv(rows: Sequence[BOMRow]) -> str:
         writer.writerow(
             [
                 row.quantity,
-                ", ".join(row.designators),
-                row.display_type,
-                row.value_summary,
-                row.part_number,
+                sanitize_csv_cell(", ".join(row.designators)),
+                sanitize_csv_cell(row.display_type),
+                sanitize_csv_cell(row.value_summary),
+                sanitize_csv_cell(row.part_number),
             ]
         )
     return buf.getvalue()

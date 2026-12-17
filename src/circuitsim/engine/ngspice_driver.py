@@ -14,6 +14,11 @@ from typing import Any, Sequence
 
 import numpy as np
 
+from circuitsim.engine.spice_security import (
+    validate_ngspice_command,
+    validate_spice_deck_lines,
+)
+
 
 class NgspiceError(RuntimeError):
     """Base error raised by the Ohmbench libngspice ctypes driver."""
@@ -130,12 +135,23 @@ def _resource_roots() -> list[Path]:
     return roots
 
 
+def _is_valid_library_file(p: Path) -> bool:
+    name_low = p.name.lower()
+    return p.is_file() and (
+        p.suffix.lower() in {".dll", ".so", ".dylib"} or ".so." in name_low
+    )
+
+
 def find_ngspice_library() -> Path | None:
     """Auto-discover `ngspice.dll` / `libngspice.so` / `libngspice.dylib` in priority order."""
     env_override = os.environ.get("OHMBENCH_NGSPICE_DLL", "").strip()
     if env_override:
         p = Path(env_override)
-        return p.resolve() if p.is_file() else None
+        # Reject relative paths so CWD/Downloads cannot hijack DLL loading.
+        if not p.is_absolute():
+            return None
+        resolved = p.resolve()
+        return resolved if _is_valid_library_file(resolved) else None
 
     rel_candidates: tuple[tuple[str, ...], ...] = (
         ("resources", "ngspice", "win64", "bin-dll", "ngspice.dll"),
@@ -174,6 +190,8 @@ def find_ngspice_library() -> Path | None:
                 for m in matches:
                     if m.is_file():
                         return m.resolve()
+        # Do NOT call ctypes.util.find_library on Windows (it searches CWD & PATH).
+        return None
 
     found_lib = ctypes.util.find_library("ngspice")
     if found_lib:
@@ -295,16 +313,20 @@ class NgspiceDriver:
                     "ngspice shared library (ngspice.dll / libngspice) could not be found."
                 )
 
+            self._library_path = self._library_path.resolve()
             dll_dir = self._library_path.parent
             if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
                 self._dll_dir_handles.append(os.add_dll_directory(str(dll_dir)))
                 base_win = dll_dir.parent
-                for extra_dir in (
+                candidate_dirs: list[Path] = [
                     base_win / "bin",
                     base_win / "lib" / "ngspice",
                     dll_dir / "lib" / "ngspice",
-                    Path(r"C:\Spice64\bin"),
-                ):
+                ]
+                spice64_root = Path(r"C:\Spice64")
+                if self._library_path.is_relative_to(spice64_root):
+                    candidate_dirs.append(spice64_root / "bin")
+                for extra_dir in candidate_dirs:
                     if extra_dir.is_dir():
                         self._dll_dir_handles.append(os.add_dll_directory(str(extra_dir)))
 
@@ -317,7 +339,12 @@ class NgspiceDriver:
                     break
 
             try:
-                lib = ctypes.CDLL(str(self._library_path))
+                if sys.platform == "win32":
+                    # LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR (0x100) | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS (0x1000)
+                    # excludes CWD from DLL dependency search while allowing os.add_dll_directory & dll_dir.
+                    lib = ctypes.CDLL(str(self._library_path), winmode=0x00001100)
+                else:
+                    lib = ctypes.CDLL(str(self._library_path))
             except OSError as exc:
                 missing_deps = [
                     dep
@@ -517,6 +544,12 @@ class NgspiceDriver:
         analyses: str | Sequence[str],
     ) -> NgspiceRunOutput:
         """Load a SPICE deck into ngspice, execute analysis command(s), and return vector arrays."""
+        validated_lines = validate_spice_deck_lines(netlist_lines, context="ngspice run_deck")
+        raw_cmds = [analyses] if isinstance(analyses, str) else list(analyses)
+        if not raw_cmds:
+            raw_cmds = ["op"]
+        cmds = [validate_ngspice_command(str(c)) for c in raw_cmds]
+
         with _NGSPICE_LOCK:
             self.ensure_initialized()
             assert self._lib is not None
@@ -530,7 +563,7 @@ class NgspiceDriver:
             self._stderr_lines.clear()
 
             # Load netlist
-            _encoded_keepalive, c_arr = _encode_netlist_lines(netlist_lines)
+            _encoded_keepalive, c_arr = _encode_netlist_lines(validated_lines)
             rc_circ = int(self._lib.ngSpice_Circ(c_arr))
 
             combined_circ_err = "\n".join(self._stderr_lines)
@@ -557,10 +590,6 @@ class NgspiceDriver:
                     stderr_lines=err_copy,
                     exit_status=exit_code,
                 )
-
-            cmds = [analyses] if isinstance(analyses, str) else list(analyses)
-            if not cmds:
-                cmds = ["op"]
 
             for cmd in cmds:
                 rc_cmd = self._command(str(cmd))

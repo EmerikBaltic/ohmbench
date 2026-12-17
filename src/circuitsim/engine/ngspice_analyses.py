@@ -1588,6 +1588,8 @@ def ac_result_to_analysis_result(
 
 def export_analysis_result_csv(result: AnalysisResult, path: str | Path) -> Path:
     """Write `AnalysisResult` traces + measurements to a well-structured UTF-8 CSV."""
+    from circuitsim.io.bom import sanitize_csv_cell
+
     dest = Path(path)
     dest.parent.mkdir(parents=True, exist_ok=True)
     traces = [t for t in result.traces if t.visible] or list(result.traces)
@@ -1599,19 +1601,20 @@ def export_analysis_result_csv(result: AnalysisResult, path: str | Path) -> Path
 
     with dest.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.writer(fh)
-        writer.writerow(["# Title", result.title])
-        writer.writerow(["# Analysis", result.analysis_type])
+        writer.writerow(["# Title", sanitize_csv_cell(result.title)])
+        writer.writerow(["# Analysis", sanitize_csv_cell(result.analysis_type)])
         for k, v in result.measurements.items():
-            writer.writerow([f"# {k}", v])
+            writer.writerow([sanitize_csv_cell(f"# {k}"), sanitize_csv_cell(v)])
 
         if not traces:
-            writer.writerow([result.x_label, result.y_label])
+            writer.writerow([sanitize_csv_cell(result.x_label), sanitize_csv_cell(result.y_label)])
             return dest
 
         if shared_x:
             x_hdr = f"{result.x_label} ({result.x_unit})".strip() if result.x_unit else result.x_label
-            headers = [x_hdr] + [
-                f"{t.label} ({t.unit_y})".strip() if t.unit_y else t.label for t in traces
+            headers = [sanitize_csv_cell(x_hdr)] + [
+                sanitize_csv_cell(f"{t.label} ({t.unit_y})".strip() if t.unit_y else t.label)
+                for t in traces
             ]
             writer.writerow(headers)
             x0 = traces[0].x
@@ -1623,7 +1626,12 @@ def export_analysis_result_csv(result: AnalysisResult, path: str | Path) -> Path
             for t in traces:
                 xu = f" ({t.unit_x or result.x_unit})" if (t.unit_x or result.x_unit) else ""
                 yu = f" ({t.unit_y or result.y_unit})" if (t.unit_y or result.y_unit) else ""
-                headers.extend([f"{t.label} X{xu}", f"{t.label} Y{yu}"])
+                headers.extend(
+                    [
+                        sanitize_csv_cell(f"{t.label} X{xu}"),
+                        sanitize_csv_cell(f"{t.label} Y{yu}"),
+                    ]
+                )
             writer.writerow(headers)
             max_len = max((len(t.x) for t in traces), default=0)
             for i in range(max_len):

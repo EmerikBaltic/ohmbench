@@ -142,7 +142,8 @@ def set_windows_app_user_model_id(app_id: str = APP_USER_MODEL_ID) -> bool:
     try:
         import ctypes
 
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+        shell32 = ctypes.WinDLL("shell32.dll", winmode=0x00000800)
+        shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
         return True
     except Exception:
         return False

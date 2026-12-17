@@ -351,6 +351,8 @@ def parse_engineering_expression(text: str | float | int) -> float:
     cleaned = text.strip()
     if not cleaned:
         raise ValueError(f"Couldn't read empty value. {_READABLE_HELP_HINT}")
+    if len(cleaned) > 512:
+        raise ValueError("Expression exceeds maximum length (512 characters).")
 
     # Fast path for plain scalar engineering values (including negative values)
     try:
@@ -394,6 +396,7 @@ def parse_engineering_expression(text: str | float | int) -> float:
         raise ValueError(f"Couldn't read empty value. {_READABLE_HELP_HINT}")
 
     pos = 0
+    _MAX_EXPR_DEPTH = 32
 
     def _peek() -> tuple[str, str] | None:
         return tokens[pos] if pos < len(tokens) else None
@@ -404,19 +407,21 @@ def parse_engineering_expression(text: str | float | int) -> float:
         pos += 1
         return tok
 
-    def _parse_expr() -> float:
-        val = _parse_term()
+    def _parse_expr(depth: int = 0) -> float:
+        if depth > _MAX_EXPR_DEPTH:
+            raise ValueError("Expression nesting depth exceeds maximum allowed limit.")
+        val = _parse_term(depth)
         while (tok := _peek()) is not None and tok[0] == "OP" and tok[1] in ("+", "-"):
             op = _consume()[1]
-            rhs = _parse_term()
+            rhs = _parse_term(depth)
             val = val + rhs if op == "+" else val - rhs
         return val
 
-    def _parse_term() -> float:
-        val = _parse_factor()
+    def _parse_term(depth: int) -> float:
+        val = _parse_factor(depth)
         while (tok := _peek()) is not None and tok[0] == "OP" and tok[1] in ("*", "/"):
             op = _consume()[1]
-            rhs = _parse_factor()
+            rhs = _parse_factor(depth)
             if op == "*":
                 val *= rhs
             else:
@@ -425,19 +430,21 @@ def parse_engineering_expression(text: str | float | int) -> float:
                 val /= rhs
         return val
 
-    def _parse_factor() -> float:
+    def _parse_factor(depth: int) -> float:
+        if depth > _MAX_EXPR_DEPTH:
+            raise ValueError("Expression nesting depth exceeds maximum allowed limit.")
         tok = _peek()
         if tok is None:
             raise ValueError(f"Unexpected end of expression {cleaned!r}.")
         if tok == ("OP", "+"):
             _consume()
-            return _parse_factor()
+            return _parse_factor(depth + 1)
         if tok == ("OP", "-"):
             _consume()
-            return -_parse_factor()
+            return -_parse_factor(depth + 1)
         if tok == ("OP", "("):
             _consume()
-            inner = _parse_expr()
+            inner = _parse_expr(depth + 1)
             end_tok = _peek()
             if end_tok != ("OP", ")"):
                 raise ValueError(f"Unmatched '(' in expression {cleaned!r}.")
@@ -448,7 +455,7 @@ def parse_engineering_expression(text: str | float | int) -> float:
             return parse_engineering_value(tok[1])
         raise ValueError(f"Unexpected token {tok[1]!r} in expression {cleaned!r}.")
 
-    result = _parse_expr()
+    result = _parse_expr(0)
     if pos != len(tokens):
         raise ValueError(f"Unexpected trailing token in expression {cleaned!r}.")
     if not math.isfinite(result):

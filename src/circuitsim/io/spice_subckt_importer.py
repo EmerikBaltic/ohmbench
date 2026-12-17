@@ -7,6 +7,10 @@ import re
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from circuitsim.components.custom_chip import ChipPinSpec, CustomChipDefinition
+from circuitsim.engine.spice_security import (
+    sanitize_spice_identifier,
+    validate_spice_subckt_text,
+)
 from circuitsim.io.spice_import import SpiceImportError, detect_encrypted_spice
 
 _SUBCKT_START_RE = re.compile(
@@ -332,10 +336,15 @@ def parse_spice_subcircuits(text: str) -> List[ParsedSpiceSubckt]:
             top_models=top_models,
             top_params=top_params,
         )
+        safe_name = sanitize_spice_identifier(name, fallback="SUBCKT")
+        bundled_text = validate_spice_subckt_text(
+            bundled_text,
+            context=f".SUBCKT {safe_name}",
+        )
         pkg = "custom" if len(pins) <= 3 or len(pins) % 2 == 1 else "dip"
         parsed.append(
             ParsedSpiceSubckt(
-                name=name,
+                name=safe_name,
                 pins=list(pins),
                 pin_descriptions=pin_descs,
                 body_text=bundled_text,

@@ -476,7 +476,7 @@ def sync_native_window_title_bar(widget: Any, is_dark: bool) -> None:
         hwnd = int(widget.winId())
         if hwnd <= 0:
             return
-        dwmapi = ctypes.windll.dwmapi  # type: ignore[attr-defined]
+        dwmapi = ctypes.WinDLL("dwmapi.dll", winmode=0x00000800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
         val = c_int(1 if is_dark else 0)
         # DWMWA_USE_IMMERSIVE_DARK_MODE (20 on Win11/20H1+, 19 on older Win10)
         for attr in (20, 19):

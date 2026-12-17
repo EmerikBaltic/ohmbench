@@ -10,7 +10,11 @@ import sys
 import tempfile
 from typing import Any
 
-from circuitsim.components.custom_chip import CustomChipDefinition, slugify_chip_id
+from circuitsim.components.custom_chip import (
+    CustomChipDefinition,
+    WINDOWS_RESERVED_DEVICE_NAMES,
+    slugify_chip_id,
+)
 
 CHIP_FILE_SUFFIX: str = ".ohmchip.json"
 
@@ -65,6 +69,26 @@ def _atomic_write_json(target: Path, payload: dict[str, Any]) -> None:
                 os.remove(tmp_name)
             except OSError:
                 pass
+
+
+def _validate_raw_chip_id(chip_id: str) -> None:
+    raw = str(chip_id or "").strip()
+    if not raw:
+        raise ValueError("Chip ID cannot be empty.")
+    if "\x00" in raw or "/" in raw or "\\" in raw or ".." in raw or ":" in raw:
+        raise ValueError(f"Unsafe chip ID {chip_id!r}: path traversal or separator characters are forbidden.")
+    stem = raw.lower().split(".", 1)[0]
+    if stem in WINDOWS_RESERVED_DEVICE_NAMES:
+        raise ValueError(f"Unsafe chip ID {chip_id!r}: reserved device name is forbidden.")
+
+
+def _safe_chip_path(user_dir: Path, chip_id: str) -> Path:
+    _validate_raw_chip_id(chip_id)
+    base_resolved = user_dir.resolve()
+    target = (base_resolved / f"{chip_id}{CHIP_FILE_SUFFIX}").resolve()
+    if not target.is_relative_to(base_resolved):
+        raise ValueError(f"Chip path escapes user library directory: {chip_id!r}")
+    return target
 
 
 class CustomChipLibrary:
@@ -134,20 +158,27 @@ class CustomChipLibrary:
         """Persist `definition` into `user_dir/<chip_id>.ohmchip.json`."""
         stored = copy.deepcopy(definition)
         stored.is_builtin = False
+        if stored.chip_id and str(stored.chip_id).strip():
+            _validate_raw_chip_id(stored.chip_id)
         safe_id = slugify_chip_id(stored.chip_id or stored.name)
         stored.chip_id = safe_id
-        target = self.user_dir / f"{safe_id}{CHIP_FILE_SUFFIX}"
+        target = _safe_chip_path(self.user_dir, safe_id)
         _atomic_write_json(target, stored.to_dict(include_builtin_flag=False))
         self.reload()
         return target
 
     def delete_user_chip(self, chip_id: str) -> bool:
         """Remove a user chip JSON file; never deletes built-in showcase chips."""
+        _validate_raw_chip_id(chip_id)
         key = slugify_chip_id(chip_id)
+        expected_target = _safe_chip_path(self.user_dir, key)
         path = self._user_paths.get(key)
         if path is None or not path.exists():
             return False
-        path.unlink()
+        resolved_path = path.resolve()
+        if not resolved_path.is_relative_to(self.user_dir.resolve()) or resolved_path != expected_target:
+            raise ValueError(f"Refusing to delete chip path outside user directory: {path}")
+        resolved_path.unlink()
         self.reload()
         return True
 

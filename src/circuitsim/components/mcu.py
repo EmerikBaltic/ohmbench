@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import copy
 import math
-from types import CodeType
+from types import CodeType, MappingProxyType
 from typing import Any, Callable, Mapping
 
 from circuitsim.components.base import Component
@@ -26,12 +27,270 @@ DEFAULT_STARTER_CODE: str = (
 )
 
 
+class MCUCodeSecurityError(ValueError):
+    """Raised when MCU Python firmware violates sandbox security rules."""
+
+
+_MAX_MCU_CODE_CHARS: int = 65_536
+_MAX_RANGE_LEN: int = 10_000
+_MAX_POW_EXP: float = 1_000.0
+
+_FORBIDDEN_MCU_NAMES: frozenset[str] = frozenset(
+    {
+        "eval",
+        "exec",
+        "compile",
+        "open",
+        "getattr",
+        "setattr",
+        "delattr",
+        "globals",
+        "locals",
+        "vars",
+        "dir",
+        "type",
+        "object",
+        "super",
+        "input",
+        "breakpoint",
+        "help",
+        "memoryview",
+    }
+)
+
+_ALLOWED_MCU_AST_NODES: tuple[type[ast.AST], ...] = (
+    ast.Module,
+    ast.Expr,
+    ast.Assign,
+    ast.AugAssign,
+    ast.AnnAssign,
+    ast.If,
+    ast.For,
+    ast.While,
+    ast.Break,
+    ast.Continue,
+    ast.Pass,
+    ast.FunctionDef,
+    ast.Return,
+    ast.Lambda,
+    ast.arguments,
+    ast.arg,
+    ast.ListComp,
+    ast.SetComp,
+    ast.DictComp,
+    ast.GeneratorExp,
+    ast.comprehension,
+    ast.IfExp,
+    ast.BinOp,
+    ast.UnaryOp,
+    ast.BoolOp,
+    ast.Compare,
+    ast.Call,
+    ast.Attribute,
+    ast.Subscript,
+    ast.Slice,
+    ast.Name,
+    ast.Constant,
+    ast.List,
+    ast.Tuple,
+    ast.Set,
+    ast.Dict,
+    ast.JoinedStr,
+    ast.FormattedValue,
+    ast.NamedExpr,
+    ast.Add,
+    ast.Sub,
+    ast.Mult,
+    ast.Div,
+    ast.FloorDiv,
+    ast.Mod,
+    ast.Pow,
+    ast.LShift,
+    ast.RShift,
+    ast.BitOr,
+    ast.BitXor,
+    ast.BitAnd,
+    ast.UAdd,
+    ast.USub,
+    ast.Not,
+    ast.Invert,
+    ast.And,
+    ast.Or,
+    ast.Eq,
+    ast.NotEq,
+    ast.Lt,
+    ast.LtE,
+    ast.Gt,
+    ast.GtE,
+    ast.Is,
+    ast.IsNot,
+    ast.In,
+    ast.NotIn,
+    ast.Load,
+    ast.Store,
+    ast.keyword,
+)
+
+
+def _safe_pow(base: Any, exp: Any, mod: Any = None) -> Any:
+    if isinstance(exp, (int, float)) and abs(float(exp)) > _MAX_POW_EXP:
+        raise ValueError(f"Exponent {exp!r} exceeds MCU sandbox limit.")
+    if isinstance(base, (int, float)) and abs(float(base)) > 1e12 and isinstance(exp, (int, float)) and abs(float(exp)) > 4:
+        raise ValueError("Power operand exceeds MCU sandbox limit.")
+    if mod is None:
+        return pow(base, exp)
+    return pow(base, exp, mod)
+
+
+def _safe_range(*args: int) -> range:
+    r = range(*args)
+    if len(r) > _MAX_RANGE_LEN:
+        raise ValueError(f"range() length {len(r)} exceeds MCU sandbox limit ({_MAX_RANGE_LEN}).")
+    return r
+
+
+_SAFE_MCU_BUILTINS: MappingProxyType[str, Any] = MappingProxyType(
+    {
+        "abs": abs,
+        "all": all,
+        "any": any,
+        "bool": bool,
+        "dict": dict,
+        "enumerate": enumerate,
+        "float": float,
+        "int": int,
+        "len": len,
+        "list": list,
+        "max": max,
+        "min": min,
+        "pow": _safe_pow,
+        "range": _safe_range,
+        "round": round,
+        "set": set,
+        "sorted": sorted,
+        "str": str,
+        "sum": sum,
+        "tuple": tuple,
+        "zip": zip,
+    }
+)
+
+
+class _SafeMathProxy:
+    """Read-only proxy exposing only public numeric/math symbols without module metadata."""
+
+    __slots__ = ()
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        val = getattr(math, name)
+        if not (isinstance(val, (int, float)) or callable(val)):
+            raise AttributeError(name)
+        return val
+
+    def __repr__(self) -> str:
+        return "<mcu.math>"
+
+
+_SAFE_MATH_PROXY = _SafeMathProxy()
+
+
+class _SafeMCUProxy:
+    """Restricted public API facade passed as `mcu` inside firmware scripts."""
+
+    __slots__ = ("_mcu",)
+
+    def __init__(self, mcu: MCUBlock) -> None:
+        object.__setattr__(self, "_mcu", mcu)
+
+    @property
+    def v_cc(self) -> float:
+        return float(self._mcu.v_cc)
+
+    @property
+    def v_low(self) -> float:
+        return float(self._mcu.v_low)
+
+    @property
+    def user_state(self) -> dict[str, Any]:
+        return self._mcu.user_state
+
+    def adc_read(
+        self, pin: str = "A0", *, v_ref: float | None = None, bits: int | None = None
+    ) -> int:
+        return self._mcu.adc_read(pin, v_ref=v_ref, bits=bits)
+
+    def read_adc(
+        self, pin: str = "A0", *, v_ref: float | None = None, bits: int | None = None
+    ) -> int:
+        return self._mcu.read_adc(pin, v_ref=v_ref, bits=bits)
+
+    def read_voltage(self, pin: str = "A0") -> float:
+        return self._mcu.read_voltage(pin)
+
+    def digital_read(self, pin: str) -> bool:
+        return self._mcu.digital_read(pin)
+
+    def digital_write(self, pin: str, level: bool | float) -> None:
+        self._mcu.digital_write(pin, level)
+
+    def set_pin_mode(self, pin: str, mode: str) -> None:
+        self._mcu.set_pin_mode(pin, mode)
+
+    def get_pin_mode(self, pin: str) -> str:
+        return str(self._mcu._pin_modes.get(pin, "INPUT"))
+
+    def get_pin_states(self) -> list[tuple[str, str, float, str]]:
+        return self._mcu.get_pin_states()
+
+    def log(self, message: Any) -> str:
+        return self._mcu.log(message)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        raise AttributeError(f"Cannot set attribute {name!r} on sandboxed mcu proxy.")
+
+    def __repr__(self) -> str:
+        return f"<MCU {self._mcu.name}>"
+
+
+def _validate_mcu_firmware_ast(tree: ast.AST) -> None:
+    """Enforce a strict Python AST subset safe for untrusted MCU firmware."""
+    for node in ast.walk(tree):
+        if not isinstance(node, _ALLOWED_MCU_AST_NODES):
+            raise MCUCodeSecurityError(
+                f"Disallowed Python syntax in MCU firmware: {type(node).__name__}"
+            )
+        if isinstance(node, ast.Attribute):
+            if node.attr.startswith("_") or node.attr in {"format", "format_map"}:
+                raise MCUCodeSecurityError(
+                    f"Disallowed attribute access in MCU firmware: {node.attr!r}"
+                )
+        elif isinstance(node, ast.Name):
+            if node.id.startswith("__") or node.id in _FORBIDDEN_MCU_NAMES:
+                raise MCUCodeSecurityError(
+                    f"Disallowed identifier in MCU firmware: {node.id!r}"
+                )
+        elif isinstance(node, ast.FunctionDef) and node.name.startswith("_"):
+            raise MCUCodeSecurityError(
+                f"Disallowed private function name in MCU firmware: {node.name!r}"
+            )
+
+
 def compile_firmware_code(code: str) -> CodeType | None:
-    """Compile Python firmware script cleanly; raise `SyntaxError` on syntax defects."""
+    """Validate and compile sandboxed MCU firmware script; raise SyntaxError or MCUCodeSecurityError."""
     src = str(code or "")
+    if "\x00" in src:
+        raise MCUCodeSecurityError("NUL byte is not allowed in MCU firmware.")
+    if len(src) > _MAX_MCU_CODE_CHARS:
+        raise MCUCodeSecurityError(
+            f"MCU firmware exceeds maximum length ({_MAX_MCU_CODE_CHARS} chars)."
+        )
     if not src.strip():
         return None
-    return compile(src, "<mcu_firmware>", "exec")
+    tree = ast.parse(src, filename="<mcu_firmware>", mode="exec")
+    _validate_mcu_firmware_ast(tree)
+    return compile(tree, "<mcu_firmware>", "exec")
 
 
 class MCUBlock(Component):
@@ -153,6 +412,8 @@ class MCUBlock(Component):
                 self._compiled_code = compile_firmware_code(self._code)
             except SyntaxError as exc:
                 self._code_error = f"SyntaxError: line {exc.lineno}: {exc.msg}"
+            except MCUCodeSecurityError as exc:
+                self._code_error = f"SecurityError: {exc}"
 
     def __deepcopy__(self, memo: dict[int, Any]) -> MCUBlock:
         cls = self.__class__
@@ -333,10 +594,11 @@ class MCUBlock(Component):
                         self._output_drives[pin] = self._coerce_drive_voltage(val)
         elif self._compiled_code is not None:
             ns: dict[str, Any] = {
-                "mcu": self,
+                "__builtins__": dict(_SAFE_MCU_BUILTINS),
+                "mcu": _SafeMCUProxy(self),
                 "t": float(sim_time),
                 "dt": float(dt),
-                "math": math,
+                "math": _SAFE_MATH_PROXY,
             }
             try:
                 exec(self._compiled_code, ns, ns)

@@ -45,6 +45,12 @@ from circuitsim.engine.ac_analysis import ACAnalysisResult, _select_ac_source
 from circuitsim.engine.errors import CircuitError
 from circuitsim.engine.netlist import Circuit
 from circuitsim.engine.ngspice_driver import get_ngspice_driver
+from circuitsim.engine.spice_security import (
+    sanitize_spice_comment,
+    sanitize_spice_identifier,
+    validate_spice_deck_lines,
+    validate_spice_subckt_text,
+)
 from circuitsim.engine.solver import SolveResult, TransientResult
 from circuitsim.engine.subcircuit_flattener import (
     flatten_circuit_for_simulation,
@@ -294,12 +300,17 @@ def compile_circuit_to_ngspice(
                 raise CircuitError(
                     f"Custom chip '{comp.name}' was not flattened cleanly before netlist compilation."
                 )
-            sub_name = str(defn.spice_subckt_name or defn.name or defn.chip_id).strip()
-            sub_text = str(defn.spice_subckt_text or "").strip()
-            if not sub_name or not sub_text:
+            raw_sub_name = str(defn.spice_subckt_name or defn.name or defn.chip_id).strip()
+            sub_name = sanitize_spice_identifier(raw_sub_name, fallback="")
+            raw_sub_text = str(defn.spice_subckt_text or "").strip()
+            if not sub_name or not raw_sub_text:
                 raise CircuitError(
                     f"SPICE custom chip '{comp.name}' is missing its .SUBCKT definition text."
                 )
+            sub_text = validate_spice_subckt_text(
+                raw_sub_text,
+                context=f"Custom chip '{sanitize_spice_comment(comp.name)}' ({sub_name})",
+            )
             sub_key = sub_name.lower()
             if sub_key not in subckt_blocks:
                 subckt_blocks[sub_key] = sub_text
@@ -676,7 +687,7 @@ def compile_circuit_to_ngspice(
             body_lines.append(f"{rout_n} {n_int} {nout} {_fmt_num(comp.r_out)}")
             continue
 
-    lines: list[str] = [f"* {title}"]
+    lines: list[str] = [f"* {sanitize_spice_comment(title, fallback='Ohmbench Simulation Deck')}"]
     lines.append(".OPTIONS RELTOL=1e-3 ABSTOL=1e-12 VNTOL=1e-6 GMIN=1e-12 ITL1=300 ITL4=100")
     lines.extend(body_lines)
     if model_defs:
@@ -685,6 +696,7 @@ def compile_circuit_to_ngspice(
         for sub_txt in subckt_blocks.values():
             lines.extend(sub_txt.replace("\r\n", "\n").replace("\r", "\n").splitlines())
     lines.append(".end")
+    lines = validate_spice_deck_lines(lines, context="Compiled SPICE netlist")
 
     spice_to_ohm_nodes = {k: tuple(v) for k, v in spice_to_ohm_lists.items()}
     spice_to_ohm_node = {k: v[0] for k, v in spice_to_ohm_nodes.items() if v}

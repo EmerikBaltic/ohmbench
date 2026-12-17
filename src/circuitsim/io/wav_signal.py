@@ -67,6 +67,10 @@ def _decode_pcm_frames(
     return mono
 
 
+MAX_WAV_FRAMES: int = 50_000_000
+MAX_WAV_BYTES: int = 200 * 1024 * 1024
+
+
 def load_wav_samples(
     path: str | os.PathLike[str],
     *,
@@ -89,6 +93,14 @@ def load_wav_samples(
             raise ValueError(f"Invalid WAV sample rate {framerate}.")
         if not (0 <= channel < n_channels):
             raise ValueError(f"Requested channel {channel} out of range [0, {n_channels - 1}].")
+        if n_frames < 0 or n_frames > MAX_WAV_FRAMES:
+            raise ValueError(
+                f"WAV file frame count ({n_frames}) exceeds maximum supported size ({MAX_WAV_FRAMES})."
+            )
+        if n_channels <= 0 or sampwidth <= 0 or (n_frames * n_channels * sampwidth) > MAX_WAV_BYTES:
+            raise ValueError(
+                f"WAV file byte size exceeds maximum supported limit ({MAX_WAV_BYTES} bytes)."
+            )
         raw = wf.readframes(n_frames)
 
     mono = _decode_pcm_frames(raw, sampwidth=sampwidth, n_channels=n_channels, channel=channel)

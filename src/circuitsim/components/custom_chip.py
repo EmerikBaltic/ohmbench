@@ -12,12 +12,27 @@ from circuitsim.components.chip_pin import VALID_CHIP_PIN_SIDES
 
 _CHIP_SLUG_RE = re.compile(r"[^a-z0-9_]+")
 VALID_PACKAGE_STYLES: tuple[str, ...] = ("dip", "custom")
+WINDOWS_RESERVED_DEVICE_NAMES: frozenset[str] = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
 
 
 def slugify_chip_id(text: str) -> str:
     """Convert any human chip name into a safe lowercase identifier."""
     slug = _CHIP_SLUG_RE.sub("_", str(text or "").strip().lower()).strip("_")
-    return slug or "custom_chip"
+    if not slug:
+        return "custom_chip"
+    stem = slug.split(".", 1)[0]
+    if stem in WINDOWS_RESERVED_DEVICE_NAMES:
+        return f"chip_{slug}"
+    return slug
 
 
 @dataclass(frozen=True)
