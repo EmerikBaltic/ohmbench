@@ -264,6 +264,7 @@ class WorkbenchInspectorWidget(QWidget):
         self._populating_params: bool = False
         self._param_defs_by_key: dict[str, ComponentParameter] = {}
         self._current_item: ComponentItem | None = None
+        self._last_accent_key: tuple[object, ...] | None = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
@@ -685,7 +686,10 @@ class WorkbenchInspectorWidget(QWidget):
         else:
             h_txt = "No problems found"
         self.health_btn.setText(h_txt)
-        self._refresh_dynamic_accents()
+        accent_key = (self._theme, self._sim_role, self._health_err_count > 0, self._health_warn_count > 0)
+        if accent_key != self._last_accent_key:
+            self._last_accent_key = accent_key
+            self._refresh_dynamic_accents()
 
     def _populate_parameters_table(self, item: ComponentItem) -> None:
         comp = item.component
@@ -966,8 +970,50 @@ class WorkbenchInspectorWidget(QWidget):
         else:
             self.alert_card.hide()
 
+    def update_component_live_telemetry(
+        self,
+        item: ComponentItem,
+        *,
+        v_text: str,
+        i_text: str,
+        p_text: str,
+        extra_notes: list[str],
+        value_summary: str = "",
+    ) -> bool:
+        """Fast live-telemetry refresh when the selected component and topology haven't changed."""
+        if self._current_item is not item or self.stack.currentWidget() is not self.component_page:
+            return False
+        comp = item.component
+        self.val_v.setText(v_text)
+        self.val_i.setText(i_text)
+        self.val_p.setText(p_text)
+        if value_summary and hasattr(self, "gen_model_val"):
+            model_txt = str(getattr(comp, "model_name", "") or "").strip() or value_summary
+            if comp.component_type != "custom_chip":
+                self.gen_model_val.setText(model_txt)
+        if extra_notes:
+            notes_txt = "\n".join(extra_notes)
+            if self.notes_label.text() != notes_txt:
+                self.notes_label.setText(notes_txt)
+            if self.notes_label.isHidden():
+                self.notes_label.show()
+        elif not self.notes_label.isHidden():
+            self.notes_label.clear()
+            self.notes_label.hide()
+
+        if comp.component_type == "custom_chip" and hasattr(comp, "pin_voltage_rows"):
+            rows = comp.pin_voltage_rows()  # type: ignore[attr-defined]
+            if self.chip_pin_table.rowCount() == len(rows):
+                for r_idx, (_pnum, _pname, pvolt) in enumerate(rows):
+                    v_str = "--" if pvolt is None else f"{float(pvolt):.3g} V"
+                    cell = self.chip_pin_table.item(r_idx, 2)
+                    if cell is not None and cell.text() != v_str:
+                        cell.setText(v_str)
+        return True
+
     def set_theme(self, theme: ThemeMode | str) -> None:
         self._theme = resolve_theme_mode(theme)
+        self._last_accent_key = None
         tp = get_theme_palette(self._theme)
         muted = tp.ui_text_muted
         text_fg = tp.ui_text

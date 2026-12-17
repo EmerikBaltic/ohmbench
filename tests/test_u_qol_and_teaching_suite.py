@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
+import time
 import pytest
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtWidgets import QApplication, QPushButton, QToolButton
@@ -553,6 +555,135 @@ def test_u4_command_palette_bom_svg_export_and_autosave(tmp_path: Path, qapp: QA
         assert len(win.circuit_scene.placed_items) == 4
         assert has_autosave_snapshot(user_dir=autosave_dir) is False
         clear_autosave_snapshot(user_dir=autosave_dir)
+    finally:
+        win.stop_simulation(wait=True)
+        win.circuit_scene.undo_stack.setClean()
+        win.close()
+        _pump(qapp, 4)
+
+
+def test_u6_series_current_source_inductor_open_switch_no_freeze(qapp: QApplication) -> None:
+    """U6: Stiff I1(1mA)+GND+L1(50mH)+SW1+C1(470uF) must never recurse infinitely or freeze GUI on edit/toggle/flip/stop."""
+    from circuitsim.components.capacitor import Capacitor
+    from circuitsim.components.ground import Ground
+    from circuitsim.components.inductor import Inductor
+    from circuitsim.components.sources import DCCurrentSource
+    from circuitsim.components.switch import Switch
+    from circuitsim.engine.netlist import Circuit
+
+    t_start = time.perf_counter()
+
+    # 1. Direct Qt-free solver stress check (previously caused RecursionError via LU arc chatter)
+    circ = Circuit()
+    circ.add(DCCurrentSource("I1", "n1", "0", 1e-3))
+    circ.add(Inductor("L1", "n1", "n2", inductance=50e-3))
+    circ.add(Switch("SW1", "n2", "n3", closed=False))
+    circ.add(Capacitor("C1", "n3", "0", capacitance=470e-6))
+    circ.add(Ground("GND", "0"))
+    solver = MNASolver(circ)
+    solver.solve_dc()
+    for _ in range(50):
+        res = solver.step_transient(1e-4)
+        for v in res.node_voltages.values():
+            assert math.isfinite(v)
+    assert time.perf_counter() - t_start < 1.0
+
+    # 2. Full MainWindow + background QThread worker live edit / toggle / flip / stop check
+    win = MainWindow(initial_theme=ThemeMode.DARK)
+    received_frames = []
+    win.sim_controller.frame_ready.connect(received_frames.append)
+    try:
+        win.resize(1280, 800)
+        win.show()
+        _pump(qapp, 4)
+
+        scene = win.circuit_scene
+        i1_item = scene.place_new_component("dc_current", QPointF(0.0, 120.0))
+        gnd_item = scene.place_new_component("ground", QPointF(0.0, 240.0))
+        l1_item = scene.place_new_component("inductor", QPointF(160.0, 40.0))
+        sw1_item = scene.place_new_component("switch", QPointF(320.0, 40.0))
+        c1_item = scene.place_new_component("capacitor", QPointF(440.0, 120.0), rotation_deg=90)
+        assert all(x is not None for x in (i1_item, gnd_item, l1_item, sw1_item, c1_item))
+
+        i1_item.component.set_parameter_value("dc_current", 1e-3)
+        l1_item.component.set_parameter_value("inductance", 50e-3)
+        c1_item.component.set_parameter_value("capacitance", 470e-6)
+
+        i1_pts = list(i1_item.terminal_scene_positions_px().values())
+        gnd_pt = list(gnd_item.terminal_scene_positions_px().values())[0]
+        l1_pts = list(l1_item.terminal_scene_positions_px().values())
+        sw1_pts = list(sw1_item.terminal_scene_positions_px().values())
+        c1_pts = list(c1_item.terminal_scene_positions_px().values())
+
+        scene.add_wire([(float(i1_pts[0][0]), float(i1_pts[0][1])), (float(l1_pts[0][0]), float(l1_pts[0][1]))])
+        scene.add_wire([(float(l1_pts[1][0]), float(l1_pts[1][1])), (float(sw1_pts[0][0]), float(sw1_pts[0][1]))])
+        scene.add_wire([(float(sw1_pts[1][0]), float(sw1_pts[1][1])), (float(c1_pts[0][0]), float(c1_pts[0][1]))])
+        scene.add_wire([(float(c1_pts[1][0]), float(c1_pts[1][1])), (float(gnd_pt[0]), float(gnd_pt[1]))])
+        scene.add_wire([(float(i1_pts[1][0]), float(i1_pts[1][1])), (float(gnd_pt[0]), float(gnd_pt[1]))])
+        _pump(qapp, 4)
+
+        win.start_simulation()
+        for _ in range(6):
+            time.sleep(0.02)
+            qapp.processEvents()
+            assert time.perf_counter() - t_start < 10.0
+
+        # Live parameter change while running
+        win.sim_controller.update_component_parameter(i1_item.component.name, "dc_current", 1e-3)
+        for _ in range(4):
+            time.sleep(0.015)
+            qapp.processEvents()
+
+        # Live switch toggles while running
+        win.sim_controller.toggle_switch(sw1_item.component.name)
+        for _ in range(4):
+            time.sleep(0.015)
+            qapp.processEvents()
+        win.sim_controller.toggle_switch(sw1_item.component.name)
+        for _ in range(4):
+            time.sleep(0.015)
+            qapp.processEvents()
+
+        # Live Flip while running
+        scene.clearSelection()
+        i1_item.setSelected(True)
+        win._flip_selected()
+        for _ in range(4):
+            time.sleep(0.015)
+            qapp.processEvents()
+
+        assert received_frames
+        for frame in received_frames:
+            for v in frame.node_voltages.values():
+                assert math.isfinite(v)
+
+        t_stop0 = time.perf_counter()
+        win.sim_controller.stop(wait=True)
+        stop_elapsed = time.perf_counter() - t_stop0
+        assert stop_elapsed < 1.0
+        assert time.perf_counter() - t_start < 10.0
+    finally:
+        win.stop_simulation(wait=True)
+        win.circuit_scene.undo_stack.setClean()
+        win.close()
+        _pump(qapp, 4)
+
+
+def test_u6_speed_label_does_not_overlap_speed_combo(qapp: QApplication) -> None:
+    """U6: Toolbar 'Speed' label must render unclipped and strictly to the left of speed_combo."""
+    win = MainWindow(initial_theme=ThemeMode.DARK)
+    try:
+        for w, h in ((1024, 768), (1280, 800)):
+            win.resize(w, h)
+            win.show()
+            _pump(qapp, 6)
+
+            assert win._speed_lbl.isVisible()
+            assert win.speed_combo.isVisible()
+            assert win.speed_combo.width() >= 128
+            text_w = win._speed_lbl.fontMetrics().horizontalAdvance("Speed")
+            assert win._speed_lbl.width() >= text_w
+            assert win._speed_lbl.geometry().right() < win.speed_combo.geometry().left()
     finally:
         win.stop_simulation(wait=True)
         win.circuit_scene.undo_stack.setClean()

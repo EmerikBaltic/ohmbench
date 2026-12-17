@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 import math
+import threading
 import time
 from typing import Any
 import numpy as np
@@ -48,6 +49,10 @@ from circuitsim.dialogs.value_parser import format_engineering_value
 from circuitsim.engine.errors import CircuitError, CircuitWarning, SingularMatrixError
 from circuitsim.engine.netlist import Circuit
 from circuitsim.engine.subcircuit_flattener import sync_custom_chip_telemetry
+
+
+class SolverCancelledError(Exception):
+    """Raised internally when a live solve is cancelled cooperatively."""
 
 _TAG_RESISTOR = 0
 _TAG_LIGHTBULB = 1
@@ -228,6 +233,7 @@ class MNASolver:
         self._be_steps_remaining: int = 1
         self._startup_perturbation_applied: bool = False
         self._auto_regularized_warnings: list[CircuitWarning] = []
+        self._cancel_event: threading.Event | None = None
 
         # Cached MNA system state
         self.use_lu_cache: bool = True
@@ -269,6 +275,15 @@ class MNASolver:
         self._bucket_relays: tuple[SPDTRelay, ...] = ()
         self._bucket_sequential: tuple[DigitalSequentialBlock, ...] = ()
         self._bucket_oscilloscopes: tuple[Oscilloscope, ...] = ()
+
+    def _check_cancelled(self, cancel_event: threading.Event | None) -> None:
+        ev = cancel_event if cancel_event is not None else self._cancel_event
+        if ev is not None and ev.is_set():
+            raise SolverCancelledError("Simulation solve cancelled.")
+
+    @staticmethod
+    def _deadline_exceeded(deadline_mono: float | None) -> bool:
+        return deadline_mono is not None and time.perf_counter() >= deadline_mono
 
     def invalidate_lu_cache(self) -> None:
         """Invalidate the fast linear LU cache plan without resetting solver time."""
@@ -686,6 +701,7 @@ class MNASolver:
         switch_opened: bool,
         use_be_on_switch: bool,
         compute_cond: bool,
+        _allow_arc_recheck: bool = True,
     ) -> SolveResult:
         """Execute one fixed-`dt` linear transient step reusing precomputed LU factors."""
         rhs_buf = plan.rhs_buf
@@ -752,10 +768,10 @@ class MNASolver:
         for node, n_idx in plan.non_gnd_pairs:
             node_voltages[node] = float(sol[n_idx])
 
-        # Switch arc ignition / extinction safety check
+        # Switch arc ignition / extinction safety check (at most once per step)
         arc_ignited_switches: list[str] = []
         arc_state_changed = False
-        if plan.sw_entries:
+        if plan.sw_entries and _allow_arc_recheck:
             for comp, ia, ib, _has_dyn in plan.sw_entries:
                 if not comp.closed:
                     v_sw = (0.0 if ia is None else float(sol[ia])) - (0.0 if ib is None else float(sol[ib]))
@@ -782,6 +798,7 @@ class MNASolver:
                     switch_opened=switch_opened,
                     use_be_on_switch=False,
                     compute_cond=compute_cond,
+                    _allow_arc_recheck=False,
                 )
 
         # Fuse thermal check (state flips trigger rebuild on next step)
@@ -1254,6 +1271,7 @@ class MNASolver:
         method_str: str,
         eff_gmin: float,
         effective_loop_reg_r: float,
+        min_open_switch_g: float = 0.0,
     ) -> np.ndarray:
         non_gnd_nodes = self.circuit.non_ground_nodes()
         self._node_to_idx = {node: idx for idx, node in enumerate(non_gnd_nodes)}
@@ -1314,6 +1332,8 @@ class MNASolver:
                     g_sw = comp.conductance
                 else:
                     g_sw, _ = comp.companion_model(dt, method_str)
+                if min_open_switch_g > 0.0 and not getattr(comp, "closed", True):
+                    g_sw = max(g_sw, min_open_switch_g)
                 self._stamp_conductance(matrix_a, comp.nodes[0], comp.nodes[1], g_sw)
             elif isinstance(comp, Capacitor):
                 if mode != "dc":
@@ -2215,6 +2235,8 @@ class MNASolver:
         extra_gmin: float = 0.0,
         max_iters: int = 80,
         relax_gates: bool = False,
+        cancel_event: threading.Event | None = None,
+        deadline_mono: float | None = None,
     ) -> tuple[np.ndarray, dict[str, float], bool, bool, bool]:
         """Solve one DC or transient step using damped Newton-Raphson."""
         self._ensure_component_buckets()
@@ -2238,6 +2260,9 @@ class MNASolver:
         eff_loop_reg = 1e-6 if self.regularize_ideal_loops else 0.0
 
         for _it in range(n_outer):
+            self._check_cancelled(cancel_event)
+            if _it > 0 and self._deadline_exceeded(deadline_mono):
+                return (np.zeros(0, dtype=np.float64), {}, False, rebuilt_any, damping_used)
             if mode == "dc":
                 current_sig = self._dc_conductance_signature(
                     extra_gmin=eff_gmin, loop_reg_r=eff_loop_reg
@@ -2448,6 +2473,8 @@ class MNASolver:
         dt: float,
         method_str: str,
         relax_gates: bool,
+        cancel_event: threading.Event | None = None,
+        deadline_mono: float | None = None,
     ) -> tuple[np.ndarray, dict[str, float], bool, bool]:
         """Attempt Gmin-stepping homotopy from large shunt conductance down to self.gmin."""
         self._reset_nonlinear_guess()
@@ -2457,6 +2484,9 @@ class MNASolver:
         nv: dict[str, float] = {}
         ok = False
         for g_extra in gmin_schedule:
+            self._check_cancelled(cancel_event)
+            if self._deadline_exceeded(deadline_mono):
+                return (np.zeros(0, dtype=np.float64), {}, False, rebuilt_any)
             sol_x, nv, ok, reb, _ = self._solve_nonlinear_core(
                 mode=mode,
                 sim_time=sim_time,
@@ -2466,6 +2496,8 @@ class MNASolver:
                 extra_gmin=g_extra,
                 max_iters=60,
                 relax_gates=relax_gates,
+                cancel_event=cancel_event,
+                deadline_mono=deadline_mono,
             )
             rebuilt_any = rebuilt_any or reb
             if not ok:
@@ -2480,10 +2512,15 @@ class MNASolver:
         dt: float,
         method_str: str,
         relax_gates: bool,
+        cancel_event: threading.Event | None = None,
+        deadline_mono: float | None = None,
     ) -> tuple[np.ndarray, dict[str, float], bool, bool]:
         """Attempt adaptive source-stepping continuation from alpha = 0 to 1."""
         self._reset_nonlinear_guess()
         rebuilt_any = False
+        self._check_cancelled(cancel_event)
+        if self._deadline_exceeded(deadline_mono):
+            return (np.zeros(0, dtype=np.float64), {}, False, rebuilt_any)
         # Anchor at alpha = 0.0 first.
         sol_x, nv, ok0, reb0, _ = self._solve_nonlinear_core(
             mode=mode,
@@ -2494,6 +2531,8 @@ class MNASolver:
             extra_gmin=0.0,
             max_iters=40,
             relax_gates=relax_gates,
+            cancel_event=cancel_event,
+            deadline_mono=deadline_mono,
         )
         rebuilt_any = rebuilt_any or reb0
         if not ok0:
@@ -2502,6 +2541,9 @@ class MNASolver:
         alpha = 0.0
         d_alpha = 0.1
         while alpha < 1.0 - 1e-12:
+            self._check_cancelled(cancel_event)
+            if self._deadline_exceeded(deadline_mono):
+                return (np.zeros(0, dtype=np.float64), {}, False, rebuilt_any)
             snap = self._snapshot_nonlinear_states()
             alpha_next = min(1.0, alpha + d_alpha)
             sol_x, nv, ok, reb, _ = self._solve_nonlinear_core(
@@ -2513,6 +2555,8 @@ class MNASolver:
                 extra_gmin=0.0,
                 max_iters=60,
                 relax_gates=relax_gates,
+                cancel_event=cancel_event,
+                deadline_mono=deadline_mono,
             )
             rebuilt_any = rebuilt_any or reb
             if ok:
@@ -2536,12 +2580,21 @@ class MNASolver:
         direct_max_iters: int = 80,
         recovery_mode: str = "auto",
         relax_gates: bool = False,
+        cancel_event: threading.Event | None = None,
+        deadline_mono: float | None = None,
     ) -> tuple[np.ndarray, dict[str, float], bool]:
         """Solve nonlinear MNA step with Gmin and Source stepping recovery fallbacks."""
+        self._check_cancelled(cancel_event)
         self._auto_regularized_warnings = []
         if recovery_mode == "gmin":
             sol_x, nv, ok, reb = self._recover_via_gmin_stepping(
-                mode=mode, sim_time=sim_time, dt=dt, method_str=method_str, relax_gates=relax_gates
+                mode=mode,
+                sim_time=sim_time,
+                dt=dt,
+                method_str=method_str,
+                relax_gates=relax_gates,
+                cancel_event=cancel_event,
+                deadline_mono=deadline_mono,
             )
             if ok:
                 self.last_convergence_method = "gmin_stepping"
@@ -2550,7 +2603,13 @@ class MNASolver:
 
         if recovery_mode == "source":
             sol_x, nv, ok, reb = self._recover_via_source_stepping(
-                mode=mode, sim_time=sim_time, dt=dt, method_str=method_str, relax_gates=relax_gates
+                mode=mode,
+                sim_time=sim_time,
+                dt=dt,
+                method_str=method_str,
+                relax_gates=relax_gates,
+                cancel_event=cancel_event,
+                deadline_mono=deadline_mono,
             )
             if ok:
                 self.last_convergence_method = "source_stepping"
@@ -2567,6 +2626,8 @@ class MNASolver:
             extra_gmin=0.0,
             max_iters=direct_max_iters,
             relax_gates=relax_gates,
+            cancel_event=cancel_event,
+            deadline_mono=deadline_mono,
         )
         if ok:
             if self._auto_regularized_warnings:
@@ -2581,15 +2642,35 @@ class MNASolver:
             self._restore_nonlinear_states(initial_snap)
             raise SingularMatrixError("Direct Newton-Raphson did not converge.")
 
+        if self._deadline_exceeded(deadline_mono):
+            self._restore_nonlinear_states(initial_snap)
+            raise SingularMatrixError("Transient solver wall-clock budget exceeded.")
+
         sol_x, nv, ok_g, reb2 = self._recover_via_gmin_stepping(
-            mode=mode, sim_time=sim_time, dt=dt, method_str=method_str, relax_gates=relax_gates
+            mode=mode,
+            sim_time=sim_time,
+            dt=dt,
+            method_str=method_str,
+            relax_gates=relax_gates,
+            cancel_event=cancel_event,
+            deadline_mono=deadline_mono,
         )
         if ok_g:
             self.last_convergence_method = "gmin_stepping"
             return (sol_x, nv, reb1 or reb2)
 
+        if self._deadline_exceeded(deadline_mono):
+            self._restore_nonlinear_states(initial_snap)
+            raise SingularMatrixError("Transient solver wall-clock budget exceeded.")
+
         sol_x, nv, ok_s, reb3 = self._recover_via_source_stepping(
-            mode=mode, sim_time=sim_time, dt=dt, method_str=method_str, relax_gates=relax_gates
+            mode=mode,
+            sim_time=sim_time,
+            dt=dt,
+            method_str=method_str,
+            relax_gates=relax_gates,
+            cancel_event=cancel_event,
+            deadline_mono=deadline_mono,
         )
         if ok_s:
             self.last_convergence_method = "source_stepping"
@@ -3140,6 +3221,8 @@ class MNASolver:
         use_be_on_switch: bool = True,
         compute_cond: bool = False,
         _substep_depth: int = 0,
+        cancel_event: threading.Event | None = None,
+        deadline_mono: float | None = None,
     ) -> SolveResult:
         """Advance the transient simulation by one time step `dt` (in seconds).
 
@@ -3153,10 +3236,13 @@ class MNASolver:
                 Backward Euler when any `Switch` toggles so discontinuous jumps do
                 not trigger Trapezoidal numerical ringing.
             compute_cond: Whether to compute the 2-norm condition number on this step.
+            cancel_event: Optional cooperative cancellation signal checked in inner loops.
+            deadline_mono: Optional `time.perf_counter()` deadline capping recovery time.
         """
         if dt <= 0.0:
             raise ValueError(f"Transient step dt must be > 0, got {dt}.")
 
+        self._check_cancelled(cancel_event)
         self._ensure_component_buckets()
         if self._transient_step_index == 0:
             for comp in self.circuit.flat_components():
@@ -3174,7 +3260,7 @@ class MNASolver:
                 self._initialize_t0_derivatives()
                 self._be_steps_remaining = 0
 
-        # Snapshot lightweight pre-step state only if nonlinear devices/switches exist and bisection is still allowed.
+        # Snapshot pre-step state so either bisection or stiff regularization can cleanly restore.
         has_smooth_nl = bool(
             self._bucket_diodes
             or self._bucket_bjts
@@ -3184,18 +3270,11 @@ class MNASolver:
         can_bisect = bool(
             _substep_depth < 6 and (has_smooth_nl or self._bucket_leds or self._bucket_switches)
         )
-        if can_bisect:
-            snap_sim_time = self.sim_time
-            snap_step_idx = self._transient_step_index
-            snap_be_rem = self._be_steps_remaining
-            snap_nl = self._snapshot_nonlinear_states()
-            snap_sw = [(s.closed, s.arcing) for s in self._bucket_switches]
-        else:
-            snap_sim_time = self.sim_time
-            snap_step_idx = self._transient_step_index
-            snap_be_rem = self._be_steps_remaining
-            snap_nl = ([], [], [])
-            snap_sw = []
+        snap_sim_time = self.sim_time
+        snap_step_idx = self._transient_step_index
+        snap_be_rem = self._be_steps_remaining
+        snap_nl = self._snapshot_nonlinear_states() if (can_bisect or _substep_depth == 0) else ([], [], [])
+        snap_sw = [(s.closed, s.arcing) for s in self._bucket_switches]
 
         t_next = self.sim_time + dt
 
@@ -3281,6 +3360,8 @@ class MNASolver:
                     method_str=method_str,
                     direct_max_iters=80,
                     relax_gates=False,
+                    cancel_event=cancel_event,
+                    deadline_mono=deadline_mono,
                 )
                 assert self._matrix_a is not None
                 dim = self._matrix_a.shape[0]
@@ -3352,6 +3433,8 @@ class MNASolver:
                         method_str=method_str,
                         direct_max_iters=80,
                         relax_gates=False,
+                        cancel_event=cancel_event,
+                        deadline_mono=deadline_mono,
                     )
                     needs_rebuild = needs_rebuild or reb_arc
                 else:
@@ -3382,36 +3465,164 @@ class MNASolver:
                         solution_x = lu_solve(self._lu_piv, rhs_b, check_finite=True)
                         for node, idx in self._node_to_idx.items():
                             node_voltages[node] = float(solution_x[idx])
-        except (SingularMatrixError, ValueError, np.linalg.LinAlgError):
-            if not can_bisect:
-                raise
-            # Restore pre-step discrete state and adaptively bisect the timestep cleanly.
+        except (SingularMatrixError, ValueError, np.linalg.LinAlgError, RecursionError):
+            self._check_cancelled(cancel_event)
             self.sim_time = snap_sim_time
             self._transient_step_index = snap_step_idx
             self._be_steps_remaining = snap_be_rem
-            self._restore_nonlinear_states(snap_nl)
+            if snap_nl != ([], [], []):
+                self._restore_nonlinear_states(snap_nl)
             for sw, (was_cl, was_arc) in zip(self._bucket_switches, snap_sw):
                 sw.closed = was_cl
                 sw.arcing = was_arc
-            half_dt = 0.5 * dt
-            self.step_transient(
-                half_dt,
-                method=method,
-                use_be_on_first_step=use_be_on_first_step,
-                use_be_on_switch=use_be_on_switch,
-                compute_cond=False,
-                _substep_depth=_substep_depth + 1,
-            )
-            res_second = self.step_transient(
-                half_dt,
-                method=method,
-                use_be_on_first_step=use_be_on_first_step,
-                use_be_on_switch=use_be_on_switch,
+            if can_bisect and not self._deadline_exceeded(deadline_mono):
+                try:
+                    half_dt = 0.5 * dt
+                    self.step_transient(
+                        half_dt,
+                        method=method,
+                        use_be_on_first_step=use_be_on_first_step,
+                        use_be_on_switch=use_be_on_switch,
+                        compute_cond=False,
+                        _substep_depth=_substep_depth + 1,
+                        cancel_event=cancel_event,
+                        deadline_mono=deadline_mono,
+                    )
+                    res_second = self.step_transient(
+                        half_dt,
+                        method=method,
+                        use_be_on_first_step=use_be_on_first_step,
+                        use_be_on_switch=use_be_on_switch,
+                        compute_cond=compute_cond,
+                        _substep_depth=_substep_depth + 1,
+                        cancel_event=cancel_event,
+                        deadline_mono=deadline_mono,
+                    )
+                    self.last_convergence_method = "substep_recovery"
+                    return res_second
+                except (SingularMatrixError, ValueError, np.linalg.LinAlgError, RecursionError):
+                    self._check_cancelled(cancel_event)
+                    if _substep_depth > 0:
+                        raise
+                    self.sim_time = snap_sim_time
+                    self._transient_step_index = snap_step_idx
+                    self._be_steps_remaining = snap_be_rem
+                    if snap_nl != ([], [], []):
+                        self._restore_nonlinear_states(snap_nl)
+                    for sw, (was_cl, was_arc) in zip(self._bucket_switches, snap_sw):
+                        sw.closed = was_cl
+                        sw.arcing = was_arc
+            elif _substep_depth > 0:
+                raise
+            return self._step_transient_regularized_fallback(
+                t_next,
+                dt,
+                switch_opened=switch_opened,
                 compute_cond=compute_cond,
-                _substep_depth=_substep_depth + 1,
             )
-            self.last_convergence_method = "substep_recovery"
-            return res_second
+
+        return self._commit_transient_solution(
+            t_next=t_next,
+            dt=dt,
+            method_str=method_str,
+            dim=dim,
+            solution_x=solution_x,
+            node_voltages=node_voltages,
+            needs_rebuild=needs_rebuild,
+            switch_opened=switch_opened,
+            arc_ignited_switches=arc_ignited_switches,
+            compute_cond=compute_cond,
+        )
+
+    def _step_transient_regularized_fallback(
+        self,
+        t_next: float,
+        dt: float,
+        *,
+        switch_opened: bool,
+        compute_cond: bool,
+    ) -> SolveResult:
+        """Recover from a singular/stiff switching step via bounded Backward Euler leakage."""
+        method_str = IntegrationMethod.BACKWARD_EULER.value
+        grounded = self._bucket_grounded_nodes
+        last_exc: Exception | None = None
+        for g_reg in (1e-7, 1e-6, 1e-5):
+            try:
+                matrix_a = self._build_mna_matrix(
+                    mode="transient",
+                    dt=dt,
+                    method_str=method_str,
+                    eff_gmin=max(self.gmin, g_reg),
+                    effective_loop_reg_r=1e-6,
+                    min_open_switch_g=g_reg,
+                )
+                dim = int(matrix_a.shape[0])
+                self._matrix_a = matrix_a
+                if dim > 0:
+                    lu_piv = lu_factor(matrix_a, check_finite=True)
+                    rhs_b = self._build_rhs_transient(t_next, dt, method_str)
+                    solution_x = lu_solve(lu_piv, rhs_b, check_finite=True)
+                    if not np.all(np.isfinite(solution_x)):
+                        raise SingularMatrixError(
+                            f"Transient regularized solve produced non-finite result at t = {t_next:.6g} s."
+                        )
+                else:
+                    solution_x = np.zeros(0, dtype=np.float64)
+                node_voltages: dict[str, float] = {g: 0.0 for g in grounded}
+                for node, idx in self._node_to_idx.items():
+                    node_voltages[node] = float(solution_x[idx])
+
+                self.invalidate_lu_cache()
+                self._lu_piv = None
+                self._be_steps_remaining = max(self._be_steps_remaining, 2)
+                self.last_convergence_method = "regularized"
+                sw_names = tuple(
+                    comp.name for comp in self._bucket_switches if not comp.closed
+                )
+                r_leak_ohms = 1.0 / g_reg
+                warn = CircuitWarning(
+                    code="stiff_regularized",
+                    message=(
+                        f"Stiff switching or open current-source branch regularized with "
+                        f"{format_engineering_value(r_leak_ohms, 'Ω')} shunt leakage to keep simulation stable."
+                    ),
+                    component_names=sw_names,
+                )
+                return self._commit_transient_solution(
+                    t_next=t_next,
+                    dt=dt,
+                    method_str=method_str,
+                    dim=dim,
+                    solution_x=solution_x,
+                    node_voltages=node_voltages,
+                    needs_rebuild=True,
+                    switch_opened=switch_opened,
+                    arc_ignited_switches=[],
+                    compute_cond=compute_cond,
+                    extra_warnings=(warn,),
+                )
+            except (SingularMatrixError, ValueError, np.linalg.LinAlgError) as exc:
+                last_exc = exc
+        raise SingularMatrixError(
+            f"Transient solver failed after stiff regularization at t = {t_next:.6g} s: {last_exc}"
+        )
+
+    def _commit_transient_solution(
+        self,
+        *,
+        t_next: float,
+        dt: float,
+        method_str: str,
+        dim: int,
+        solution_x: np.ndarray,
+        node_voltages: dict[str, float],
+        needs_rebuild: bool,
+        switch_opened: bool,
+        arc_ignited_switches: list[str],
+        compute_cond: bool,
+        extra_warnings: tuple[CircuitWarning, ...] = (),
+    ) -> SolveResult:
+        """Commit solved voltages, advance discrete/companion states, and build SolveResult."""
 
         # 3d. Sample logic-gate inputs & execute offline MCU callbacks after step convergence.
         for comp in self._bucket_logic_gates:
@@ -3437,6 +3648,8 @@ class MNASolver:
         step_warnings = self._collect_gate_runtime_warnings(
             node_voltages, dt=dt, base_warnings=self._topology_warnings
         )
+        if extra_warnings:
+            step_warnings = list(step_warnings) + list(extra_warnings)
         branch_currents: dict[str, float] = {}
 
         # Nominal source voltage scale for inductive kickback comparison

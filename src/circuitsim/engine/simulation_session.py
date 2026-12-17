@@ -20,6 +20,7 @@ from enum import Enum
 from fractions import Fraction
 from itertools import chain
 import math
+import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Protocol, Sequence
 
@@ -65,7 +66,7 @@ from circuitsim.engine.errors import (
     ZeroDelayLoopError,
 )
 from circuitsim.engine.netlist import Circuit
-from circuitsim.engine.solver import MNASolver
+from circuitsim.engine.solver import MNASolver, SolverCancelledError
 
 
 class SimulationState(str, Enum):
@@ -414,6 +415,8 @@ class SimulationSession:
             else (connectivity.circuit if connectivity is not None else Circuit())
         )
         self.solver: MNASolver = MNASolver(self.circuit)
+        self._cancel_event: threading.Event = threading.Event()
+        self.solver._cancel_event = self._cancel_event
         self.state: SimulationState = SimulationState.STOPPED
         self.speed: SimulationSpeed = SimulationSpeed.REAL_TIME
         self._engine_mode: SolverEngineMode = resolve_solver_engine_mode(engine_mode)
@@ -444,6 +447,18 @@ class SimulationSession:
         self._ngspice_burst_end: float = 0.0
         self._ngspice_burst_warnings: list[CircuitWarning] = []
         self._last_compiled_ngspice: Any = None
+
+    def request_cancel(self) -> None:
+        """Signal any active in-flight solver step to yield/abort cooperatively."""
+        self._cancel_event.set()
+
+    def clear_cancel(self) -> None:
+        """Clear cooperative cancellation flag before executing a new session command."""
+        self._cancel_event.clear()
+
+    def is_cancelled(self) -> bool:
+        """Return True when cooperative cancellation has been requested."""
+        return self._cancel_event.is_set()
 
     @classmethod
     def from_schematic(
@@ -476,6 +491,7 @@ class SimulationSession:
         )
         self.circuit = self._connectivity.circuit
         self.solver = MNASolver(self.circuit)
+        self.solver._cancel_event = self._cancel_event
         self._dt = self._compute_step_dt()
         self._latched_warnings.clear()
         self.solver.invalidate_lu_cache()
@@ -496,6 +512,7 @@ class SimulationSession:
         self._connectivity = connectivity
         self.circuit = connectivity.circuit
         self.solver = MNASolver(self.circuit)
+        self.solver._cancel_event = self._cancel_event
         self._dt = self._compute_step_dt()
         self._latched_warnings.clear()
         self.solver.invalidate_lu_cache()
@@ -1261,6 +1278,7 @@ class SimulationSession:
                 return self.build_frame()
 
         try:
+            start_deadline = self._clock() + 0.04
             if self.solver.sim_time == 0.0:
                 saved_caps = [
                     (c, c.cap_voltage, c.voltage, c.cap_current)
@@ -1273,13 +1291,21 @@ class SimulationSession:
                     c.voltage = term_v
                     c.cap_current = cap_i
                 # Also advance one tiny step if reactive/AC components exist so meters have samples
-                res_step = self.solver.step_transient(self._dt)
+                res_step = self.solver.step_transient(
+                    self._dt,
+                    cancel_event=self._cancel_event,
+                    deadline_mono=start_deadline,
+                )
                 self._active_diagnostics = list(preflight_diags) + self._collect_warnings_diagnostics(
                     list(res.warnings) + list(res_step.warnings)
                 )
                 node_v = res_step.node_voltages
             else:
-                res_step = self.solver.step_transient(self._dt)
+                res_step = self.solver.step_transient(
+                    self._dt,
+                    cancel_event=self._cancel_event,
+                    deadline_mono=start_deadline,
+                )
                 self._active_diagnostics = list(preflight_diags) + self._collect_warnings_diagnostics(
                     res_step.warnings
                 )
@@ -1290,6 +1316,8 @@ class SimulationSession:
             if self._has_scope_sink:
                 self._emit_scope_block(res_step.sim_time, self._dt, [node_v])
             return self.build_frame(node_voltages=node_v)
+        except SolverCancelledError:
+            return self.build_frame()
         except CircuitError as exc:
             self.state = SimulationState.ERROR
             self._active_diagnostics = [self._convert_error_to_diagnostic(exc)]
@@ -1367,6 +1395,9 @@ class SimulationSession:
             return self.build_frame(node_voltages=last_nv)
 
         t_wall_start = self._clock()
+        deadline_mono = (
+            (t_wall_start + max_wall_budget_s) if max_wall_budget_s is not None else None
+        )
         last_node_voltages: dict[str, float] = {}
         collected_warnings: list[CircuitWarning] = []
         steps_done = 0
@@ -1378,7 +1409,13 @@ class SimulationSession:
 
         try:
             while True:
-                res = self.solver.step_transient(step_dt)
+                if self._cancel_event.is_set():
+                    break
+                res = self.solver.step_transient(
+                    step_dt,
+                    cancel_event=self._cancel_event,
+                    deadline_mono=deadline_mono,
+                )
                 last_node_voltages = res.node_voltages
                 if sink_active:
                     if not steps_done:
@@ -1390,10 +1427,12 @@ class SimulationSession:
                 if max_steps is not None and steps_done >= max_steps:
                     break
                 if (
-                    max_wall_budget_s is not None
-                    and (self._clock() - t_wall_start) >= max_wall_budget_s
+                    deadline_mono is not None
+                    and self._clock() >= deadline_mono
                 ):
                     break
+        except SolverCancelledError:
+            pass
         except CircuitError as exc:
             self.state = SimulationState.ERROR
             self._last_overflow = False
@@ -1474,7 +1513,7 @@ class SimulationSession:
         self.solver._be_steps_remaining = max(self.solver._be_steps_remaining, 3)
 
         if self.state == SimulationState.RUNNING:
-            return self.step_chunk(steps=3)
+            return self.step_chunk(steps=3, max_wall_budget_s=0.04)
         if self.state == SimulationState.PAUSED:
             try:
                 if self.effective_engine == "ngspice":
@@ -1501,7 +1540,7 @@ class SimulationSession:
         self.solver._be_steps_remaining = max(self.solver._be_steps_remaining, 2)
 
         if self.state == SimulationState.RUNNING:
-            return self.step_chunk(steps=3)
+            return self.step_chunk(steps=3, max_wall_budget_s=0.04)
         if self.state == SimulationState.PAUSED:
             try:
                 if self.effective_engine == "ngspice":
@@ -1561,7 +1600,7 @@ class SimulationSession:
         self._dt = self._compute_step_dt()
 
         if self.state == SimulationState.RUNNING:
-            return self.step_chunk(steps=3)
+            return self.step_chunk(steps=3, max_wall_budget_s=0.04)
         if self.state == SimulationState.PAUSED:
             try:
                 if self.effective_engine == "ngspice":

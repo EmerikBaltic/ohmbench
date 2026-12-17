@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import time
 from typing import Mapping, Sequence
 
 from PySide6.QtCore import QByteArray, QPointF, QSize, Qt, QTimer, QUrl, Signal
@@ -375,6 +376,18 @@ class MainWindow(QMainWindow):
         self._last_error_count: int = 0
         self._last_warning_count: int = 0
         self._cached_net_count: int = 0
+        self._diag_topology_rev: int = 0
+        self._cached_doctor_rev: int = -1
+        self._cached_doctor_diags: list[object] = []
+        self._last_doctor_refresh_mono: float = 0.0
+        self._last_diag_signature: tuple[object, ...] | None = None
+        self._last_transport_ui_key: tuple[object, str, ThemeMode] | None = None
+        self._cached_conn_rev: int = -1
+        self._cached_conn_res: object | None = None
+        self._cached_svg_source_kind: dict[tuple[str, str], str] = {}
+        self._last_inspector_item: object | None = None
+        self._last_inspector_rev: int = -1
+        self._last_inspector_theme: ThemeMode | None = None
         self.instruments_dialog: object | None = None
         self.sweep_dialog: object | None = None
         self.monte_carlo_dialog: object | None = None
@@ -1136,15 +1149,15 @@ class MainWindow(QMainWindow):
             if isinstance(w_btn, _QTB):
                 w_btn.setFont(tb_font)
                 w_btn.setMinimumWidth(0)
-                w_btn.setMaximumWidth(42)
+                w_btn.setMaximumWidth(40)
 
         # Group 3: Hero Simulation Transport Pill
         self.sim_transport_pill = QFrame(self.main_tb)
         self.sim_transport_pill.setObjectName("SimTransportPill")
         self.sim_transport_pill.setFont(tb_font)
         pill_layout = QHBoxLayout(self.sim_transport_pill)
-        pill_layout.setContentsMargins(3, 2, 3, 2)
-        pill_layout.setSpacing(3)
+        pill_layout.setContentsMargins(4, 2, 4, 2)
+        pill_layout.setSpacing(5)
 
         self.btn_run = QToolButton(self.sim_transport_pill)
         self.btn_run.setObjectName("HeroRunButton")
@@ -1153,7 +1166,7 @@ class MainWindow(QMainWindow):
         self.btn_run.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.btn_run.setAutoRaise(False)
         self.btn_run.setFixedHeight(26)
-        self.btn_run.setMaximumWidth(66)
+        self.btn_run.setMaximumWidth(62)
         self.btn_run.setIconSize(QSize(12, 12))
 
         self.btn_pause = QToolButton(self.sim_transport_pill)
@@ -1163,7 +1176,7 @@ class MainWindow(QMainWindow):
         self.btn_pause.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.btn_pause.setAutoRaise(False)
         self.btn_pause.setFixedHeight(26)
-        self.btn_pause.setMaximumWidth(64)
+        self.btn_pause.setMaximumWidth(60)
         self.btn_pause.setIconSize(QSize(12, 12))
 
         self.btn_stop = QToolButton(self.sim_transport_pill)
@@ -1173,13 +1186,20 @@ class MainWindow(QMainWindow):
         self.btn_stop.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.btn_stop.setAutoRaise(False)
         self.btn_stop.setFixedHeight(26)
-        self.btn_stop.setMaximumWidth(56)
+        self.btn_stop.setMaximumWidth(54)
         self.btn_stop.setIconSize(QSize(12, 12))
 
         self._speed_lbl = QLabel("Speed", self.sim_transport_pill)
         self._speed_lbl.setFont(tb_font)
-        self._speed_lbl.setMaximumWidth(34)
-        self._speed_lbl.setStyleSheet("padding-left: 1px; background: transparent;")
+        self._speed_lbl.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred
+        )
+        self._speed_lbl.setContentsMargins(2, 0, 2, 0)
+        self._speed_lbl.setMinimumWidth(
+            self._speed_lbl.fontMetrics().horizontalAdvance("Speed") + 8
+        )
+        self._speed_lbl.adjustSize()
+        self._speed_lbl.setStyleSheet("padding: 0 2px; background: transparent;")
         self.speed_combo = QComboBox(self.sim_transport_pill)
         self.speed_combo.setFont(tb_font)
         self.speed_combo.setToolTip("Select simulation speed relative to real time")
@@ -1216,7 +1236,7 @@ class MainWindow(QMainWindow):
         self._util_buttons: list[QToolButton] = []
         for act_u, max_w in (
             (self.act_live_probe_hud, 46),
-            (self.act_calculators, 66),
+            (self.act_calculators, 64),
             (self.act_grapher, 46),
         ):
             ub = QToolButton(self.util_pill)
@@ -1471,6 +1491,9 @@ class MainWindow(QMainWindow):
         if len(self.circuit_scene.placed_items) == 0:
             self.statusBar().showMessage("Place components to simulate.", 4000)
             return
+        self._last_diag_signature = None
+        self._last_transport_ui_key = None
+        self._last_inspector_rev = -1
         if self._sim_state != SimulationState.PAUSED:
             self._user_closed_problems_panel = False
             self._prev_error_count = 0
@@ -1491,6 +1514,7 @@ class MainWindow(QMainWindow):
         """Apply pure-Python `TransportControlsViewState` to toolbar actions, buttons, and status bar."""
         ui = compute_transport_controls_state(state, error_reason=error_reason)
         self._last_error_reason = error_reason
+        self._last_transport_ui_key = (state, error_reason, self.theme)
 
         self.act_run.setEnabled(ui.run_enabled)
         self.act_run.setText(ui.run_label)
@@ -1621,6 +1645,9 @@ class MainWindow(QMainWindow):
         self._prev_error_count = 0
         self._last_error_count = 0
         self._last_warning_count = 0
+        self._last_diag_signature = None
+        self._last_transport_ui_key = None
+        self._last_inspector_rev = -1
         self.sim_controller.stop(wait=wait)
         self.circuit_scene.clear_diagnostics()
         for item in self.circuit_scene.placed_items:
@@ -2660,7 +2687,12 @@ class MainWindow(QMainWindow):
                 for k, v in param_map.items():
                     self.sim_controller.update_component_parameter(comp_name, k, v)
 
-    def refresh_diagnostics_display(self, frame_diagnostics: Sequence[object] = ()) -> None:
+    def refresh_diagnostics_display(
+        self,
+        frame_diagnostics: Sequence[object] = (),
+        *,
+        from_live_frame: bool = False,
+    ) -> None:
         """Merge simulation/topology diagnostics with Circuit Doctor & stress diagnostics into Problems."""
         from circuitsim.engine.circuit_doctor import run_circuit_doctor
 
@@ -2672,31 +2704,61 @@ class MainWindow(QMainWindow):
                 combined.append(sd)
                 seen.add(key)
 
-        try:
-            conn_res = self.circuit_scene.extract_connectivity_result()
-            nets = {n for n in conn_res.wire_to_node.values() if n}
-            for cmap in conn_res.component_nodes.values():
-                nets.update(n for n in cmap.values() if n)
-            self._cached_net_count = len(nets)
-            near_misses = self.circuit_scene.compute_unattached_near_miss_pins()
-            nv = (
-                self.circuit_scene.latest_node_voltages
-                if self.circuit_scene.is_simulation_running
-                else None
-            )
-            doc_findings = run_circuit_doctor(
-                conn_res.circuit,
-                node_voltages=nv,
-                unattached_pin_distances=near_misses,
-            )
-            for finding in doc_findings:
-                p_diag = finding.to_problem_diagnostic()
-                key = (p_diag.code, p_diag.component_names)
+        now_mono = time.perf_counter()
+        if (
+            from_live_frame
+            and self._cached_doctor_rev == self._diag_topology_rev
+            and (now_mono - self._last_doctor_refresh_mono) < 0.5
+        ):
+            for p_diag in self._cached_doctor_diags:
+                key = (getattr(p_diag, "code", ""), tuple(getattr(p_diag, "component_names", ())))
                 if key not in seen:
                     combined.append(p_diag)
                     seen.add(key)
-        except Exception:
-            pass
+        else:
+            doc_diags: list[object] = []
+            try:
+                conn_res = self._get_cached_connectivity_result()
+                near_misses = self.circuit_scene.compute_unattached_near_miss_pins()
+                nv = (
+                    self.circuit_scene.latest_node_voltages
+                    if self.circuit_scene.is_simulation_running
+                    else None
+                )
+                doc_findings = run_circuit_doctor(
+                    conn_res.circuit,
+                    node_voltages=nv,
+                    unattached_pin_distances=near_misses,
+                )
+                for finding in doc_findings:
+                    p_diag = finding.to_problem_diagnostic()
+                    doc_diags.append(p_diag)
+                    key = (p_diag.code, p_diag.component_names)
+                    if key not in seen:
+                        combined.append(p_diag)
+                        seen.add(key)
+            except Exception:
+                pass
+            self._cached_doctor_rev = self._diag_topology_rev
+            self._cached_doctor_diags = doc_diags
+            self._last_doctor_refresh_mono = now_mono
+
+        diag_sig = (
+            self._sim_state,
+            bool(self.circuit_scene.is_simulation_running),
+            tuple(
+                (
+                    getattr(d, "code", ""),
+                    getattr(d, "severity", ""),
+                    str(getattr(d, "message", "")),
+                    tuple(getattr(d, "component_names", ())),
+                )
+                for d in combined
+            ),
+        )
+        if from_live_frame and diag_sig == self._last_diag_signature:
+            return
+        self._last_diag_signature = diag_sig
 
         errors = [d for d in combined if getattr(d, "severity", "") == "error"]
         self._last_error_count = len(errors)
@@ -2751,7 +2813,8 @@ class MainWindow(QMainWindow):
 
         errors = [d for d in combined if d.severity == "error"]
         err_msg = errors[0].message if errors else ""
-        self._apply_transport_controls_ui(frame.state, error_reason=err_msg)
+        if (frame.state, err_msg, self.theme) != self._last_transport_ui_key:
+            self._apply_transport_controls_ui(frame.state, error_reason=err_msg)
 
         t_str = format_engineering_value(frame.sim_time, "s", sig_figs=3)
         dt_str = format_engineering_value(frame.dt, "s", sig_figs=3)
@@ -2772,7 +2835,10 @@ class MainWindow(QMainWindow):
             self.status_sim.setText("Sim: Stopped (t = 0 s)")
             self.status_sim_time.setText("t = 0 s")
 
-        self.refresh_diagnostics_display(frame.diagnostics)
+        self.refresh_diagnostics_display(
+            frame.diagnostics,
+            from_live_frame=(frame.state == SimulationState.RUNNING),
+        )
         frame_eng_lbl = str(getattr(frame, "engine_label", "") or "").strip()
         if frame_eng_lbl and frame_eng_lbl != getattr(self, "_active_engine_label", None):
             self._update_status_engine_label(frame_eng_lbl)
@@ -3647,7 +3713,28 @@ class MainWindow(QMainWindow):
         self._update_info_panel(item)
         self._refresh_warnings_display()
 
+    def _get_cached_connectivity_result(self, *, force: bool = False):
+        """Return cached ConnectivityResult for current topology revision, updating `_cached_net_count`."""
+        if (
+            not force
+            and self._cached_conn_rev == self._diag_topology_rev
+            and self._cached_conn_res is not None
+        ):
+            return self._cached_conn_res
+        conn_res = self.circuit_scene.extract_connectivity_result()
+        nets = {n for n in conn_res.wire_to_node.values() if n}
+        for cmap in conn_res.component_nodes.values():
+            nets.update(n for n in cmap.values() if n)
+        self._cached_net_count = len(nets)
+        self._cached_conn_rev = self._diag_topology_rev
+        self._cached_conn_res = conn_res
+        return conn_res
+
     def _on_circuit_modified(self) -> None:
+        self._diag_topology_rev += 1
+        self._cached_conn_rev = -1
+        self._last_diag_signature = None
+        self._last_inspector_rev = -1
         self._cleanup_orphan_instrument_uis(clear_all=False)
         self._update_status_counts()
         selected = [
@@ -3690,11 +3777,7 @@ class MainWindow(QMainWindow):
             return
         if recompute_nets:
             try:
-                conn_res = self.circuit_scene.extract_connectivity_result()
-                nets = {n for n in conn_res.wire_to_node.values() if n}
-                for cmap in conn_res.component_nodes.values():
-                    nets.update(n for n in cmap.values() if n)
-                self._cached_net_count = len(nets)
+                self._get_cached_connectivity_result()
             except Exception:
                 pass
 
@@ -3814,8 +3897,20 @@ class MainWindow(QMainWindow):
             self.status_warnings.setText(f"No problems found ({std})")
 
     def _update_info_panel(self, item: ComponentItem | None) -> None:
-        self._update_status_counts()
+        is_running_live = self._sim_state == SimulationState.RUNNING
+        fast_live_same_item = (
+            is_running_live
+            and item is not None
+            and self._last_inspector_item is item
+            and self._last_inspector_rev == self._diag_topology_rev
+            and self._last_inspector_theme == self.theme
+        )
+        if not fast_live_same_item:
+            self._update_status_counts()
         if item is None:
+            self._last_inspector_item = None
+            self._last_inspector_rev = self._diag_topology_rev
+            self._last_inspector_theme = self.theme
             help_txt = self.get_shortcuts_help_text()
             self.info_label.setText(help_txt)
             if hasattr(self, "inspector_widget"):
@@ -3831,27 +3926,6 @@ class MainWindow(QMainWindow):
             if item.live_display_value is not None
             else (format_component_value_summary(comp) or "—")
         )
-        terms = item.terminal_scene_positions()
-        try:
-            conn_res = self.circuit_scene.extract_connectivity_result()
-            node_map = conn_res.component_nodes.get(comp.name, {})
-        except Exception:
-            node_map = {}
-        term_lines = "\n".join(
-            f"  • {t_name}: ({int(pos[0])}, {int(pos[1])}) px  →  Node {node_map.get(t_name, '?')}"
-            for t_name, pos in terms.items()
-        )
-        term_rows = [
-            f"• {t_name}: ({int(pos[0])}, {int(pos[1])}) px → Node {node_map.get(t_name, '?')}"
-            for t_name, pos in terms.items()
-        ]
-        svg_path = meta.svg_path_for_state(item.symbol_state)
-        source_kind = (
-            f"Custom SVG ({svg_path.name})"
-            if svg_path.exists()
-            else "Procedural IEC Fallback"
-        )
-
         v_live = format_engineering_value(comp.voltage, "V")
         i_live = format_engineering_value(comp.current, "A")
         p_live = format_engineering_value(comp.power, "W")
@@ -3902,6 +3976,42 @@ class MainWindow(QMainWindow):
         if item.diagnostic_message:
             extra_notes.append(f"Diagnostic: {item.diagnostic_message}")
 
+        if fast_live_same_item and hasattr(self, "inspector_widget"):
+            if self.inspector_widget.update_component_live_telemetry(
+                item,
+                v_text=v_live,
+                i_text=i_live,
+                p_text=p_live,
+                extra_notes=extra_notes,
+                value_summary=val_str,
+            ):
+                return
+
+        terms = item.terminal_scene_positions()
+        try:
+            conn_res = self._get_cached_connectivity_result()
+            node_map = conn_res.component_nodes.get(comp.name, {})
+        except Exception:
+            node_map = {}
+        term_lines = "\n".join(
+            f"  • {t_name}: ({int(pos[0])}, {int(pos[1])}) px  →  Node {node_map.get(t_name, '?')}"
+            for t_name, pos in terms.items()
+        )
+        term_rows = [
+            f"• {t_name}: ({int(pos[0])}, {int(pos[1])}) px → Node {node_map.get(t_name, '?')}"
+            for t_name, pos in terms.items()
+        ]
+        svg_key = (str(meta.component_id), str(item.symbol_state))
+        source_kind = self._cached_svg_source_kind.get(svg_key)
+        if source_kind is None:
+            svg_path = meta.svg_path_for_state(item.symbol_state)
+            source_kind = (
+                f"Custom SVG ({svg_path.name})"
+                if svg_path.exists()
+                else "Procedural IEC Fallback"
+            )
+            self._cached_svg_source_kind[svg_key] = source_kind
+
         extra_live = "".join(f"\n  • {note}" for note in extra_notes)
 
         stress_banner = ""
@@ -3946,6 +4056,9 @@ class MainWindow(QMainWindow):
                 source_kind=source_kind,
                 icon=comp_icon,
             )
+        self._last_inspector_item = item
+        self._last_inspector_rev = self._diag_topology_rev
+        self._last_inspector_theme = self.theme
 
     def _on_pick_component_from_db(self) -> None:
         from PySide6.QtWidgets import QDialog
