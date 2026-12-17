@@ -83,6 +83,8 @@ def filter_command_entries(
             _fuzzy_score(q, hay),
         )
         if s > 0:
+            if entry.category in ("IC / Custom Chip", "Part Catalog"):
+                s = max(1, s - 20)
             scored.append((s, -idx, entry))
     scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
     return [item[2] for item in scored]

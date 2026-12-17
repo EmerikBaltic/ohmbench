@@ -514,3 +514,56 @@ def test_v3_living_components_paint_and_animate_safely(
         win.circuit_scene.undo_stack.setClean()
         win.close()
         _pump(qapp, 4)
+
+
+def test_v4_all_examples_pass_circuit_doctor(
+    qapp: QApplication, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V4: Every catalog example (incl. 2 new living demos) passes Circuit Doctor with 0 errors and 0 QSlider in inspector."""
+    from PySide6.QtWidgets import QSlider
+
+    from circuitsim.canvas.scene import CircuitScene
+    from circuitsim.canvas.symbol_renderer import SymbolLibrary
+    from circuitsim.components import DCMotor
+    from circuitsim.engine.circuit_doctor import run_circuit_doctor
+    from circuitsim.engine.examples_catalog import EXAMPLES_CATALOG, build_example_document
+    from circuitsim.engine.solver import MNASolver
+
+    monkeypatch.setenv("OHMBENCH_USER_DATA_DIR", str(tmp_path / "user_data"))
+    ids = {e.id for e in EXAMPLES_CATALOG}
+    assert {"traffic_light_relay_demo", "dc_motor_speed_controller"} <= ids
+    assert len(EXAMPLES_CATALOG) >= 14
+
+    scene = CircuitScene(SymbolLibrary(), theme=ThemeMode.DARK)
+    try:
+        for entry in EXAMPLES_CATALOG:
+            doc = build_example_document(entry.id)
+            if entry.id in ("traffic_light_relay_demo", "dc_motor_speed_controller"):
+                wire_colors = {w.color for w in doc.graph.wires}
+                assert len(wire_colors - {"default"}) >= 4, (
+                    f"{entry.id} should showcase custom wire colors, got {wire_colors}"
+                )
+            scene.load_document(doc)
+            conn = scene.extract_connectivity_result()
+            nv: dict[str, float] | None = None
+            if entry.id not in ("lm7805_regulator", "lm358_zero_crossing"):
+                solver = MNASolver(conn.circuit)
+                dc = solver.solve_dc()
+                nv = dict(dc.node_voltages)
+                if entry.id == "dc_motor_speed_controller":
+                    motor = next(c for c in conn.circuit.components if isinstance(c, DCMotor))
+                    assert motor.rpm > 1000.0
+            findings = run_circuit_doctor(conn.circuit, node_voltages=nv)
+            errs = [f for f in findings if f.severity == "error"]
+            assert not errs, f"{entry.id} Circuit Doctor errors: {errs}"
+    finally:
+        scene.shutdown_scene()
+
+    win = MainWindow(initial_theme=ThemeMode.LIGHT)
+    try:
+        assert win.inspector_widget.findChildren(QSlider) == []
+    finally:
+        win.stop_simulation(wait=True)
+        win.circuit_scene.undo_stack.setClean()
+        win.close()
+        _pump(qapp, 4)

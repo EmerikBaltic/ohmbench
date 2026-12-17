@@ -314,7 +314,7 @@ def test_u3_all_12_example_circuits_load_and_simulate_cleanly(qapp: QApplication
     from circuitsim.engine.ngspice_netlist import run_ngspice_op, run_ngspice_transient
     from circuitsim.ui.examples_dialog import ExamplesGalleryDialog
 
-    assert len(EXAMPLES_CATALOG) == 12
+    assert len(EXAMPLES_CATALOG) >= 12
     scene = CircuitScene(SymbolLibrary())
     try:
         for entry in EXAMPLES_CATALOG:
@@ -355,11 +355,13 @@ def test_u3_all_12_example_circuits_load_and_simulate_cleanly(qapp: QApplication
     finally:
         scene.shutdown_scene()
 
+    from circuitsim.engine.examples_catalog import EXAMPLES_CATALOG
+
     dlg = ExamplesGalleryDialog(theme=ThemeMode.LIGHT)
     try:
         dlg.show()
         _pump(qapp, 2)
-        assert dlg.list_widget.count() == 12
+        assert dlg.list_widget.count() == len(EXAMPLES_CATALOG) and dlg.list_widget.count() >= 12
         dlg.search_edit.setText("LM7805")
         _pump(qapp, 2)
         assert dlg.list_widget.count() == 1

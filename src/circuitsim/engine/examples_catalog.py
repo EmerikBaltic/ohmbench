@@ -1,4 +1,4 @@
-"""Qt-free catalog of 12 verified interactive example circuits for students and benchtop exploration."""
+"""Qt-free catalog of 14 verified interactive example circuits for students and benchtop exploration."""
 
 from __future__ import annotations
 
@@ -8,19 +8,27 @@ from typing import Callable
 
 from circuitsim.components import (
     ACVoltageSource,
+    Buzzer,
     Capacitor,
     Counter4Bit,
     CustomChip,
+    DCMotor,
     DCVoltageSource,
     Diode,
+    Fuse,
     Ground,
     Inductor,
     LED,
+    Lightbulb,
+    NMOS,
     NPNBJT,
     OpAmp,
     Oscilloscope,
+    Potentiometer,
     Resistor,
+    SPDTRelay,
     SevenSegDisplay,
+    Switch,
     WaveformType,
 )
 from circuitsim.io.chip_library import get_default_chip_library
@@ -391,6 +399,94 @@ def _build_binary_counter_4bit() -> CircuitDocumentV2:
     return CircuitDocumentV2(placed=placed, graph=g)
 
 
+def _build_traffic_light_relay_demo() -> CircuitDocumentV2:
+    placed = [
+        PlacedComponentSpec(DCVoltageSource("V1", "vcc", "0", voltage=12.0), (80.0, 220.0), rotation_deg=90),
+        PlacedComponentSpec(Ground("GND1", "0"), (80.0, 360.0)),
+        PlacedComponentSpec(Switch("SW1", "vcc", "coil_hi", closed=True), (180.0, 100.0)),
+        PlacedComponentSpec(
+            SPDTRelay("K1", "coil_hi", "0", "vcc", "no_bus", "nc_bus", pull_in_voltage_v=5.0, drop_out_voltage_v=2.5),
+            (320.0, 180.0),
+        ),
+        PlacedComponentSpec(Resistor("R1", "no_bus", "g_a", resistance=820.0), (500.0, 100.0)),
+        PlacedComponentSpec(LED("D1", "g_a", "0", color_name="Green"), (620.0, 100.0)),
+        PlacedComponentSpec(Resistor("R2", "no_bus", "y_a", resistance=820.0), (500.0, 160.0)),
+        PlacedComponentSpec(LED("D2", "y_a", "0", color_name="Amber"), (620.0, 160.0)),
+        PlacedComponentSpec(Buzzer("BZ1", "no_bus", "0", threshold_voltage=3.0, rated_voltage=12.0, r_load=200.0), (560.0, 220.0)),
+        PlacedComponentSpec(Resistor("R3", "nc_bus", "r_a", resistance=820.0), (500.0, 280.0)),
+        PlacedComponentSpec(LED("D3", "r_a", "0", color_name="Red"), (620.0, 280.0)),
+    ]
+    g = WireGraph()
+    g = g.add_junction((80.0, 120.0), "J_vcc")
+    g = g.add_junction((80.0, 320.0), "J_gnd")
+    g = g.add_junction((440.0, 140.0), "J_no")
+    g = g.add_junction((700.0, 320.0), "J_gnd_r")
+    g = g.add_wire(TerminalRef("V1", "pos"), JunctionRef("J_vcc"), color="red")
+    g = g.add_wire(JunctionRef("J_vcc"), TerminalRef("SW1", "a"), color="red")
+    g = g.add_wire(JunctionRef("J_vcc"), TerminalRef("K1", "com"), color="red")
+    g = g.add_wire(TerminalRef("SW1", "b"), TerminalRef("K1", "coil_pos"), color="orange")
+    g = g.add_wire(TerminalRef("K1", "no"), JunctionRef("J_no"), color="green")
+    g = g.add_wire(JunctionRef("J_no"), TerminalRef("R1", "a"), color="green")
+    g = g.add_wire(TerminalRef("R1", "b"), TerminalRef("D1", "anode"), color="green")
+    g = g.add_wire(JunctionRef("J_no"), TerminalRef("R2", "a"), color="yellow")
+    g = g.add_wire(TerminalRef("R2", "b"), TerminalRef("D2", "anode"), color="yellow")
+    g = g.add_wire(JunctionRef("J_no"), TerminalRef("BZ1", "pos"), color="blue")
+    g = g.add_wire(TerminalRef("K1", "nc"), TerminalRef("R3", "a"), color="purple")
+    g = g.add_wire(TerminalRef("R3", "b"), TerminalRef("D3", "anode"), color="red")
+    for ref in (
+        TerminalRef("D1", "cathode"),
+        TerminalRef("D2", "cathode"),
+        TerminalRef("BZ1", "neg"),
+        TerminalRef("D3", "cathode"),
+    ):
+        g = g.add_wire(ref, JunctionRef("J_gnd_r"), color="black")
+    g = g.add_wire(JunctionRef("J_gnd_r"), JunctionRef("J_gnd"), color="black")
+    for ref in (
+        TerminalRef("V1", "neg"),
+        TerminalRef("K1", "coil_neg"),
+        TerminalRef("GND1", "gnd"),
+    ):
+        g = g.add_wire(ref, JunctionRef("J_gnd"), color="black")
+    return CircuitDocumentV2(placed=placed, graph=g)
+
+
+def _build_dc_motor_speed_controller() -> CircuitDocumentV2:
+    placed = [
+        PlacedComponentSpec(DCVoltageSource("V1", "vcc", "0", voltage=12.0), (80.0, 240.0), rotation_deg=90),
+        PlacedComponentSpec(Ground("GND1", "0"), (80.0, 380.0)),
+        PlacedComponentSpec(Fuse("F1", "vcc", "bus", rating_amps=2.0), (160.0, 100.0)),
+        PlacedComponentSpec(Potentiometer("POT1", "bus", "gate", "0", resistance=10_000.0, alpha=0.65), (240.0, 220.0)),
+        PlacedComponentSpec(DCMotor("M1", "bus", "drain", r_armature=24.0, l_armature=2e-3, rated_voltage=12.0, rated_rpm=3000.0), (420.0, 100.0)),
+        PlacedComponentSpec(Lightbulb("B1", "bus", "drain", rated_voltage=12.0, rated_power=2.4), (420.0, 160.0)),
+        PlacedComponentSpec(Diode("D1", "drain", "bus", model_name="1N4007"), (420.0, 220.0)),
+        PlacedComponentSpec(NMOS("Q1", "gate", "drain", "0", model_name="IRLZ44N", v_th=1.6, k_p=20.0, max_power_w=10.0), (420.0, 300.0)),
+    ]
+    g = WireGraph()
+    g = g.add_junction((240.0, 100.0), "J_bus")
+    g = g.add_junction((340.0, 100.0), "J_hi")
+    g = g.add_junction((500.0, 160.0), "J_drain")
+    g = g.add_junction((300.0, 340.0), "J_gnd_r")
+    g = g.add_junction((80.0, 340.0), "J_gnd")
+    g = g.add_wire(TerminalRef("V1", "pos"), TerminalRef("F1", "a"), color="red")
+    g = g.add_wire(TerminalRef("F1", "b"), JunctionRef("J_bus"), color="red")
+    g = g.add_wire(JunctionRef("J_bus"), TerminalRef("POT1", "a"), color="red")
+    g = g.add_wire(JunctionRef("J_bus"), JunctionRef("J_hi"), color="red")
+    g = g.add_wire(JunctionRef("J_hi"), TerminalRef("M1", "pos"), color="red")
+    g = g.add_wire(JunctionRef("J_hi"), TerminalRef("B1", "a"), color="orange")
+    g = g.add_wire(JunctionRef("J_hi"), TerminalRef("D1", "cathode"), color="red")
+    g = g.add_wire(TerminalRef("POT1", "w"), TerminalRef("Q1", "G"), color="yellow")
+    g = g.add_wire(TerminalRef("M1", "neg"), JunctionRef("J_drain"), color="blue")
+    g = g.add_wire(TerminalRef("B1", "b"), JunctionRef("J_drain"), color="blue")
+    g = g.add_wire(TerminalRef("D1", "anode"), JunctionRef("J_drain"), color="purple")
+    g = g.add_wire(JunctionRef("J_drain"), TerminalRef("Q1", "D"), color="blue")
+    g = g.add_wire(TerminalRef("POT1", "b"), JunctionRef("J_gnd_r"), color="black")
+    g = g.add_wire(TerminalRef("Q1", "S"), JunctionRef("J_gnd_r"), color="black")
+    g = g.add_wire(JunctionRef("J_gnd_r"), JunctionRef("J_gnd"), color="black")
+    g = g.add_wire(TerminalRef("V1", "neg"), JunctionRef("J_gnd"), color="black")
+    g = g.add_wire(TerminalRef("GND1", "gnd"), JunctionRef("J_gnd"), color="black")
+    return CircuitDocumentV2(placed=placed, graph=g)
+
+
 EXAMPLES_CATALOG: tuple[ExampleCircuitEntry, ...] = (
     ExampleCircuitEntry(
         id="ohms_law_divider",
@@ -499,6 +595,24 @@ EXAMPLES_CATALOG: tuple[ExampleCircuitEntry, ...] = (
         description="1 kHz square clock incrementing a 4-bit binary counter directly driving a 7-segment display.",
         learning_goals=("Observe synchronous binary counting 0..F in hex"),
         builder=_build_binary_counter_4bit,
+    ),
+    ExampleCircuitEntry(
+        id="traffic_light_relay_demo",
+        title="Traffic Light & Relay Control",
+        category="Living Loads & Control",
+        difficulty="Beginner",
+        description="Click the switch during live simulation to toggle an SPDT relay between Green/Amber + pedestrian Buzzer chime and Red stop lamp with color-coded wiring.",
+        learning_goals=("Observe energized SPDT relay switching and multi-color LED loading", "Trace positive, signal, and ground paths by wire color"),
+        builder=_build_traffic_light_relay_demo,
+    ),
+    ExampleCircuitEntry(
+        id="dc_motor_speed_controller",
+        title="DC Motor Speed Controller (IRLZ44N)",
+        category="Living Loads & Control",
+        difficulty="Intermediate",
+        description="12 V fuse-protected low-side IRLZ44N MOSFET driver with potentiometer gate bias, flyback diode, status lamp, and live spinning DC motor.",
+        learning_goals=("Vary motor RPM and lamp brightness smoothly via potentiometer wiper bias", "See inductive flyback protection and fuse ratings in action"),
+        builder=_build_dc_motor_speed_controller,
     ),
 )
 
