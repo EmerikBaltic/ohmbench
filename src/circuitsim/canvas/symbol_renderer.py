@@ -782,6 +782,39 @@ class SymbolLibrary:
             painter.drawLine(QPointF(-d, -d), QPointF(d, d))
             painter.drawLine(QPointF(-d, d), QPointF(d, -d))
 
+        elif component_id == "dc_motor":
+            # DC Motor: leads, carbon brush blocks, motor circle (r = 16), vector 'M', '+' polarity
+            painter.drawLine(QPointF(-40.0, 0.0), QPointF(-18.5, 0.0))
+            painter.drawLine(QPointF(18.5, 0.0), QPointF(40.0, 0.0))
+            painter.save()
+            painter.setBrush(body_brush)
+            painter.drawRect(QRectF(-18.5, -4.5, 4.0, 9.0))
+            painter.drawRect(QRectF(14.5, -4.5, 4.0, 9.0))
+            painter.drawEllipse(QPointF(0.0, 0.0), 15.5, 15.5)
+            painter.restore()
+            # Vector 'M' inside motor casing
+            painter.drawLine(QPointF(-5.0, 5.0), QPointF(-5.0, -5.0))
+            painter.drawLine(QPointF(-5.0, -5.0), QPointF(0.0, 1.0))
+            painter.drawLine(QPointF(0.0, 1.0), QPointF(5.0, -5.0))
+            painter.drawLine(QPointF(5.0, -5.0), QPointF(5.0, 5.0))
+            # '+' polarity mark near pos lead
+            painter.drawLine(QPointF(-29.0, -9.0), QPointF(-23.0, -9.0))
+            painter.drawLine(QPointF(-26.0, -12.0), QPointF(-26.0, -6.0))
+
+        elif component_id == "buzzer":
+            # Piezo / electromagnetic buzzer: leads, dome transducer + piezo bar, '+' polarity
+            painter.drawLine(QPointF(-40.0, 0.0), QPointF(-15.0, 0.0))
+            painter.drawLine(QPointF(15.0, 0.0), QPointF(40.0, 0.0))
+            painter.save()
+            painter.setBrush(body_brush)
+            painter.drawChord(QRectF(-12.0, -16.0, 24.0, 18.0), 0, 180 * 16)
+            painter.drawRect(QRectF(-15.0, -7.0, 30.0, 17.0))
+            painter.restore()
+            painter.drawLine(QPointF(-10.0, 1.5), QPointF(10.0, 1.5))
+            # '+' polarity mark near pos lead
+            painter.drawLine(QPointF(-29.0, -9.0), QPointF(-23.0, -9.0))
+            painter.drawLine(QPointF(-26.0, -12.0), QPointF(-26.0, -6.0))
+
         elif component_id == "led":
             # IEC LED symbol with cathode flat
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -1076,18 +1109,38 @@ class SymbolLibrary:
         elif component_id == "spdt_relay":
             painter.setBrush(body_brush)
             painter.drawRect(QRectF(-44.0, -44.0, 88.0, 88.0))
-            # Coil left leads + coil box
+            # Coil left leads + coil box (energized tint when closed)
             painter.drawLine(QPointF(-60.0, -20.0), QPointF(-34.0, -20.0))
             painter.drawLine(QPointF(-60.0, 20.0), QPointF(-34.0, 20.0))
-            painter.drawRect(QRectF(-34.0, -20.0, 18.0, 40.0))
+            if state == "closed":
+                painter.save()
+                painter.setBrush(QBrush(QColor(245, 158, 11, 145)))
+                painter.drawRect(QRectF(-34.0, -20.0, 18.0, 40.0))
+                painter.restore()
+            else:
+                painter.drawRect(QRectF(-34.0, -20.0, 18.0, 40.0))
             painter.drawLine(QPointF(-34.0, 12.0), QPointF(-16.0, -12.0))
             # Switch right leads: NO (60,-40), COM (60,0), NC (60,40)
             painter.drawLine(QPointF(26.0, -40.0), QPointF(60.0, -40.0))
             painter.drawLine(QPointF(26.0, 40.0), QPointF(60.0, 40.0))
             painter.drawLine(QPointF(6.0, 0.0), QPointF(60.0, 0.0))
-            # Dashed coupling + contact arm
+            # Dashed mechanical coupling + contact arm
             target_y = -40.0 if state == "closed" else 40.0
-            painter.drawLine(QPointF(6.0, 0.0), QPointF(26.0, target_y))
+            painter.save()
+            link_color = QColor("#F59E0B") if state == "closed" else painter.pen().color()
+            link_pen = QPen(link_color, 1.3, Qt.PenStyle.DashLine)
+            painter.setPen(link_pen)
+            painter.drawLine(QPointF(-16.0, 0.0), QPointF(16.0, target_y * 0.5))
+            painter.restore()
+            if state == "closed":
+                painter.save()
+                arm_pen = QPen(QColor("#F59E0B"), max(2.2, painter.pen().widthF()))
+                arm_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                painter.setPen(arm_pen)
+                painter.drawLine(QPointF(6.0, 0.0), QPointF(26.0, target_y))
+                painter.restore()
+            else:
+                painter.drawLine(QPointF(6.0, 0.0), QPointF(26.0, target_y))
 
         elif component_id == "fuse":
             painter.setBrush(body_brush)

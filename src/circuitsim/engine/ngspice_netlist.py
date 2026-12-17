@@ -11,11 +11,13 @@ import numpy as np
 
 from circuitsim.components.base import Component
 from circuitsim.components.bjt import BJTBase
+from circuitsim.components.buzzer import Buzzer
 from circuitsim.components.capacitor import Capacitor
 from circuitsim.components.center_tap_transformer import CenterTapTransformer
 from circuitsim.components.chip_pin import ChipPin
 from circuitsim.components.comparator import Comparator
 from circuitsim.components.custom_chip import CustomChip
+from circuitsim.components.dc_motor import DCMotor
 from circuitsim.components.diode import Diode, ZenerDiode
 from circuitsim.components.function_generator import FunctionGenerator
 from circuitsim.components.ground import Ground
@@ -327,6 +329,33 @@ def compile_circuit_to_ngspice(
             x_name = _spice_elem_name("x", comp.name, used_elems)
             spice_to_ohm_comp[x_name] = comp.name
             body_lines.append(f"{x_name} {' '.join(ordered_nodes)} {sub_name}")
+            continue
+
+        if isinstance(comp, Buzzer):
+            r_val = max(1e-3, float(comp.r_load))
+            r_name = _spice_elem_name("r", f"bz_{comp.name}", used_elems)
+            spice_to_ohm_comp[r_name] = comp.name
+            r_like_branches[comp.name] = (comp.nodes[0], comp.nodes[1], r_val)
+            body_lines.append(f"{r_name} {map_node(comp.nodes[0])} {map_node(comp.nodes[1])} {_fmt_num(r_val)}")
+            continue
+
+        if isinstance(comp, DCMotor):
+            r_val = max(1e-3, float(comp.r_armature))
+            l_val = max(0.0, float(comp.l_armature))
+            na, nb = map_node(comp.nodes[0]), map_node(comp.nodes[1])
+            if l_val > 0.0:
+                n_mid = make_internal_node(f"{comp.name}_mot")
+                r_name = _spice_elem_name("r", f"m_{comp.name}", used_elems)
+                l_name = _spice_elem_name("l", f"m_{comp.name}", used_elems)
+                spice_to_ohm_comp[r_name] = comp.name
+                spice_to_ohm_comp[l_name] = comp.name
+                body_lines.append(f"{r_name} {na} {n_mid} {_fmt_num(r_val)}")
+                body_lines.append(f"{l_name} {n_mid} {nb} {_fmt_num(l_val)}")
+            else:
+                r_name = _spice_elem_name("r", f"m_{comp.name}", used_elems)
+                spice_to_ohm_comp[r_name] = comp.name
+                r_like_branches[comp.name] = (comp.nodes[0], comp.nodes[1], r_val)
+                body_lines.append(f"{r_name} {na} {nb} {_fmt_num(r_val)}")
             continue
 
         if isinstance(comp, Resistor):

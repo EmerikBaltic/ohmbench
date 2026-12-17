@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QPainter, QPen
+from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -252,6 +252,8 @@ class WorkbenchInspectorWidget(QWidget):
     theme_mode_selected = Signal(str)
     symbol_standard_changed = Signal(str)
     wire_color_changed = Signal(str)
+    led_color_changed = Signal(str)
+    reset_fuse_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -516,6 +518,49 @@ class WorkbenchInspectorWidget(QWidget):
         rt_lay.addWidget(self.btn_snap_e24)
         self.resistor_tools_widget.hide()
         self.sec_params.body_layout.addWidget(self.resistor_tools_widget)
+
+        from circuitsim.components.led import LED_COLOUR_PRESETS
+
+        self.led_tools_widget = QWidget(self.sec_params.body)
+        lt_lay = QHBoxLayout(self.led_tools_widget)
+        lt_lay.setContentsMargins(0, 3, 0, 0)
+        lt_lay.setSpacing(6)
+        lt_lbl = QLabel("LED Color", self.led_tools_widget)
+        lt_lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.led_color_combo = QComboBox(self.led_tools_widget)
+        self.led_color_combo.setMinimumHeight(24)
+        for cname, cspec in LED_COLOUR_PRESETS.items():
+            if cname == "Custom":
+                continue
+            hex_col = str(cspec.get("hex", "#FF3B30"))
+            pm = QPixmap(12, 12)
+            pm.fill(Qt.GlobalColor.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.setPen(QPen(QColor("#64748B"), 1.0))
+            p.setBrush(QBrush(QColor(hex_col)))
+            p.drawEllipse(1, 1, 10, 10)
+            p.end()
+            self.led_color_combo.addItem(QIcon(pm), cname, cname)
+        self.led_color_combo.currentIndexChanged.connect(self._on_led_color_combo_changed)
+        lt_lay.addWidget(lt_lbl)
+        lt_lay.addWidget(self.led_color_combo, 1)
+        self.led_tools_widget.hide()
+        self.sec_params.body_layout.addWidget(self.led_tools_widget)
+
+        self.fuse_tools_widget = QWidget(self.sec_params.body)
+        ft_lay = QHBoxLayout(self.fuse_tools_widget)
+        ft_lay.setContentsMargins(0, 3, 0, 0)
+        ft_lay.setSpacing(6)
+        self.btn_reset_fuse = QPushButton("Reset Fuse", self.fuse_tools_widget)
+        self.btn_reset_fuse.setObjectName("InspectorFlatToolBtn")
+        self.btn_reset_fuse.setFixedHeight(24)
+        self.btn_reset_fuse.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_reset_fuse.setToolTip("Reset a blown fuse back to intact conduction")
+        self.btn_reset_fuse.clicked.connect(self.reset_fuse_requested.emit)
+        ft_lay.addWidget(self.btn_reset_fuse, 1)
+        self.fuse_tools_widget.hide()
+        self.sec_params.body_layout.addWidget(self.fuse_tools_widget)
 
         cp_lay.addWidget(self.sec_general)
         cp_lay.addWidget(self.sec_params)
@@ -787,6 +832,13 @@ class WorkbenchInspectorWidget(QWidget):
         finally:
             self._populating_params = False
 
+    def _on_led_color_combo_changed(self, _index: int) -> None:
+        if self._populating_params:
+            return
+        color_name = str(self.led_color_combo.currentData() or self.led_color_combo.currentText() or "").strip()
+        if color_name:
+            self.led_color_changed.emit(color_name)
+
     def _on_snap_e24_clicked(self) -> None:
         from circuitsim.engine.teaching_helpers import snap_to_e_series
 
@@ -931,6 +983,27 @@ class WorkbenchInspectorWidget(QWidget):
         else:
             self.resistor_tools_widget.hide()
 
+        if comp.component_type == "led":
+            self._populating_params = True
+            try:
+                cur_cname = str(getattr(comp, "color_name", "Red") or "Red")
+                idx = self.led_color_combo.findData(cur_cname)
+                if idx >= 0:
+                    self.led_color_combo.setCurrentIndex(idx)
+            finally:
+                self._populating_params = False
+            self.led_tools_widget.show()
+        else:
+            self.led_tools_widget.hide()
+
+        if comp.component_type == "fuse":
+            blown = bool(getattr(comp, "is_blown", False))
+            self.btn_reset_fuse.setEnabled(blown)
+            self.btn_reset_fuse.setText("Reset Fuse" if blown else "Fuse Intact")
+            self.fuse_tools_widget.show()
+        else:
+            self.fuse_tools_widget.hide()
+
         self.val_v.setText(v_text)
         self.val_i.setText(i_text)
         self.val_p.setText(p_text)
@@ -963,6 +1036,10 @@ class WorkbenchInspectorWidget(QWidget):
             learn_lines.append(f"Tip: {learn_info.tip}")
         self.learn_label.setText("\n".join(learn_lines))
 
+        if comp.component_type == "fuse":
+            blown = bool(getattr(comp, "is_blown", False))
+            self.btn_reset_fuse.setEnabled(blown)
+            self.btn_reset_fuse.setText("Reset Fuse" if blown else "Fuse Intact")
         if comp.component_type == "custom_chip" and hasattr(comp, "pin_voltage_rows"):
             rows = comp.pin_voltage_rows()  # type: ignore[attr-defined]
             self.chip_pin_table.setRowCount(len(rows))
@@ -1054,6 +1131,10 @@ class WorkbenchInspectorWidget(QWidget):
             self.notes_label.clear()
             self.notes_label.hide()
 
+        if comp.component_type == "fuse":
+            blown = bool(getattr(comp, "is_blown", False))
+            self.btn_reset_fuse.setEnabled(blown)
+            self.btn_reset_fuse.setText("Reset Fuse" if blown else "Fuse Intact")
         if comp.component_type == "custom_chip" and hasattr(comp, "pin_voltage_rows"):
             rows = comp.pin_voltage_rows()  # type: ignore[attr-defined]
             if self.chip_pin_table.rowCount() == len(rows):

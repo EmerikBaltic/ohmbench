@@ -374,3 +374,143 @@ def test_v2_popular_transistors_and_spice_chips_searchable_and_simulatable(
         tr555 = run_ngspice_transient(c555, 3.0e-3, 5.0e-6)
         v_out = tr555.node_voltages["out"]
         assert float(max(v_out) - min(v_out)) > 3.0
+
+
+def test_v3_living_components_paint_and_animate_safely(
+    qapp: QApplication, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V3: Living components (LED colors, Lamp glow, DCMotor CW/CCW, Buzzer waves, Relay tint, Reset Fuse, Wire beads)."""
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QImage, QPainter
+
+    from circuitsim.canvas.component_item import ComponentItem
+    from circuitsim.canvas.symbol_renderer import SymbolLibrary
+    from circuitsim.canvas.wire_item import WireItem
+    from circuitsim.wiring.model import TerminalRef
+    from circuitsim.components import Buzzer, DCMotor, Fuse, LED, Lightbulb, SPDTRelay
+    from circuitsim.engine.simulation_session import ComponentTelemetry
+    from circuitsim.engine.solver import MNASolver
+    from circuitsim.engine.netlist import Circuit
+    from circuitsim.components import DCVoltageSource, Ground, Resistor
+
+    monkeypatch.setenv("OHMBENCH_USER_DATA_DIR", str(tmp_path / "user_data"))
+
+    # 1. DCMotor physics CW vs CCW + Buzzer activation
+    c_motor = Circuit()
+    c_motor.add(Ground("GND", "0"))
+    c_motor.add(DCVoltageSource("V1", "vp", "0", voltage=12.0))
+    m_cw = DCMotor("M1", "vp", "0", rated_voltage=12.0, rated_rpm=3000.0)
+    m_ccw = DCMotor("M2", "0", "vp", rated_voltage=12.0, rated_rpm=3000.0)
+    bz_on = Buzzer("BZ1", "vp", "0", threshold_voltage=3.0, rated_voltage=5.0)
+    c_motor.add(m_cw)
+    c_motor.add(m_ccw)
+    c_motor.add(bz_on)
+    res_dc = MNASolver(c_motor).solve_dc()
+    assert res_dc.node_voltages["vp"] == pytest.approx(12.0)
+    assert m_cw.rpm > 2000.0
+    assert m_ccw.rpm < -2000.0
+    assert bz_on.is_active and bz_on.sound_intensity > 0.9
+
+    # 2. Living Canvas Item animation & multi-theme painting (Midnight + Classic light)
+    lib = SymbolLibrary()
+    led = LED("D1", "a", "b", color_name="Amber")
+    assert led.color == "#FFBF00"
+    bulb = Lightbulb("B1", "a", "b")
+    relay = SPDTRelay("K1", "c1", "c2", "no", "com", "nc")
+    fuse = Fuse("F1", "a", "b", rating_amps=1.0)
+    fuse.is_blown = True
+
+    samples = [
+        (led, ComponentTelemetry(name="D1", component_type="led", voltage=2.0, current=0.020, power=0.04, brightness=1.0, is_over_current=False, display_value="ON")),
+        (bulb, ComponentTelemetry(name="B1", component_type="lightbulb", voltage=12.0, current=0.4, power=4.8, brightness=0.8, display_value="4.8 W")),
+        (m_cw, ComponentTelemetry(name="M1", component_type="dc_motor", voltage=12.0, current=0.5, power=6.0, motor_rpm=3000.0, display_value="3000 RPM")),
+        (m_ccw, ComponentTelemetry(name="M2", component_type="dc_motor", voltage=-12.0, current=-0.5, power=6.0, motor_rpm=-3000.0, display_value="-3000 RPM")),
+        (bz_on, ComponentTelemetry(name="BZ1", component_type="buzzer", voltage=12.0, current=0.12, power=1.44, buzzer_active=True, buzzer_intensity=1.0, display_value="ON")),
+        (relay, ComponentTelemetry(name="K1", component_type="spdt_relay", voltage=5.0, current=0.05, power=0.25, energized=True, display_value="NO")),
+    ]
+
+    for comp, tel in samples:
+        it = ComponentItem(comp, lib)
+        it.apply_telemetry(tel)
+        if isinstance(comp, DCMotor):
+            a0 = it._motor_visual_angle_deg
+            assert it.advance_living_animation(0.05)
+            delta = it._motor_visual_angle_deg - a0
+            # Handle wraparound around 360/0
+            if comp.rpm > 0:
+                assert (delta % 360.0) > 1.0
+            else:
+                assert ((-delta) % 360.0) > 1.0
+        elif isinstance(comp, Buzzer):
+            p0 = it._buzzer_wave_phase
+            assert it.advance_living_animation(0.05)
+            assert it._buzzer_wave_phase != p0
+        elif isinstance(comp, SPDTRelay):
+            assert it.symbol_state == "closed"
+
+        for th in (ThemeMode.DARK, ThemeMode.LIGHT):
+            it.set_theme(th)
+            img = QImage(160, 120, QImage.Format.Format_ARGB32)
+            img.fill(0)
+            p = QPainter(img)
+            p.translate(80.0, 60.0)
+            it.paint(p, None, None)  # type: ignore[arg-type]
+            p.end()
+
+    # Paint WireItem with anti-aliased glowing beads across both themes
+    wire = WireItem(
+        "w_bead",
+        [(0, 0), (80, 0), (80, 60)],
+        end_a=TerminalRef("R1", "a"),
+        end_b=TerminalRef("R2", "a"),
+        color="yellow",
+    )
+    wire.set_overlay_state(current_dots_enabled=True, dot_velocity=2.0, dot_phase=0.25)
+    for th in (ThemeMode.DARK, ThemeMode.LIGHT):
+        wire.set_theme(th)
+        img = QImage(120, 100, QImage.Format.Format_ARGB32)
+        img.fill(0)
+        p = QPainter(img)
+        p.translate(10.0, 10.0)
+        wire.paint(p, None, None)  # type: ignore[arg-type]
+        p.end()
+
+    # 3. Inspector LED Color dropdown + Reset Fuse button + ZERO QSlider
+    win = MainWindow(initial_theme=ThemeMode.DARK)
+    try:
+        from PySide6.QtWidgets import QSlider
+
+        assert win.inspector_widget.findChildren(QSlider) == []
+
+        it_led = win.circuit_scene.place_new_component("led", QPointF(0.0, 0.0))
+        assert it_led is not None
+        win.circuit_scene.clearSelection()
+        it_led.setSelected(True)
+        _pump(qapp, 2)
+        assert not win.inspector_widget.led_tools_widget.isHidden()
+        amber_idx = win.inspector_widget.led_color_combo.findData("Amber")
+        assert amber_idx >= 0
+        win.inspector_widget.led_color_combo.setCurrentIndex(amber_idx)
+        _pump(qapp, 2)
+        assert it_led.component.color_name == "Amber"
+        assert it_led.component.color == "#FFBF00"
+        win.circuit_scene.undo_stack.undo()
+        assert it_led.component.color_name == "Red"
+
+        it_fuse = win.circuit_scene.place_new_component("fuse", QPointF(120.0, 0.0))
+        assert it_fuse is not None
+        it_fuse.component.is_blown = True
+        win.circuit_scene.clearSelection()
+        it_fuse.setSelected(True)
+        _pump(qapp, 2)
+        assert not win.inspector_widget.fuse_tools_widget.isHidden()
+        assert win.inspector_widget.btn_reset_fuse.isEnabled()
+        win.inspector_widget.btn_reset_fuse.click()
+        _pump(qapp, 2)
+        assert not it_fuse.component.is_blown
+        assert not win.inspector_widget.btn_reset_fuse.isEnabled()
+    finally:
+        win.stop_simulation(wait=True)
+        win.circuit_scene.undo_stack.setClean()
+        win.close()
+        _pump(qapp, 4)

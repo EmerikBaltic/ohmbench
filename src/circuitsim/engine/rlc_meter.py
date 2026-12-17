@@ -11,10 +11,12 @@ import numpy as np
 
 from circuitsim.components.base import Component
 from circuitsim.components.bjt import BJTBase
+from circuitsim.components.buzzer import Buzzer
 from circuitsim.components.capacitor import Capacitor
 from circuitsim.components.center_tap_transformer import CenterTapTransformer
 from circuitsim.components.chip_pin import ChipPin
 from circuitsim.components.comparator import Comparator
+from circuitsim.components.dc_motor import DCMotor
 from circuitsim.components.diode import Diode
 from circuitsim.components.function_generator import FunctionGenerator
 from circuitsim.components.ground import Ground
@@ -455,7 +457,7 @@ def measure_rlc_impedance(
         mat_y[idx, idx] += gmin
 
     for comp in passive_sub_comps:
-        if isinstance(comp, (Resistor, Fuse, Lightbulb, Voltmeter, Ammeter)):
+        if isinstance(comp, (Resistor, DCMotor, Buzzer, Fuse, Lightbulb, Voltmeter, Ammeter)):
             if isinstance(comp, (Voltmeter, Ammeter)) and comp.is_ideal:
                 continue
             _stamp_complex_admittance(

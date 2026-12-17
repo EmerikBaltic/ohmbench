@@ -8,9 +8,11 @@ from typing import Iterable
 import numpy as np
 
 from circuitsim.components.bjt import BJTBase
+from circuitsim.components.buzzer import Buzzer
 from circuitsim.components.capacitor import Capacitor
 from circuitsim.components.center_tap_transformer import CenterTapTransformer
 from circuitsim.components.chip_pin import ChipPin
+from circuitsim.components.dc_motor import DCMotor
 from circuitsim.components.diode import Diode
 from circuitsim.components.ground import Ground
 from circuitsim.components.inductor import Inductor
@@ -271,7 +273,7 @@ def run_ac_sweep(
         for comp in circuit.flat_components():
             if isinstance(comp, (Ground, NetLabel, ChipPin)) or isinstance(comp, DCCurrentSource):
                 continue
-            if isinstance(comp, (Resistor, RLCMeter, Fuse, Lightbulb, Voltmeter, Ammeter)):
+            if isinstance(comp, (Resistor, RLCMeter, DCMotor, Buzzer, Fuse, Lightbulb, Voltmeter, Ammeter)):
                 if isinstance(comp, (Voltmeter, Ammeter)) and comp.is_ideal:
                     continue
                 _stamp_complex_admittance(

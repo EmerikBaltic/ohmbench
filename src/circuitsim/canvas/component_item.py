@@ -48,6 +48,7 @@ from circuitsim.components import (
     ACVoltageSource,
     Ammeter,
     BJTBase,
+    Buzzer,
     Capacitor,
     CenterTapTransformer,
     ChipPin,
@@ -57,6 +58,7 @@ from circuitsim.components import (
     CustomChip,
     CustomMacroBlock,
     DCCurrentSource,
+    DCMotor,
     DCVoltageSource,
     DFlipFlop,
     DigitalSequentialBlock,
@@ -126,6 +128,8 @@ COMPONENT_PREFIXES: dict[str, str] = {
     "gate_xor": "U",
     "gate_xnor": "U",
     "lightbulb": "B",
+    "dc_motor": "M",
+    "buzzer": "BZ",
     "voltmeter": "VM",
     "ammeter": "A",
     "mcu": "U",
@@ -184,6 +188,14 @@ def format_component_value_summary(comp: Component) -> str:
         if comp.burned_out:
             return "BURNED OUT"
         return f"{comp.rated_power:g}W / {comp.rated_voltage:g}V"
+    if isinstance(comp, DCMotor):
+        if comp.is_spinning:
+            return f"{int(round(comp.rpm))} RPM"
+        return f"{comp.rated_voltage:g}V / {int(round(comp.rated_rpm))}RPM"
+    if isinstance(comp, Buzzer):
+        if comp.is_active:
+            return f"{int(round(comp.resonance_hz))} Hz (ON)"
+        return f"{comp.threshold_voltage:g}V / {int(round(comp.resonance_hz))}Hz"
     if isinstance(comp, ZenerDiode):
         if comp.model_name and not comp.model_name.endswith("V"):
             return f"{comp.model_name} ({comp.v_z:g}V)"
@@ -356,6 +368,12 @@ class ComponentItem(QGraphicsObject):
         # Blown fuse POP! starburst animation state
         self._fuse_pop_progress: float = 0.0
         self._fuse_pop_anim: QVariantAnimation | None = None
+
+        # Living component animation state (DC Motor rotor & Buzzer sound waves)
+        self._motor_visual_angle_deg: float = 0.0
+        self._motor_rpm: float = 0.0
+        self._buzzer_wave_phase: float = 0.0
+        self._buzzer_intensity: float = 0.0
 
         self.setToolTip(self.get_live_tooltip(is_running=False))
         self.setAcceptHoverEvents(True)
@@ -637,6 +655,12 @@ class ComponentItem(QGraphicsObject):
                 self.trigger_fuse_pop_animation()
         elif isinstance(self.component, SPDTRelay):
             self.component.energized = telemetry.energized
+        elif isinstance(self.component, DCMotor):
+            self._motor_rpm = float(telemetry.motor_rpm or self.component.rpm)
+        elif isinstance(self.component, Buzzer):
+            self._buzzer_intensity = float(
+                telemetry.buzzer_intensity or self.component.sound_intensity
+            )
         elif isinstance(self.component, NE555):
             self.component.output_high = telemetry.output_high
 
@@ -693,6 +717,10 @@ class ComponentItem(QGraphicsObject):
         if self._fuse_pop_anim is not None:
             self._fuse_pop_anim.stop()
         self._fuse_pop_progress = 0.0
+        self._motor_visual_angle_deg = 0.0
+        self._motor_rpm = 0.0
+        self._buzzer_wave_phase = 0.0
+        self._buzzer_intensity = 0.0
         self.setToolTip(self.get_live_tooltip(is_running=False))
         self.setAcceptHoverEvents(True)
         self._is_hovered: bool = False
@@ -1461,21 +1489,40 @@ class ComponentItem(QGraphicsObject):
             return
 
         clamped = bulb.clamped_brightness
-        radius = 16.0 + 18.0 * clamped
+        radius = 16.0 + 20.0 * clamped
         grad = QRadialGradient(QPointF(0.0, 0.0), radius)
 
         if bulb.is_over_bright:
-            # Over-bright (> 100% rated power): intense white core with fiery orange/red outer ring
-            grad.setColorAt(0.0, QColor(255, 255, 240, 235))
-            grad.setColorAt(0.45, QColor(255, 210, 60, 190))
-            grad.setColorAt(0.8, QColor(255, 90, 30, 120))
+            # Over-bright (> 100% rated power): intense warm white core with fiery orange/red rim
+            grad.setColorAt(0.0, QColor(255, 255, 245, 240))
+            grad.setColorAt(0.45, QColor(255, 210, 70, 195))
+            grad.setColorAt(0.8, QColor(255, 95, 30, 125))
             grad.setColorAt(1.0, QColor(255, 40, 0, 0))
+        elif clamped < 0.35:
+            # Dim filament warm-up: deep orange-amber glow
+            t = clamped / 0.35
+            alpha_core = int(50 + 95 * t)
+            alpha_mid = int(20 + 60 * t)
+            grad.setColorAt(0.0, QColor(255, 165, 65, alpha_core))
+            grad.setColorAt(0.55, QColor(245, 115, 25, alpha_mid))
+            grad.setColorAt(1.0, QColor(220, 80, 0, 0))
+        elif clamped < 0.85:
+            # Mid-brightness tungsten amber -> warm cream
+            t = (clamped - 0.35) / 0.50
+            alpha_core = int(145 + 60 * t)
+            alpha_mid = int(80 + 50 * t)
+            g_core = int(210 + 35 * t)
+            b_core = int(115 + 75 * t)
+            grad.setColorAt(0.0, QColor(255, g_core, b_core, alpha_core))
+            grad.setColorAt(0.55, QColor(255, 198, 65, alpha_mid))
+            grad.setColorAt(1.0, QColor(255, 160, 0, 0))
         else:
-            alpha_core = int(60 + 165 * clamped)
-            alpha_mid = int(30 + 110 * clamped)
-            grad.setColorAt(0.0, QColor(255, 248, 190, alpha_core))
-            grad.setColorAt(0.55, QColor(255, 213, 79, alpha_mid))
-            grad.setColorAt(1.0, QColor(255, 180, 0, 0))
+            # Full nominal incandescent: warm-white core with golden halo
+            alpha_core = int(205 + 30 * min(1.0, (clamped - 0.85) / 0.15))
+            alpha_mid = 140
+            grad.setColorAt(0.0, QColor(255, 252, 224, alpha_core))
+            grad.setColorAt(0.5, QColor(255, 218, 95, alpha_mid))
+            grad.setColorAt(1.0, QColor(255, 175, 15, 0))
 
         painter.save()
         painter.setPen(Qt.PenStyle.NoPen)
@@ -1490,29 +1537,101 @@ class ComponentItem(QGraphicsObject):
         if led.burned_out or led.brightness <= 0.0 or abs(led.current) < 1e-5:
             return
 
-        vis = min(2.0, float(led.brightness))
-        radius = 16.0 + 16.0 * min(1.0, vis)
+        current_ratio = min(1.5, max(0.0, abs(led.current) / max(1e-6, led.rated_current)))
+        bloom = max(min(1.4, float(led.brightness)), min(1.4, current_ratio * 0.9))
+        radius = 14.0 + 18.0 * min(1.35, bloom)
         grad = QRadialGradient(QPointF(0.0, 0.0), radius)
 
         base_color = QColor(led.color)
         r, g, b = base_color.red(), base_color.green(), base_color.blue()
 
         if led.is_over_current:
-            grad.setColorAt(0.0, QColor(255, 255, 255, 230))
-            grad.setColorAt(0.35, QColor(r, g, b, 230))
-            grad.setColorAt(0.7, QColor(r, g, b, 160))
+            grad.setColorAt(0.0, QColor(255, 255, 255, 240))
+            grad.setColorAt(0.32, QColor(r, g, b, 235))
+            grad.setColorAt(0.68, QColor(255, 80, 60, 175))
             grad.setColorAt(1.0, QColor(r, g, b, 0))
         else:
-            alpha_core = int(min(220, 50 + 150 * min(1.0, vis)))
-            alpha_mid = int(min(140, 25 + 90 * min(1.0, vis)))
+            alpha_core = int(min(235, 55 + 165 * min(1.0, bloom)))
+            alpha_mid = int(min(160, 30 + 105 * min(1.0, bloom)))
             grad.setColorAt(0.0, QColor(r, g, b, alpha_core))
-            grad.setColorAt(0.55, QColor(r, g, b, alpha_mid))
+            grad.setColorAt(0.52, QColor(r, g, b, alpha_mid))
             grad.setColorAt(1.0, QColor(r, g, b, 0))
 
         painter.save()
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QBrush(grad))
         painter.drawEllipse(QPointF(0.0, 0.0), radius, radius)
+        painter.restore()
+
+    def advance_living_animation(self, dt_vis: float = 0.03) -> bool:
+        """Advance visual animation state for spinning motors and active buzzers."""
+        if self.is_ghost:
+            return False
+        updated = False
+        if isinstance(self.component, DCMotor):
+            rpm = float(self._motor_rpm or getattr(self.component, "rpm", 0.0))
+            if abs(rpm) > 0.5:
+                deg_per_sec = max(-720.0, min(720.0, (rpm / 60.0) * 360.0 * 0.25))
+                self._motor_visual_angle_deg = (
+                    self._motor_visual_angle_deg + deg_per_sec * max(0.005, dt_vis)
+                ) % 360.0
+                self.component.rotor_angle_deg = self._motor_visual_angle_deg
+                updated = True
+        elif isinstance(self.component, Buzzer):
+            intensity = float(
+                self._buzzer_intensity or getattr(self.component, "sound_intensity", 0.0)
+            )
+            if self.component.is_active and intensity > 0.02:
+                self._buzzer_wave_phase = (
+                    self._buzzer_wave_phase + max(0.005, dt_vis) * (1.8 + 1.5 * intensity)
+                ) % 1.0
+                updated = True
+        if updated:
+            self.update()
+        return updated
+
+    def _paint_dc_motor_rotor(self, painter: QPainter, motor: DCMotor) -> None:
+        rpm = float(self._motor_rpm or motor.rpm)
+        if abs(rpm) <= 0.5 and abs(self._motor_visual_angle_deg) <= 1e-6:
+            return
+        painter.save()
+        rotor_col = (
+            QColor("#F59E0B")
+            if motor.is_over_voltage
+            else (QColor("#38BDF8") if rpm >= 0.0 else QColor("#F472B6"))
+        )
+        pen = QPen(rotor_col, 1.8)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.rotate(self._motor_visual_angle_deg)
+        for k in range(3):
+            ang = math.radians(k * 120.0)
+            painter.drawLine(
+                QPointF(math.cos(ang) * 7.5, math.sin(ang) * 7.5),
+                QPointF(math.cos(ang) * 13.0, math.sin(ang) * 13.0),
+            )
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(rotor_col))
+        painter.drawEllipse(QPointF(10.5, 0.0), 2.1, 2.1)
+        painter.restore()
+
+    def _paint_buzzer_waves(self, painter: QPainter, buzzer: Buzzer) -> None:
+        intensity = float(self._buzzer_intensity or buzzer.sound_intensity)
+        if not buzzer.is_active or intensity <= 0.02:
+            return
+        painter.save()
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        base_r = 14.0
+        for k in range(3):
+            frac = (self._buzzer_wave_phase + k / 3.0) % 1.0
+            r_arc = base_r + frac * (10.0 + 6.0 * intensity)
+            alpha = int(max(0, min(230, (1.0 - frac) * (120 + 115 * intensity))))
+            wave_pen = QPen(QColor(56, 189, 248, alpha), 1.6)
+            wave_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(wave_pen)
+            rect = QRectF(-r_arc, -8.0 - r_arc, 2.0 * r_arc, 2.0 * r_arc)
+            painter.drawArc(rect, 45 * 16, 90 * 16)
         painter.restore()
 
     def _paint_seven_seg_leds(self, painter: QPainter, disp: SevenSegDisplay) -> None:
@@ -1969,6 +2088,10 @@ class ComponentItem(QGraphicsObject):
             self._paint_seven_seg_leds(painter, self.component)
         if isinstance(self.component, Oscilloscope) and not self.is_ghost:
             self._paint_oscilloscope_preview(painter, self.component)
+        if isinstance(self.component, DCMotor) and not self.is_ghost:
+            self._paint_dc_motor_rotor(painter, self.component)
+        if isinstance(self.component, Buzzer) and not self.is_ghost:
+            self._paint_buzzer_waves(painter, self.component)
         if isinstance(self.component, Fuse) and self._fuse_pop_progress > 0.0 and not self.is_ghost:
             p = self._fuse_pop_progress
             alpha = int(round(235 * p))

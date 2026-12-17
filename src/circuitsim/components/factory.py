@@ -8,12 +8,14 @@ from __future__ import annotations
 
 from circuitsim.components.base import Component
 from circuitsim.components.bjt import NPNBJT, PNPBJT
+from circuitsim.components.buzzer import Buzzer
 from circuitsim.components.capacitor import Capacitor
 from circuitsim.components.center_tap_transformer import CenterTapTransformer
 from circuitsim.components.chip_pin import ChipPin
 from circuitsim.components.comparator import Comparator
 from circuitsim.components.custom_chip import CustomChip
 from circuitsim.components.custom_macro import CustomMacroBlock, package_subcircuit_macro
+from circuitsim.components.dc_motor import DCMotor
 from circuitsim.components.ground import Ground
 from circuitsim.components.inductor import Inductor
 from circuitsim.components.diode import Diode, ZenerDiode
@@ -64,6 +66,8 @@ KNOWN_COMPONENT_TYPES: tuple[str, ...] = (
     "spdt_relay",
     "fuse",
     "lightbulb",
+    "dc_motor",
+    "buzzer",
     "led",
     "diode",
     "zener_diode",
@@ -145,6 +149,10 @@ def create_default_component_model(component_id: str, name: str) -> Component:
         return Fuse(name, n0, n1)
     if component_id == "lightbulb":
         return Lightbulb(name, n0, n1, rated_power=60.0, rated_voltage=120.0)
+    if component_id == "dc_motor":
+        return DCMotor(name, n0, n1, r_armature=24.0, rated_voltage=12.0, rated_rpm=3000.0)
+    if component_id == "buzzer":
+        return Buzzer(name, n0, n1, r_load=100.0, threshold_voltage=3.0, rated_voltage=5.0)
     if component_id == "led":
         return LED(name, n0, n1, forward_voltage=2.0, color_name="Red")
     if component_id == "diode":

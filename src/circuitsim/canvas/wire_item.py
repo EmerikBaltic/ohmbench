@@ -355,7 +355,7 @@ class WireItem(QGraphicsObject):
 
         active_color: QColor | None = None
         if self.is_preview:
-            spec_p = WIRE_COLOR_PALETTE.get(self.wire_color, WIRE_COLOR_PALETTE["default"])
+            spec_p = WIRE_COLOR_PALETTE[normalize_wire_color(self.wire_color)]
             prev_col = QColor(spec_p.hex) if (spec_p.key != "default" and spec_p.hex) else QColor(palette.terminal_hover)
             pen = QPen(
                 prev_col,
@@ -462,7 +462,7 @@ class WireItem(QGraphicsObject):
                 painter.setPen(pen)
                 painter.drawPath(self._path)
             else:
-                spec = WIRE_COLOR_PALETTE.get(self.wire_color, WIRE_COLOR_PALETTE["default"])
+                spec = WIRE_COLOR_PALETTE[normalize_wire_color(self.wire_color)]
                 if spec.key == "default" or not spec.hex:
                     active_color = QColor(palette.wire_color)
                     pen = QPen(
@@ -525,10 +525,25 @@ class WireItem(QGraphicsObject):
         if not self.is_preview and self.current_dots_enabled and abs(self.dot_velocity) > 0.0:
             dot_pts = self._sample_dot_positions()
             if dot_pts:
+                painter.save()
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QBrush(QColor("#FFD166")))
+                # Theme-safe anti-aliased glowing beads: soft outer halo + crisp bright core
+                is_dark = palette.is_dark
+                halo_col = QColor(255, 214, 102, 105) if is_dark else QColor(217, 119, 6, 95)
+                core_col = QColor("#FFE58F") if is_dark else QColor("#B45309")
+                if self.wire_color in ("yellow", "white", "orange") and not is_dark:
+                    halo_col = QColor(37, 99, 235, 95)
+                    core_col = QColor("#1D4ED8")
+                elif self.wire_color in ("yellow",) and is_dark:
+                    halo_col = QColor(56, 189, 248, 120)
+                    core_col = QColor("#E0F2FE")
+                painter.setBrush(QBrush(halo_col))
                 for dp in dot_pts:
-                    painter.drawEllipse(dp, 2.5, 2.5)
+                    painter.drawEllipse(dp, 4.1, 4.1)
+                painter.setBrush(QBrush(core_col))
+                for dp in dot_pts:
+                    painter.drawEllipse(dp, 2.1, 2.1)
+                painter.restore()
 
         sc = self.scene()
         suppress_chrome = bool(sc is not None and getattr(sc, "_suppress_export_chrome", False))

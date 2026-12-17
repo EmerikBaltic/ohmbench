@@ -142,6 +142,17 @@ _DEFAULT_PARAMETERS_BY_TYPE: dict[str, tuple[ComponentParameter, ...]] = {
         ComponentParameter("rated_power", "Rated Power", "W"),
         ComponentParameter("rated_voltage", "Rated Voltage", "V"),
     ),
+    "dc_motor": (
+        ComponentParameter("r_armature", "Armature Resistance", "Ω"),
+        ComponentParameter("rated_voltage", "Rated Voltage", "V"),
+        ComponentParameter("rated_rpm", "Rated Speed", "RPM"),
+    ),
+    "buzzer": (
+        ComponentParameter("r_load", "Load Resistance", "Ω"),
+        ComponentParameter("threshold_voltage", "Threshold Voltage", "V"),
+        ComponentParameter("rated_voltage", "Rated Voltage", "V"),
+        ComponentParameter("resonance_hz", "Tone Frequency", "Hz"),
+    ),
     "led": (
         ComponentParameter("forward_voltage", "Forward Voltage", "V"),
         ComponentParameter("rated_current", "Rated Current", "A"),

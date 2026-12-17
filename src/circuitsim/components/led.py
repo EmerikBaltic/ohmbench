@@ -18,6 +18,11 @@ LED_COLOUR_PRESETS: dict[str, dict[str, object]] = {
         "hex": "#FF9500",
         "datasheet_range": "1.9–2.4 V",
     },
+    "Amber": {
+        "forward_voltage": 2.0,
+        "hex": "#FFBF00",
+        "datasheet_range": "1.9–2.4 V",
+    },
     "Yellow": {
         "forward_voltage": 2.1,
         "hex": "#FFCC00",

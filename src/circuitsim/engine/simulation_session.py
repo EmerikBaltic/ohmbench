@@ -34,8 +34,10 @@ if TYPE_CHECKING:
         WireSpec,
     )
 from circuitsim.components.base import Component, coerce_component_parameter_value
+from circuitsim.components.buzzer import Buzzer
 from circuitsim.components.capacitor import Capacitor
 from circuitsim.components.custom_chip import CustomChip
+from circuitsim.components.dc_motor import DCMotor
 from circuitsim.components.function_generator import FunctionGenerator
 from circuitsim.components.led import LED
 from circuitsim.components.lightbulb import Lightbulb
@@ -280,6 +282,10 @@ class ComponentTelemetry:
     is_blown: bool = False
     energized: bool = False
     output_high: bool = False
+    motor_rpm: float = 0.0
+    motor_angle_deg: float = 0.0
+    buzzer_active: bool = False
+    buzzer_intensity: float = 0.0
 
 
 class DiagnosticMessage(str):
@@ -353,6 +359,15 @@ def format_component_canvas_text(comp: Component) -> str:
         if comp.burned_out:
             return "BURNED OUT"
         return f"{comp.rated_power:g}W / {comp.rated_voltage:g}V"
+    if isinstance(comp, DCMotor):
+        if comp.is_spinning:
+            direction = "CW" if comp.rpm >= 0.0 else "CCW"
+            return f"{abs(comp.rpm):.0f} RPM {direction}"
+        return f"{comp.rated_voltage:g}V Motor"
+    if isinstance(comp, Buzzer):
+        if comp.is_active:
+            return f"TONE {format_engineering_value(comp.resonance_hz, 'Hz')}"
+        return format_engineering_value(comp.resonance_hz, "Hz")
     if isinstance(comp, LogicGate):
         return "H" if comp.output_level else "L"
     if isinstance(comp, LogicProbe):
@@ -1694,6 +1709,10 @@ class SimulationSession:
                 is_blown=bool(getattr(comp, "is_blown", False)),
                 energized=bool(getattr(comp, "energized", False)),
                 output_high=bool(getattr(comp, "output_high", False)),
+                motor_rpm=float(comp.rpm) if isinstance(comp, DCMotor) else 0.0,
+                motor_angle_deg=float(comp.rotor_angle_deg) if isinstance(comp, DCMotor) else 0.0,
+                buzzer_active=bool(comp.is_active) if isinstance(comp, Buzzer) else False,
+                buzzer_intensity=float(comp.sound_intensity) if isinstance(comp, Buzzer) else 0.0,
             )
 
         active_eng, eng_label, _ = self.resolve_effective_engine()

@@ -12,6 +12,7 @@ from circuitsim.components import (
     ACVoltageSource,
     Ammeter,
     BJTBase,
+    Buzzer,
     Capacitor,
     CenterTapTransformer,
     ChipPin,
@@ -19,6 +20,7 @@ from circuitsim.components import (
     CustomChip,
     CustomChipDefinition,
     DCCurrentSource,
+    DCMotor,
     DCVoltageSource,
     DigitalSequentialBlock,
     Diode,
@@ -296,6 +298,18 @@ def export_to_spice_netlist(
                 safe_name = sanitize_spice_comment(comp.name, fallback="LAMP")
                 out_lines.append(
                     f"{cname} {resolve_node(comp.nodes[0])} {resolve_node(comp.nodes[1])} {format_spice_value(comp.r_hot)} ; Lightbulb {safe_name} ({comp.rated_power:g}W/{comp.rated_voltage:g}V)"
+                )
+            elif isinstance(comp, Buzzer):
+                cname = _spice_card_name("R", f"BZ_{comp.name}")
+                safe_name = sanitize_spice_comment(comp.name, fallback="BZ")
+                out_lines.append(
+                    f"{cname} {resolve_node(comp.nodes[0])} {resolve_node(comp.nodes[1])} {format_spice_value(comp.r_load)} ; Buzzer {safe_name} ({comp.resonance_hz:g}Hz)"
+                )
+            elif isinstance(comp, DCMotor):
+                rname = _spice_card_name("R", f"M_{comp.name}")
+                safe_name = sanitize_spice_comment(comp.name, fallback="M")
+                out_lines.append(
+                    f"{rname} {resolve_node(comp.nodes[0])} {resolve_node(comp.nodes[1])} {format_spice_value(comp.r_armature)} ; DCMotor {safe_name} ({comp.rated_voltage:g}V {comp.rated_rpm:g}RPM)"
                 )
             elif isinstance(comp, ZenerDiode):
                 dname = _spice_card_name("D", comp.name)

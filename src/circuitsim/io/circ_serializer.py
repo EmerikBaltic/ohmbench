@@ -77,6 +77,7 @@ _EXTRA_SETTINGS: dict[str, dict[str, str]] = {
     },
     "wav_voltage": {"wav_path": "str", "sample_rate_hz": "float", "loop": "bool"},
     "lightbulb": {"use_filament_model": "bool", "burnout_enabled": "bool"},
+    "dc_motor": {"l_armature": "float", "max_voltage": "float"},
     "led": {
         "color_name": "str",
         "color": "str",

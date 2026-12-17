@@ -12,10 +12,12 @@ import numpy as np
 from scipy.linalg import lu_factor, lu_solve
 
 from circuitsim.components.bjt import BJTBase
+from circuitsim.components.buzzer import Buzzer
 from circuitsim.components.capacitor import Capacitor
 from circuitsim.components.center_tap_transformer import CenterTapTransformer
 from circuitsim.components.chip_pin import ChipPin
 from circuitsim.components.custom_chip import CustomChip
+from circuitsim.components.dc_motor import DCMotor
 from circuitsim.components.diode import Diode
 from circuitsim.components.function_generator import FunctionGenerator
 from circuitsim.components.ground import Ground
@@ -275,6 +277,7 @@ class MNASolver:
         self._bucket_relays: tuple[SPDTRelay, ...] = ()
         self._bucket_sequential: tuple[DigitalSequentialBlock, ...] = ()
         self._bucket_oscilloscopes: tuple[Oscilloscope, ...] = ()
+        self._bucket_dc_motors: tuple[DCMotor, ...] = ()
 
     def _check_cancelled(self, cancel_event: threading.Event | None) -> None:
         ev = cancel_event if cancel_event is not None else self._cancel_event
@@ -324,14 +327,18 @@ class MNASolver:
         relays: list[SPDTRelay] = []
         sequential_blocks: list[DigitalSequentialBlock] = []
         oscilloscopes: list[Oscilloscope] = []
+        dc_motors: list[DCMotor] = []
 
         is_linear_lu = True
         for comp in raw_comps:
             if isinstance(comp, Ground):
                 tagged.append((comp, _TAG_GROUND))
                 grounded_nodes.append(comp.node)
-            elif isinstance(comp, (Resistor, RLCMeter)):
+            elif isinstance(comp, (Resistor, RLCMeter, Buzzer)):
                 tagged.append((comp, _TAG_RESISTOR))
+            elif isinstance(comp, DCMotor):
+                tagged.append((comp, _TAG_RESISTOR))
+                dc_motors.append(comp)
             elif isinstance(comp, Lightbulb):
                 tagged.append((comp, _TAG_LIGHTBULB))
                 lightbulbs.append(comp)
@@ -461,6 +468,7 @@ class MNASolver:
         self._bucket_relays = tuple(relays)
         self._bucket_sequential = tuple(sequential_blocks)
         self._bucket_oscilloscopes = tuple(oscilloscopes)
+        self._bucket_dc_motors = tuple(dc_motors)
         self._buckets_len = len(tagged)
         self._buckets_version = circ_ver
 
@@ -1119,7 +1127,7 @@ class MNASolver:
         for comp in self.circuit.flat_components():
             if isinstance(
                 comp,
-                (Resistor, RLCMeter, Switch, PushButton, Fuse, Lightbulb, Voltmeter, Ammeter, LED),
+                (Resistor, RLCMeter, DCMotor, Buzzer, Switch, PushButton, Fuse, Lightbulb, Voltmeter, Ammeter, LED),
             ):
                 if isinstance(comp, (Voltmeter, Ammeter)) and comp.is_ideal:
                     sig.append(0.0)
@@ -1294,7 +1302,7 @@ class MNASolver:
         for comp in self.circuit.flat_components():
             if isinstance(comp, (Ground, NetLabel, ChipPin)):
                 continue
-            if isinstance(comp, (Resistor, RLCMeter, Fuse, Lightbulb, Voltmeter, Ammeter)):
+            if isinstance(comp, (Resistor, RLCMeter, DCMotor, Buzzer, Fuse, Lightbulb, Voltmeter, Ammeter)):
                 if isinstance(comp, (Voltmeter, Ammeter)) and comp.is_ideal:
                     continue
                 self._stamp_conductance(
@@ -1833,7 +1841,7 @@ class MNASolver:
             mat[idx, idx] += max(self.gmin, 1e-15)
 
         for comp in self.circuit.flat_components():
-            if isinstance(comp, (Resistor, RLCMeter, Switch, Lightbulb, Voltmeter, Ammeter)):
+            if isinstance(comp, (Resistor, RLCMeter, DCMotor, Buzzer, Switch, Lightbulb, Voltmeter, Ammeter)):
                 if isinstance(comp, (Voltmeter, Ammeter)) and getattr(comp, "is_ideal", False):
                     continue
                 g = comp.conductance
@@ -2904,7 +2912,7 @@ class MNASolver:
             v_ab = v_a - v_b
             comp.voltage = v_ab
 
-            if isinstance(comp, (Resistor, RLCMeter, Switch, Fuse, Lightbulb, Voltmeter, Ammeter)):
+            if isinstance(comp, (Resistor, RLCMeter, DCMotor, Buzzer, Switch, Fuse, Lightbulb, Voltmeter, Ammeter)):
                 if isinstance(comp, Voltmeter):
                     if comp.is_ideal:
                         i_ab = 0.0
@@ -3042,7 +3050,7 @@ class MNASolver:
             mat[idx, idx] += max(self.gmin, 1e-15)
 
         for comp in self.circuit.flat_components():
-            if isinstance(comp, (Resistor, RLCMeter, Switch, Fuse, Lightbulb, Voltmeter, Ammeter)):
+            if isinstance(comp, (Resistor, RLCMeter, DCMotor, Buzzer, Switch, Fuse, Lightbulb, Voltmeter, Ammeter)):
                 g = comp.conductance
                 ia = node_to_idx.get(comp.nodes[0])
                 ib = node_to_idx.get(comp.nodes[1])
@@ -3884,6 +3892,8 @@ class MNASolver:
 
         for comp in self._bucket_voltmeters:
             self._update_voltmeter_loading(comp)
+        for motor in self._bucket_dc_motors:
+            motor.advance_mechanical_state(dt)
 
         sync_custom_chip_telemetry(self.circuit.components, node_voltages)
         self.sim_time = t_next

@@ -14,6 +14,8 @@ DEFAULT_SAFE_RATINGS: dict[str, dict[str, float]] = {
     "diode": {"max_current_a": 1.0},
     "zener_diode": {"max_power_w": 0.50},
     "capacitor": {"max_voltage_v": 50.0},
+    "dc_motor": {"max_voltage_v": 24.0},
+    "buzzer": {"max_voltage_v": 15.0},
 }
 
 E12_MANTISSAS: tuple[float, ...] = (
@@ -362,6 +364,50 @@ def get_component_learning_info(
             formulas=("Inv Gain = -Rf / Rin", "Non-Inv Gain = 1 + Rf / Rg", "V+ ≈ V- (negative feedback)"),
             live_facts=tuple(live_facts),
             tip="Negative feedback creates linear gain; positive feedback forms a Schmitt trigger.",
+        )
+    if ctype == "lightbulb":
+        return ComponentLearningInfo(
+            title=f"Incandescent Lamp ({cname})",
+            summary="Heats a resistive filament toward rated brightness when P = V² / R approaches rated wattage.",
+            formulas=("R_hot = V_rated² / P_rated", "P = V · I = V² / R_eff", "Brightness = P / P_rated"),
+            live_facts=tuple(live_facts),
+            tip="Running far above rated power dims safety margin and can trigger filament burnout.",
+        )
+    if ctype == "dc_motor":
+        rpm = float(getattr(component, "rpm", 0.0))
+        live_facts.insert(0, f"Speed ≈ {abs(rpm):.0f} RPM ({'CW' if rpm >= 0 else 'CCW'})")
+        return ComponentLearningInfo(
+            title=f"DC Motor ({cname})",
+            summary="Converts DC electrical power into shaft rotation whose speed & direction follow voltage polarity.",
+            formulas=("I_arm = V / R_armature", "ω ≈ (V / V_rated) · ω_rated", "P_elec = V · I"),
+            live_facts=tuple(live_facts),
+            tip="Reverse polarity to reverse rotation, and place a flyback diode across the motor when switching with transistors.",
+        )
+    if ctype == "buzzer":
+        active = bool(getattr(component, "is_active", False))
+        live_facts.insert(0, f"State: {'Active Tone' if active else 'Silent (below V_th)'}")
+        return ComponentLearningInfo(
+            title=f"Piezo Buzzer ({cname})",
+            summary="Emits acoustic sound waves when terminal voltage meets or exceeds its threshold voltage.",
+            formulas=("Active when |V| ≥ V_th", "I = V / R_load"),
+            live_facts=tuple(live_facts),
+            tip="Drive buzzers directly from logic outputs, 555 timers, or NPN low-side transistor switches.",
+        )
+    if ctype == "spdt_relay":
+        return ComponentLearningInfo(
+            title=f"SPDT Electromechanical Relay ({cname})",
+            summary="Electromagnet coil switches COM from NC to NO once coil voltage crosses pull-in threshold.",
+            formulas=("V_coil ≥ V_pull_in → COM connects NO", "I_coil = V_coil / R_coil"),
+            live_facts=tuple(live_facts),
+            tip="Always add an antiparallel flyback diode (1N4007 / 1N4148) across relay coils.",
+        )
+    if ctype == "fuse":
+        return ComponentLearningInfo(
+            title=f"Overcurrent Fuse ({cname})",
+            summary="Protective low-resistance link that melts open if current exceeds its ampere rating.",
+            formulas=("I²·t trip curve", "R_open ≈ 1 GΩ when blown"),
+            live_facts=tuple(live_facts),
+            tip="Fix the short circuit or overload, then click Reset Fuse to restore continuity.",
         )
     if ctype in ("dc_voltage", "ac_voltage", "function_generator", "dc_current"):
         return ComponentLearningInfo(

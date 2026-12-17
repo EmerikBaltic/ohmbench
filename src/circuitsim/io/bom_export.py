@@ -50,6 +50,8 @@ _PACKAGE_BY_TYPE: dict[str, str] = {
     "fuse": "FUSE-5x20",
     "switch": "SPST",
     "lightbulb": "LAMP",
+    "dc_motor": "MOTOR-DC",
+    "buzzer": "PIEZO-BZ",
     "oscilloscope": "DSO-1062D",
 }
 

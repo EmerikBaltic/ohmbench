@@ -1361,6 +1361,12 @@ class MainWindow(QMainWindow):
         self.inspector_widget.wire_color_changed.connect(
             self._on_inspector_wire_color_changed
         )
+        self.inspector_widget.led_color_changed.connect(
+            self._on_inspector_led_color_changed
+        )
+        self.inspector_widget.reset_fuse_requested.connect(
+            self._on_inspector_reset_fuse_requested
+        )
 
         # Compatibility mirror label kept strictly in sync (hidden visually)
         self.info_label = QLabel(self.get_shortcuts_help_text(), self.info_dock)
@@ -3623,6 +3629,61 @@ class MainWindow(QMainWindow):
 
     def _on_inspector_wire_color_changed(self, color_key: str) -> None:
         self._on_wire_color_selected(color_key)
+
+    def _on_inspector_led_color_changed(self, color_name: str) -> None:
+        from circuitsim.canvas.commands import EditComponentParametersCommand
+        from circuitsim.components.led import LED, LED_COLOUR_PRESETS
+
+        sel = [
+            it
+            for it in self.circuit_scene.selectedItems()
+            if isinstance(it, ComponentItem)
+        ]
+        if len(sel) != 1 or not isinstance(sel[0].component, LED):
+            return
+        item = sel[0]
+        led = item.component
+        preset = LED_COLOUR_PRESETS.get(color_name)
+        if preset is None:
+            return
+        old_params: dict[str, object] = {
+            "color_name": led.color_name,
+            "color": led.color,
+            "forward_voltage": float(led.forward_voltage),
+        }
+        new_params: dict[str, object] = {
+            "color_name": str(color_name),
+            "color": str(preset.get("hex", led.color)),
+            "forward_voltage": float(preset.get("forward_voltage", led.forward_voltage)),
+        }
+        if (
+            old_params["color_name"] == new_params["color_name"]
+            and old_params["color"] == new_params["color"]
+            and abs(float(old_params["forward_voltage"]) - float(new_params["forward_voltage"])) < 1e-12  # type: ignore[arg-type]
+        ):
+            return
+        cmd = EditComponentParametersCommand(
+            self.circuit_scene,
+            item,
+            old_params,
+            new_params,
+        )
+        self.circuit_scene.undo_stack.push(cmd)
+        self._update_info_panel(item)
+
+    def _on_inspector_reset_fuse_requested(self) -> None:
+        from circuitsim.components import Fuse
+
+        sel = [
+            it
+            for it in self.circuit_scene.selectedItems()
+            if isinstance(it, ComponentItem)
+        ]
+        if len(sel) != 1 or not isinstance(sel[0].component, Fuse):
+            return
+        item = sel[0]
+        self.circuit_scene.reset_fuse_item(item)
+        self._update_info_panel(item)
 
     def apply_theme(self, theme: ThemeMode | str, *, persist: bool = True) -> None:
         """Apply any supported `ThemeMode` across window chrome, palette icons, and canvas."""

@@ -51,6 +51,8 @@ _DISPLAY_TYPE_NAMES: dict[str, str] = {
     "transformer": "Transformer",
     "center_tap_transformer": "Center-Tap Transformer",
     "lightbulb": "Lightbulb",
+    "dc_motor": "DC Motor",
+    "buzzer": "Piezo Buzzer",
     "d_flipflop": "D Flip-Flop",
     "jk_flipflop": "JK Flip-Flop",
     "counter_4bit": "4-Bit Counter",

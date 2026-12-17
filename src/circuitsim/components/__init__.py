@@ -2,6 +2,7 @@
 
 from circuitsim.components.base import Component, ComponentParameter
 from circuitsim.components.bjt import BJTBase, NPNBJT, PNPBJT
+from circuitsim.components.buzzer import Buzzer
 from circuitsim.components.capacitor import Capacitor
 from circuitsim.components.center_tap_transformer import CenterTapTransformer
 from circuitsim.components.chip_pin import ChipPin
@@ -17,6 +18,7 @@ from circuitsim.components.custom_macro import (
     SubcircuitMacroDef,
     package_subcircuit_macro,
 )
+from circuitsim.components.dc_motor import DCMotor
 from circuitsim.components.diode import Diode, ZenerDiode
 from circuitsim.components.factory import (
     KNOWN_COMPONENT_TYPES,
@@ -27,6 +29,8 @@ from circuitsim.components.ground import Ground
 from circuitsim.components.inductor import Inductor
 from circuitsim.components.led import LED, LED_COLOUR_PRESETS
 from circuitsim.components.lightbulb import Lightbulb
+
+Lamp = Lightbulb
 from circuitsim.components.logic_gate import (
     GATE_COMPONENT_TYPES,
     GATE_OPERATIONS,
@@ -69,6 +73,7 @@ __all__ = [
     "ACVoltageSource",
     "Ammeter",
     "BJTBase",
+    "Buzzer",
     "Capacitor",
     "CenterTapTransformer",
     "ChipPin",
@@ -82,6 +87,7 @@ __all__ = [
     "CustomMacroBlock",
     "compute_chip_edit_pin_positions",
     "DCCurrentSource",
+    "DCMotor",
     "DCVoltageSource",
     "DFlipFlop",
     "DigitalSequentialBlock",
@@ -98,6 +104,7 @@ __all__ = [
     "LED_COLOUR_PRESETS",
     "LOGIC_FAMILY_PRESETS",
     "LOGIC_PROBE_FAMILIES",
+    "Lamp",
     "Lightbulb",
     "LogicGate",
     "LogicProbe",

@@ -1,0 +1,15 @@
+{
+  "id": "buzzer",
+  "display_name": "Piezo Buzzer",
+  "category": "Loads",
+  "style": "iec",
+  "grid_size": [4, 2],
+  "terminals": [
+    {"name": "pos", "grid_pos": [-2, 0]},
+    {"name": "neg", "grid_pos": [2, 0]}
+  ],
+  "label_offset": [0, -1.3],
+  "value_offset": [0, 1.3],
+  "default_svg": "",
+  "states": {}
+}

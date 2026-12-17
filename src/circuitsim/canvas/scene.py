@@ -3784,7 +3784,7 @@ class CircuitScene(QGraphicsScene):
         new_graph = old_graph.set_wires_color(wire_ids, norm)
         if new_graph is old_graph:
             return False
-        spec = WIRE_COLOR_PALETTE.get(norm, WIRE_COLOR_PALETTE["default"])
+        spec = WIRE_COLOR_PALETTE[norm]
         self.undo_stack.push(
             SetWireColorCommand(
                 self,
@@ -4398,11 +4398,19 @@ class CircuitScene(QGraphicsScene):
             f"{info['text']}  |  V({tgt_id})={va:+.3f} V, V({ref_id})={vb:+.3f} V",
         )
 
+    def _has_living_animated_components(self) -> bool:
+        for item in self._placed_items:
+            comp = item.component
+            c_type = getattr(comp, "component_type", "")
+            if c_type in ("dc_motor", "buzzer"):
+                return True
+        return False
+
     def _sync_dot_anim_timer(self) -> None:
         should_run = (
-            self.current_dots_enabled
-            and self.is_simulation_running
+            self.is_simulation_running
             and not self._is_shutting_down
+            and (self.current_dots_enabled or self._has_living_animated_components())
         )
         if should_run and not self._dot_anim_timer.isActive():
             self._dot_anim_timer.start()
@@ -4410,11 +4418,15 @@ class CircuitScene(QGraphicsScene):
             self._dot_anim_timer.stop()
 
     def step_current_dot_animation(self, step_scale: float = 0.12) -> None:
-        """Advance animated current dot phase on all placed wires."""
-        if not self.current_dots_enabled or not self.is_simulation_running:
+        """Advance animated current dot phase on all placed wires and living loads."""
+        if not self.is_simulation_running:
             return
-        for wire in self._wire_items:
-            wire.advance_dot_phase(step_scale)
+        if self.current_dots_enabled:
+            for wire in self._wire_items:
+                wire.advance_dot_phase(step_scale)
+        dt_vis = max(0.01, float(self._dot_anim_timer.interval()) / 1000.0)
+        for item in self._placed_items:
+            item.advance_living_animation(dt_vis)
 
     def set_stress_warnings_enabled(self, enabled: bool) -> None:
         """Enable or disable amber derating and red overload/smoke warning badges (F4)."""
