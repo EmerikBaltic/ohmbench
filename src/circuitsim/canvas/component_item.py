@@ -14,6 +14,7 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QPixmap,
     QPolygonF,
     QRadialGradient,
     QTransform,
@@ -343,6 +344,7 @@ class ComponentItem(QGraphicsObject):
 
         # Live simulation visual states
         self.live_display_value: str | None = None
+        self.logic_level: str = ""
         self.diagnostic_severity: str | None = None  # "error", "warning", or None
         self.diagnostic_message: str = ""
         self.diagnostic_code: str = ""
@@ -374,6 +376,8 @@ class ComponentItem(QGraphicsObject):
         self._motor_rpm: float = 0.0
         self._buzzer_wave_phase: float = 0.0
         self._buzzer_intensity: float = 0.0
+        self._last_telemetry_visual_key: tuple[object, ...] | None = None
+        self._cached_glow_active: bool = False
 
         self.setToolTip(self.get_live_tooltip(is_running=False))
         self.setAcceptHoverEvents(True)
@@ -613,18 +617,30 @@ class ComponentItem(QGraphicsObject):
         self.component.voltage = telemetry.voltage
         self.component.current = telemetry.current
         self.component.power = telemetry.power
-        self.live_display_value = (
+        new_disp = (
             self.component.display_value
             if isinstance(self.component, RLCMeter) and self.component.last_measurement is not None
             else telemetry.display_value
         )
+        self.live_display_value = new_disp
 
+        glow_bucket = 0
         if isinstance(self.component, Lightbulb):
             self.component.burned_out = telemetry.burned_out
+            if not telemetry.burned_out and self.component.brightness > 0.005:
+                glow_bucket = min(14, max(1, int(round(self.component.clamped_brightness * 12.0))))
         elif isinstance(self.component, LED):
             self.component.burned_out = telemetry.burned_out
             self.component.brightness = telemetry.brightness
             self.component.is_over_current = telemetry.is_over_current
+            if (
+                not telemetry.burned_out
+                and telemetry.brightness > 0.0
+                and abs(telemetry.current) >= 1e-5
+            ):
+                cr = min(1.5, max(0.0, abs(telemetry.current) / max(1e-6, self.component.rated_current)))
+                bl = max(min(1.4, float(telemetry.brightness)), min(1.4, cr * 0.9))
+                glow_bucket = min(16, max(1, int(round(bl * 12.0))))
         elif isinstance(self.component, Switch):
             if self.component.closed != telemetry.switch_closed:
                 self.animate_switch_state(telemetry.switch_closed)
@@ -664,7 +680,36 @@ class ComponentItem(QGraphicsObject):
         elif isinstance(self.component, NE555):
             self.component.output_high = telemetry.output_high
 
-        self.setToolTip(self.get_live_tooltip(is_running=True))
+        visual_key: tuple[object, ...] = (
+            new_disp if (self.component.show_value or isinstance(self.component, (Voltmeter, Ammeter, RLCMeter))) else "",
+            telemetry.burned_out,
+            glow_bucket,
+            telemetry.is_over_current,
+            self.component.is_over_bright if isinstance(self.component, Lightbulb) else False,
+            telemetry.switch_closed,
+            telemetry.switch_arcing,
+            self.logic_level,
+            telemetry.decoded_hex_char,
+            telemetry.active_segments,
+            telemetry.state_q,
+            telemetry.count,
+            telemetry.is_blown,
+            telemetry.energized,
+            round(float(self._motor_rpm), 1),
+            bool(isinstance(self.component, Buzzer) and self.component.is_active),
+            int(round(self._buzzer_intensity * 10.0)),
+            telemetry.output_high,
+            telemetry.loading_error_message,
+        )
+        if visual_key == self._last_telemetry_visual_key:
+            return
+        self._last_telemetry_visual_key = visual_key
+        glow_now = glow_bucket > 0 or (
+            isinstance(self.component, Buzzer) and self.component.is_active
+        )
+        if glow_now != self._cached_glow_active:
+            self._cached_glow_active = glow_now
+            self.prepareGeometryChange()
         self.update()
 
     def set_stress_state(
@@ -721,6 +766,8 @@ class ComponentItem(QGraphicsObject):
         self._motor_rpm = 0.0
         self._buzzer_wave_phase = 0.0
         self._buzzer_intensity = 0.0
+        self._last_telemetry_visual_key = None
+        self._cached_glow_active = False
         self.setToolTip(self.get_live_tooltip(is_running=False))
         self.setAcceptHoverEvents(True)
         self._is_hovered: bool = False
@@ -777,6 +824,7 @@ class ComponentItem(QGraphicsObject):
 
     def hoverEnterEvent(self, event: QGraphicsSceneHoverEvent) -> None:
         self._is_hovered = True
+        self.setToolTip(self.get_live_tooltip(is_running=self.live_display_value is not None))
         self.update()
         super().hoverEnterEvent(event)
 
@@ -1348,7 +1396,21 @@ class ComponentItem(QGraphicsObject):
         bulb_lit = (
             isinstance(self.component, Lightbulb)
             and not self.is_ghost
+            and not self.component.burned_out
+            and getattr(self.component, "brightness", 0.0) > 0.005
+        )
+        led_lit = (
+            isinstance(self.component, LED)
+            and not self.is_ghost
+            and not self.component.burned_out
             and getattr(self.component, "brightness", 0.0) > 0.0
+            and abs(getattr(self.component, "current", 0.0)) >= 1e-5
+        )
+        buzzer_active = (
+            isinstance(self.component, Buzzer)
+            and not self.is_ghost
+            and self.component.is_active
+            and float(self._buzzer_intensity or self.component.sound_intensity) > 0.02
         )
         pinout_vis = bool(getattr(self, "_pinout_overlay_enabled", False))
         chip_pin_key = (
@@ -1374,6 +1436,8 @@ class ComponentItem(QGraphicsObject):
             is_over_bulb,
             is_over_led,
             bulb_lit,
+            led_lit,
+            buzzer_active,
             pinout_vis,
             chip_pin_key,
         )
@@ -1454,7 +1518,11 @@ class ComponentItem(QGraphicsObject):
                 rect = rect.united(QRectF(11.0, -25.0, 14.0, 14.0))
 
         if bulb_lit:
-            rect = rect.united(QRectF(-36.0, -36.0, 72.0, 72.0))
+            rect = rect.united(QRectF(-38.0, -38.0, 76.0, 76.0))
+        if led_lit:
+            rect = rect.united(QRectF(-40.0, -40.0, 80.0, 80.0))
+        if buzzer_active:
+            rect = rect.united(t.mapRect(QRectF(-34.0, -42.0, 68.0, 44.0)))
 
         if pinout_vis:
             rect = rect.adjusted(-16.0, -16.0, 16.0, 16.0)
@@ -1481,6 +1549,14 @@ class ComponentItem(QGraphicsObject):
                 sc.on_component_position_changed(self)
         return super().itemChange(change, value)
 
+    @staticmethod
+    def _glow_pixmap_cache() -> dict[tuple[object, ...], QPixmap]:
+        cache = getattr(ComponentItem, "__glow_pm_cache", None)
+        if cache is None:
+            cache = {}
+            setattr(ComponentItem, "__glow_pm_cache", cache)
+        return cache
+
     def _paint_lightbulb_glow(self, painter: QPainter) -> None:
         if not isinstance(self.component, Lightbulb) or self.is_ghost:
             return
@@ -1489,46 +1565,58 @@ class ComponentItem(QGraphicsObject):
             return
 
         clamped = bulb.clamped_brightness
-        radius = 16.0 + 20.0 * clamped
-        grad = QRadialGradient(QPointF(0.0, 0.0), radius)
+        bucket = min(14, max(1, int(round(clamped * 12.0))))
+        q_clamped = min(1.0, float(bucket) / 12.0)
+        radius = 16.0 + 20.0 * q_clamped
+        key = ("bulb", bool(bulb.is_over_bright), bucket)
+        cache = self._glow_pixmap_cache()
+        pm = cache.get(key)
+        half = float(math.ceil(radius) + 2)
+        if pm is None:
+            if len(cache) >= 256:
+                cache.clear()
+            dpr = 2
+            side = int(half * 2.0 * dpr)
+            pm = QPixmap(side, side)
+            pm.setDevicePixelRatio(float(dpr))
+            pm.fill(Qt.GlobalColor.transparent)
+            gp = QPainter(pm)
+            gp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            grad = QRadialGradient(QPointF(half, half), radius)
+            if bulb.is_over_bright:
+                grad.setColorAt(0.0, QColor(255, 255, 245, 240))
+                grad.setColorAt(0.45, QColor(255, 210, 70, 195))
+                grad.setColorAt(0.8, QColor(255, 95, 30, 125))
+                grad.setColorAt(1.0, QColor(255, 40, 0, 0))
+            elif q_clamped < 0.35:
+                t = q_clamped / 0.35
+                alpha_core = int(50 + 95 * t)
+                alpha_mid = int(20 + 60 * t)
+                grad.setColorAt(0.0, QColor(255, 165, 65, alpha_core))
+                grad.setColorAt(0.55, QColor(245, 115, 25, alpha_mid))
+                grad.setColorAt(1.0, QColor(220, 80, 0, 0))
+            elif q_clamped < 0.85:
+                t = (q_clamped - 0.35) / 0.50
+                alpha_core = int(145 + 60 * t)
+                alpha_mid = int(80 + 50 * t)
+                g_core = int(210 + 35 * t)
+                b_core = int(115 + 75 * t)
+                grad.setColorAt(0.0, QColor(255, g_core, b_core, alpha_core))
+                grad.setColorAt(0.55, QColor(255, 198, 65, alpha_mid))
+                grad.setColorAt(1.0, QColor(255, 160, 0, 0))
+            else:
+                alpha_core = int(205 + 30 * min(1.0, (q_clamped - 0.85) / 0.15))
+                alpha_mid = 140
+                grad.setColorAt(0.0, QColor(255, 252, 224, alpha_core))
+                grad.setColorAt(0.5, QColor(255, 218, 95, alpha_mid))
+                grad.setColorAt(1.0, QColor(255, 175, 15, 0))
+            gp.setPen(Qt.PenStyle.NoPen)
+            gp.setBrush(QBrush(grad))
+            gp.drawEllipse(QPointF(half, half), radius, radius)
+            gp.end()
+            cache[key] = pm
 
-        if bulb.is_over_bright:
-            # Over-bright (> 100% rated power): intense warm white core with fiery orange/red rim
-            grad.setColorAt(0.0, QColor(255, 255, 245, 240))
-            grad.setColorAt(0.45, QColor(255, 210, 70, 195))
-            grad.setColorAt(0.8, QColor(255, 95, 30, 125))
-            grad.setColorAt(1.0, QColor(255, 40, 0, 0))
-        elif clamped < 0.35:
-            # Dim filament warm-up: deep orange-amber glow
-            t = clamped / 0.35
-            alpha_core = int(50 + 95 * t)
-            alpha_mid = int(20 + 60 * t)
-            grad.setColorAt(0.0, QColor(255, 165, 65, alpha_core))
-            grad.setColorAt(0.55, QColor(245, 115, 25, alpha_mid))
-            grad.setColorAt(1.0, QColor(220, 80, 0, 0))
-        elif clamped < 0.85:
-            # Mid-brightness tungsten amber -> warm cream
-            t = (clamped - 0.35) / 0.50
-            alpha_core = int(145 + 60 * t)
-            alpha_mid = int(80 + 50 * t)
-            g_core = int(210 + 35 * t)
-            b_core = int(115 + 75 * t)
-            grad.setColorAt(0.0, QColor(255, g_core, b_core, alpha_core))
-            grad.setColorAt(0.55, QColor(255, 198, 65, alpha_mid))
-            grad.setColorAt(1.0, QColor(255, 160, 0, 0))
-        else:
-            # Full nominal incandescent: warm-white core with golden halo
-            alpha_core = int(205 + 30 * min(1.0, (clamped - 0.85) / 0.15))
-            alpha_mid = 140
-            grad.setColorAt(0.0, QColor(255, 252, 224, alpha_core))
-            grad.setColorAt(0.5, QColor(255, 218, 95, alpha_mid))
-            grad.setColorAt(1.0, QColor(255, 175, 15, 0))
-
-        painter.save()
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(grad))
-        painter.drawEllipse(QPointF(0.0, 0.0), radius, radius)
-        painter.restore()
+        painter.drawPixmap(QPointF(-half, -half), pm)
 
     def _paint_led_glow(self, painter: QPainter) -> None:
         if not isinstance(self.component, LED) or self.is_ghost:
@@ -1539,29 +1627,46 @@ class ComponentItem(QGraphicsObject):
 
         current_ratio = min(1.5, max(0.0, abs(led.current) / max(1e-6, led.rated_current)))
         bloom = max(min(1.4, float(led.brightness)), min(1.4, current_ratio * 0.9))
-        radius = 14.0 + 18.0 * min(1.35, bloom)
-        grad = QRadialGradient(QPointF(0.0, 0.0), radius)
+        bucket = min(16, max(1, int(round(bloom * 12.0))))
+        q_bloom = float(bucket) / 12.0
+        radius = 14.0 + 18.0 * min(1.35, q_bloom)
 
         base_color = QColor(led.color)
-        r, g, b = base_color.red(), base_color.green(), base_color.blue()
+        rgb = (base_color.red(), base_color.green(), base_color.blue())
+        key = ("led", rgb, bool(led.is_over_current), bucket)
+        cache = self._glow_pixmap_cache()
+        pm = cache.get(key)
+        half = float(math.ceil(radius) + 2)
+        if pm is None:
+            if len(cache) >= 256:
+                cache.clear()
+            dpr = 2
+            side = int(half * 2.0 * dpr)
+            pm = QPixmap(side, side)
+            pm.setDevicePixelRatio(float(dpr))
+            pm.fill(Qt.GlobalColor.transparent)
+            gp = QPainter(pm)
+            gp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            grad = QRadialGradient(QPointF(half, half), radius)
+            r, g, b = rgb
+            if led.is_over_current:
+                grad.setColorAt(0.0, QColor(255, 255, 255, 240))
+                grad.setColorAt(0.32, QColor(r, g, b, 235))
+                grad.setColorAt(0.68, QColor(255, 80, 60, 175))
+                grad.setColorAt(1.0, QColor(r, g, b, 0))
+            else:
+                alpha_core = int(min(235, 55 + 165 * min(1.0, q_bloom)))
+                alpha_mid = int(min(160, 30 + 105 * min(1.0, q_bloom)))
+                grad.setColorAt(0.0, QColor(r, g, b, alpha_core))
+                grad.setColorAt(0.52, QColor(r, g, b, alpha_mid))
+                grad.setColorAt(1.0, QColor(r, g, b, 0))
+            gp.setPen(Qt.PenStyle.NoPen)
+            gp.setBrush(QBrush(grad))
+            gp.drawEllipse(QPointF(half, half), radius, radius)
+            gp.end()
+            cache[key] = pm
 
-        if led.is_over_current:
-            grad.setColorAt(0.0, QColor(255, 255, 255, 240))
-            grad.setColorAt(0.32, QColor(r, g, b, 235))
-            grad.setColorAt(0.68, QColor(255, 80, 60, 175))
-            grad.setColorAt(1.0, QColor(r, g, b, 0))
-        else:
-            alpha_core = int(min(235, 55 + 165 * min(1.0, bloom)))
-            alpha_mid = int(min(160, 30 + 105 * min(1.0, bloom)))
-            grad.setColorAt(0.0, QColor(r, g, b, alpha_core))
-            grad.setColorAt(0.52, QColor(r, g, b, alpha_mid))
-            grad.setColorAt(1.0, QColor(r, g, b, 0))
-
-        painter.save()
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QBrush(grad))
-        painter.drawEllipse(QPointF(0.0, 0.0), radius, radius)
-        painter.restore()
+        painter.drawPixmap(QPointF(-half, -half), pm)
 
     def advance_living_animation(self, dt_vis: float = 0.03) -> bool:
         """Advance visual animation state for spinning motors and active buzzers."""

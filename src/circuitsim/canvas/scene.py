@@ -5,13 +5,14 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass
 import math
+import time
 from typing import TYPE_CHECKING, Sequence
 
 if TYPE_CHECKING:
     from circuitsim.app.settings import AppSettings
 
 from PySide6.QtCore import QLineF, QObject, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QUndoStack
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPixmap, QUndoStack
 from PySide6.QtWidgets import QGraphicsScene, QInputDialog
 
 from circuitsim.app.themes import ThemeMode, get_theme_palette, resolve_theme_mode
@@ -240,8 +241,14 @@ class CircuitScene(QGraphicsScene):
         self.latest_stress_diagnostics: list[ProblemDiagnostic] = []
         self.last_power_probe_text: str = ""
         self._dot_anim_timer = QTimer(self)
-        self._dot_anim_timer.setInterval(50)
+        self._dot_anim_timer.setInterval(33)
         self._dot_anim_timer.timeout.connect(self.step_current_dot_animation)
+        self._last_stress_refresh_mono: float = 0.0
+        self._wire_overlays_active_cleared: bool = False
+        self._wire_overlays_cleared_count: int = -1
+        self._overlay_conn_key: tuple[object, ...] | None = None
+        self._overlay_conn_res: ConnectivityResult | None = None
+        self._grid_tile_cache: dict[tuple[object, ...], QPixmap] = {}
 
         self.setSceneRect(-2000.0, -2000.0, 4000.0, 4000.0)
         self.selectionChanged.connect(self._on_selection_changed)
@@ -4170,7 +4177,9 @@ class CircuitScene(QGraphicsScene):
                     pass
 
         self._refresh_wire_overlays()
-        self._refresh_stress_badges()
+        self._refresh_stress_badges(
+            throttle=bool(self.is_simulation_running and frame.state == SimulationState.RUNNING)
+        )
         self._sync_dot_anim_timer()
 
         # Map diagnostics to components and wires (error takes precedence over warning)
@@ -4205,11 +4214,12 @@ class CircuitScene(QGraphicsScene):
             else:
                 wire.set_diagnostic(None, "")
 
-        selected = [
-            it for it in self.selectedItems() if isinstance(it, ComponentItem)
-        ]
-        if selected:
-            self.selection_info_changed.emit(selected[0])
+        if frame.state != SimulationState.RUNNING:
+            selected = [
+                it for it in self.selectedItems() if isinstance(it, ComponentItem)
+            ]
+            if selected:
+                self.selection_info_changed.emit(selected[0])
 
     def set_voltage_colors_enabled(self, enabled: bool) -> None:
         """Enable or disable live voltage color-coding on wires."""
@@ -4402,15 +4412,28 @@ class CircuitScene(QGraphicsScene):
         for item in self._placed_items:
             comp = item.component
             c_type = getattr(comp, "component_type", "")
-            if c_type in ("dc_motor", "buzzer"):
-                return True
+            if c_type == "dc_motor":
+                rpm = float(getattr(item, "_motor_rpm", 0.0) or getattr(comp, "rpm", 0.0))
+                if abs(rpm) > 0.5:
+                    return True
+            elif c_type == "buzzer":
+                if getattr(comp, "is_active", False) and (
+                    float(getattr(item, "_buzzer_intensity", 0.0) or getattr(comp, "sound_intensity", 0.0))
+                    > 0.02
+                ):
+                    return True
         return False
+
+    def _has_active_wire_dots(self) -> bool:
+        if not self.current_dots_enabled:
+            return False
+        return any(abs(w.dot_velocity) > 0.0 for w in self._wire_items)
 
     def _sync_dot_anim_timer(self) -> None:
         should_run = (
             self.is_simulation_running
             and not self._is_shutting_down
-            and (self.current_dots_enabled or self._has_living_animated_components())
+            and (self._has_active_wire_dots() or self._has_living_animated_components())
         )
         if should_run and not self._dot_anim_timer.isActive():
             self._dot_anim_timer.start()
@@ -4441,9 +4464,12 @@ class CircuitScene(QGraphicsScene):
             item.set_pinout_overlay_enabled(self.pinout_labels_enabled)
         self.update()
 
-    def _refresh_stress_badges(self, solve_proxy: object | None = None) -> None:
+    def _refresh_stress_badges(
+        self, solve_proxy: object | None = None, *, throttle: bool = False
+    ) -> None:
         solution_obj = self._last_sim_frame if self._last_sim_frame is not None else solve_proxy
         if not self.is_simulation_running or solution_obj is None:
+            self._last_stress_refresh_mono = 0.0
             self.latest_stress_reports = {}
             self.latest_stress_diagnostics = []
             for item in self._placed_items:
@@ -4451,6 +4477,10 @@ class CircuitScene(QGraphicsScene):
                     "normal", "", 0.0, warnings_enabled=self.stress_warnings_enabled
                 )
             return
+        now_m = time.perf_counter()
+        if throttle and (now_m - self._last_stress_refresh_mono) < 0.16:
+            return
+        self._last_stress_refresh_mono = now_m
         comp_map = {item.component.name: item.component for item in self._placed_items}
         reports = evaluate_component_stress(
             self._wire_graph, solution_obj, components=comp_map
@@ -4517,7 +4547,9 @@ class CircuitScene(QGraphicsScene):
             or (self.net_logic_coloring_enabled and bool(self.latest_node_voltages))
         )
         if not has_live:
-            self._refresh_pinned_probe_badges()
+            if self._pinned_probe_items:
+                self._refresh_pinned_probe_badges()
+            self._wire_overlays_active_cleared = False
             for wire in self._wire_items:
                 wire.set_overlay_state(
                     voltage_color_enabled=has_colors,
@@ -4533,7 +4565,13 @@ class CircuitScene(QGraphicsScene):
             and not self.current_dots_enabled
             and not self.probe_wire_ids
         ):
-            self._refresh_pinned_probe_badges()
+            if self._pinned_probe_items:
+                self._refresh_pinned_probe_badges()
+            if (
+                self._wire_overlays_active_cleared
+                and self._wire_overlays_cleared_count == len(self._wire_items)
+            ):
+                return
             for wire in self._wire_items:
                 wire.set_overlay_state(
                     voltage_color_enabled=False,
@@ -4541,9 +4579,22 @@ class CircuitScene(QGraphicsScene):
                     clear_overlay=True,
                 )
                 wire.set_probe_badge(False, "")
+            self._wire_overlays_active_cleared = True
+            self._wire_overlays_cleared_count = len(self._wire_items)
             return
 
-        conn = self.extract_connectivity_result()
+        self._wire_overlays_active_cleared = False
+        conn_key: tuple[object, ...] = (
+            self._wire_graph,
+            tuple(
+                (it.component.name, it.pos().x(), it.pos().y(), it.rotation_deg, it.flipped_h)
+                for it in self._placed_items
+            ),
+        )
+        if conn_key != self._overlay_conn_key or self._overlay_conn_res is None:
+            self._overlay_conn_res = self.extract_connectivity_result()
+            self._overlay_conn_key = conn_key
+        conn = self._overlay_conn_res
         term_names = {
             it.component.name: tuple(t.name for t in it.metadata.terminals)
             for it in self._placed_items
@@ -4950,16 +5001,107 @@ class CircuitScene(QGraphicsScene):
     # Background Grid & Foreground Junction / Terminal Highlight Drawing
     # ------------------------------------------------------------------
 
+    def _get_cached_grid_tile(self, palette, scale: float) -> QPixmap:
+        grid_style = palette.grid_style
+        if grid_style == "ltspice_dots":
+            dots_vis = scale >= 0.45
+            key: tuple[object, ...] = (
+                palette.mode.value,
+                "ltspice_dots",
+                dots_vis,
+                palette.canvas_bg,
+                palette.grid_minor,
+                palette.grid_major,
+            )
+            pm = self._grid_tile_cache.get(key)
+            if pm is None:
+                if len(self._grid_tile_cache) >= 24:
+                    self._grid_tile_cache.clear()
+                dpr = 2
+                tile_sz = GRID_PITCH_PX * 5
+                pm = QPixmap(tile_sz * dpr, tile_sz * dpr)
+                pm.setDevicePixelRatio(float(dpr))
+                pm.fill(QColor(palette.canvas_bg))
+                if dots_vis:
+                    p = QPainter(pm)
+                    m_pen = QPen(QColor(palette.grid_minor), 1.4)
+                    m_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                    p.setPen(m_pen)
+                    minor_pts = [
+                        QPointF(float(x), float(y))
+                        for x in range(0, tile_sz, GRID_PITCH_PX)
+                        for y in range(0, tile_sz, GRID_PITCH_PX)
+                        if not (x == 0 and y == 0)
+                    ]
+                    p.drawPoints(minor_pts)
+                    M_pen = QPen(QColor(palette.grid_major), 2.1)
+                    M_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                    p.setPen(M_pen)
+                    p.drawPoint(QPointF(0.0, 0.0))
+                    p.end()
+                self._grid_tile_cache[key] = pm
+            return pm
+
+        if scale < 0.55:
+            bucket = 0
+        elif scale < 0.70:
+            bucket = 1
+        elif scale < 0.85:
+            bucket = 2
+        else:
+            bucket = 3
+        key = (
+            palette.mode.value,
+            "grid",
+            bucket,
+            palette.canvas_bg,
+            palette.grid_minor,
+            palette.grid_major,
+        )
+        pm = self._grid_tile_cache.get(key)
+        if pm is None:
+            if len(self._grid_tile_cache) >= 24:
+                self._grid_tile_cache.clear()
+            dpr = 2
+            tile_sz = GRID_PITCH_PX * 5
+            pm = QPixmap(tile_sz * dpr, tile_sz * dpr)
+            pm.setDevicePixelRatio(float(dpr))
+            pm.fill(QColor(palette.canvas_bg))
+            p = QPainter(pm)
+            maj_pen = QPen(QColor(palette.grid_major), 0.8)
+            p.setPen(maj_pen)
+            p.drawLine(QLineF(0.0, 0.0, 0.0, float(tile_sz)))
+            p.drawLine(QLineF(0.0, 0.0, float(tile_sz), 0.0))
+            if bucket > 0:
+                alpha_factor = {1: 0.45, 2: 0.72, 3: 1.0}[bucket]
+                minor_c = QColor(palette.grid_minor)
+                minor_c.setAlphaF(minor_c.alphaF() * alpha_factor)
+                dot_pen = QPen(minor_c, 1.35)
+                dot_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                p.setPen(dot_pen)
+                minor_pts = [
+                    QPointF(float(x), float(y))
+                    for x in range(GRID_PITCH_PX, tile_sz, GRID_PITCH_PX)
+                    for y in range(GRID_PITCH_PX, tile_sz, GRID_PITCH_PX)
+                ]
+                p.drawPoints(minor_pts)
+            p.end()
+            self._grid_tile_cache[key] = pm
+        return pm
+
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
         """Draw themed canvas background and zoom-aware two-tier engineering grid."""
         palette = get_theme_palette(self.theme)
         bg_override = getattr(self, "_export_bg_override", None)
-        painter.fillRect(
-            rect,
-            QColor(bg_override) if bg_override is not None else QColor(palette.canvas_bg),
+        is_export = bool(
+            bg_override is not None or getattr(self, "_suppress_export_chrome", False)
         )
 
         if not self.show_grid:
+            painter.fillRect(
+                rect,
+                QColor(bg_override) if bg_override is not None else QColor(palette.canvas_bg),
+            )
             return
 
         t = painter.worldTransform()
@@ -4967,83 +5109,89 @@ class CircuitScene(QGraphicsScene):
         if scale <= 1e-6:
             scale = 1.0
 
-        minor_step = GRID_PITCH_PX
-        major_step = GRID_PITCH_PX * 5
-
-        left = int(math.floor(rect.left() / minor_step) * minor_step)
-        right = int(math.ceil(rect.right() / minor_step) * minor_step)
-        top = int(math.floor(rect.top() / minor_step) * minor_step)
-        bottom = int(math.ceil(rect.bottom() / minor_step) * minor_step)
-
         painter.save()
-        grid_style = palette.grid_style
-
-        if grid_style == "ltspice_dots":
-            if scale >= 0.45:
-                xs = range(left, right + minor_step, minor_step)
-                ys = range(top, bottom + minor_step, minor_step)
-                if len(xs) * len(ys) <= 60000:
-                    minor_pts: list[QPointF] = []
-                    major_pts: list[QPointF] = []
-                    for x in xs:
-                        is_mx = x % major_step == 0
-                        fx = float(x)
-                        for y in ys:
-                            if is_mx and (y % major_step == 0):
-                                major_pts.append(QPointF(fx, float(y)))
-                            else:
-                                minor_pts.append(QPointF(fx, float(y)))
-                    if minor_pts:
-                        m_pen = QPen(QColor(palette.grid_minor), 1.4)
-                        m_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                        m_pen.setCosmetic(True)
-                        painter.setPen(m_pen)
-                        painter.drawPoints(minor_pts)
-                    if major_pts:
-                        M_pen = QPen(QColor(palette.grid_major), 2.1)
-                        M_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                        M_pen.setCosmetic(True)
-                        painter.setPen(M_pen)
-                        painter.drawPoints(major_pts)
+        if not is_export:
+            tile = self._get_cached_grid_tile(palette, scale)
+            painter.fillRect(rect, QBrush(tile))
         else:
-            # Modern engineering two-tier grid: major 100px hairline lines + zoom-faded 20px minor dots
-            m_left = int(math.floor(rect.left() / major_step) * major_step)
-            m_right = int(math.ceil(rect.right() / major_step) * major_step)
-            m_top = int(math.floor(rect.top() / major_step) * major_step)
-            m_bottom = int(math.ceil(rect.bottom() / major_step) * major_step)
+            painter.fillRect(
+                rect,
+                QColor(bg_override) if bg_override is not None else QColor(palette.canvas_bg),
+            )
+            minor_step = GRID_PITCH_PX
+            major_step = GRID_PITCH_PX * 5
 
-            major_lines: list[QLineF] = []
-            for x in range(m_left, m_right + major_step, major_step):
-                major_lines.append(QLineF(float(x), rect.top(), float(x), rect.bottom()))
-            for y in range(m_top, m_bottom + major_step, major_step):
-                major_lines.append(QLineF(rect.left(), float(y), rect.right(), float(y)))
-            if major_lines:
-                maj_pen = QPen(QColor(palette.grid_major), 0.8)
-                maj_pen.setCosmetic(True)
-                painter.setPen(maj_pen)
-                painter.drawLines(major_lines)
+            left = int(math.floor(rect.left() / minor_step) * minor_step)
+            right = int(math.ceil(rect.right() / minor_step) * minor_step)
+            top = int(math.floor(rect.top() / minor_step) * minor_step)
+            bottom = int(math.ceil(rect.bottom() / minor_step) * minor_step)
 
-            if scale >= 0.55:
-                xs = range(left, right + minor_step, minor_step)
-                ys = range(top, bottom + minor_step, minor_step)
-                if len(xs) * len(ys) <= 60000:
-                    alpha_factor = min(
-                        1.0, max(0.25, (scale - 0.55) / 0.30 * 0.75 + 0.25)
-                    )
-                    minor_c = QColor(palette.grid_minor)
-                    minor_c.setAlphaF(minor_c.alphaF() * alpha_factor)
-                    dot_pen = QPen(minor_c, 1.35)
-                    dot_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                    dot_pen.setCosmetic(True)
-                    minor_pts = [
-                        QPointF(float(x), float(y))
-                        for x in xs
-                        for y in ys
-                        if (x % major_step != 0) and (y % major_step != 0)
-                    ]
-                    if minor_pts:
-                        painter.setPen(dot_pen)
-                        painter.drawPoints(minor_pts)
+            grid_style = palette.grid_style
+            if grid_style == "ltspice_dots":
+                if scale >= 0.45:
+                    xs = range(left, right + minor_step, minor_step)
+                    ys = range(top, bottom + minor_step, minor_step)
+                    if len(xs) * len(ys) <= 60000:
+                        minor_pts: list[QPointF] = []
+                        major_pts: list[QPointF] = []
+                        for x in xs:
+                            is_mx = x % major_step == 0
+                            fx = float(x)
+                            for y in ys:
+                                if is_mx and (y % major_step == 0):
+                                    major_pts.append(QPointF(fx, float(y)))
+                                else:
+                                    minor_pts.append(QPointF(fx, float(y)))
+                        if minor_pts:
+                            m_pen = QPen(QColor(palette.grid_minor), 1.4)
+                            m_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                            m_pen.setCosmetic(True)
+                            painter.setPen(m_pen)
+                            painter.drawPoints(minor_pts)
+                        if major_pts:
+                            M_pen = QPen(QColor(palette.grid_major), 2.1)
+                            M_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                            M_pen.setCosmetic(True)
+                            painter.setPen(M_pen)
+                            painter.drawPoints(major_pts)
+            else:
+                m_left = int(math.floor(rect.left() / major_step) * major_step)
+                m_right = int(math.ceil(rect.right() / major_step) * major_step)
+                m_top = int(math.floor(rect.top() / major_step) * major_step)
+                m_bottom = int(math.ceil(rect.bottom() / major_step) * major_step)
+
+                major_lines: list[QLineF] = []
+                for x in range(m_left, m_right + major_step, major_step):
+                    major_lines.append(QLineF(float(x), rect.top(), float(x), rect.bottom()))
+                for y in range(m_top, m_bottom + major_step, major_step):
+                    major_lines.append(QLineF(rect.left(), float(y), rect.right(), float(y)))
+                if major_lines:
+                    maj_pen = QPen(QColor(palette.grid_major), 0.8)
+                    maj_pen.setCosmetic(True)
+                    painter.setPen(maj_pen)
+                    painter.drawLines(major_lines)
+
+                if scale >= 0.55:
+                    xs = range(left, right + minor_step, minor_step)
+                    ys = range(top, bottom + minor_step, minor_step)
+                    if len(xs) * len(ys) <= 60000:
+                        alpha_factor = min(
+                            1.0, max(0.25, (scale - 0.55) / 0.30 * 0.75 + 0.25)
+                        )
+                        minor_c = QColor(palette.grid_minor)
+                        minor_c.setAlphaF(minor_c.alphaF() * alpha_factor)
+                        dot_pen = QPen(minor_c, 1.35)
+                        dot_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                        dot_pen.setCosmetic(True)
+                        minor_pts = [
+                            QPointF(float(x), float(y))
+                            for x in xs
+                            for y in ys
+                            if (x % major_step != 0) and (y % major_step != 0)
+                        ]
+                        if minor_pts:
+                            painter.setPen(dot_pen)
+                            painter.drawPoints(minor_pts)
 
         # Muted dashed low-opacity origin reticle at (0, 0)
         if rect.intersects(QRectF(-32.0, -32.0, 64.0, 64.0)):

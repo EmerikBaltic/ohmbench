@@ -567,3 +567,150 @@ def test_v4_all_examples_pass_circuit_doctor(
         win.circuit_scene.undo_stack.setClean()
         win.close()
         _pump(qapp, 4)
+
+
+def test_v6_traffic_light_live_responsiveness_and_fast_paint(
+    qapp: QApplication, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V6: Live simulation on traffic_light_relay_demo uses SmartViewportUpdate, DC steady fast-path, throttled Inspector, and <16 ms canvas paint."""
+    from PySide6.QtCore import QRectF, QTimer
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtWidgets import QGraphicsView
+
+    from circuitsim.engine.examples_catalog import build_example_document
+    from circuitsim.engine.simulation_session import SimulationSession
+
+    monkeypatch.setenv("OHMBENCH_USER_DATA_DIR", str(tmp_path / "user_data"))
+
+    # 1. Verify Qt-free DC steady-state solver fast-path
+    win = MainWindow(initial_theme=ThemeMode.DARK)
+    try:
+        win.resize(1280, 800)
+        win.show()
+        _pump(qapp, 4)
+        assert win.circuit_view.viewportUpdateMode() == QGraphicsView.ViewportUpdateMode.SmartViewportUpdate
+
+        doc = build_example_document("traffic_light_relay_demo")
+        win.circuit_scene.load_document(doc)
+        _pump(qapp, 3)
+
+        conn = win.circuit_scene.extract_connectivity_result()
+        sess = SimulationSession(circuit=conn.circuit, connectivity=conn)
+        sess.start()
+        dt = sess.dt
+        steps_per_tick = max(1, int(round(0.016 / max(dt, 1e-9))))
+        step_ms: list[float] = []
+        for _ in range(30):
+            ts = time.perf_counter()
+            sess.step_chunk(steps=steps_per_tick, dt=dt, max_wall_budget_s=0.006)
+            step_ms.append((time.perf_counter() - ts) * 1000.0)
+        sess.stop()
+        assert (sum(step_ms) / len(step_ms)) < 3.0, f"Slow steady-state step_chunk: {step_ms}"
+
+        # 2. Select D1 and run live for 1.2s, verifying throttled inspector & snappy GUI heartbeat
+        d1_item = next(it for it in win.circuit_scene.placed_items if it.component.name == "D1")
+        win.circuit_scene.clearSelection()
+        d1_item.setSelected(True)
+        _pump(qapp, 3)
+
+        insp_live_calls = [0]
+        orig_live = win.inspector_widget.update_component_live_telemetry
+
+        def _count_live(*a, **kw):
+            insp_live_calls[0] += 1
+            return orig_live(*a, **kw)
+
+        win.inspector_widget.update_component_live_telemetry = _count_live  # type: ignore[method-assign]
+
+        heartbeats: list[float] = []
+        expected = [time.perf_counter() + 0.016]
+        hb_timer = QTimer()
+        hb_timer.setInterval(16)
+
+        def _on_hb() -> None:
+            now = time.perf_counter()
+            heartbeats.append(max(0.0, (now - expected[0]) * 1000.0))
+            expected[0] = now + 0.016
+
+        hb_timer.timeout.connect(_on_hb)
+        win.start_simulation()
+        hb_timer.start()
+        t0 = time.perf_counter()
+        while time.perf_counter() - t0 < 1.2:
+            qapp.processEvents()
+            time.sleep(0.002)
+        hb_timer.stop()
+
+        assert 1 <= insp_live_calls[0] <= 15, f"Expected throttled inspector (~6Hz), got {insp_live_calls[0]} calls in 1.2s"
+        assert len(heartbeats) >= 20, f"GUI heartbeat starved: only {len(heartbeats)} beats in 1.2s"
+        avg_hb_overrun = sum(heartbeats) / len(heartbeats)
+        assert avg_hb_overrun < 15.0, f"GUI event loop sluggish: avg heartbeat overrun {avg_hb_overrun:.2f} ms"
+
+        # 3. Verify steady-state viewport paint stays under 18 ms avg
+        vp = win.circuit_view.viewport()
+        vw, vh = max(400, vp.width()), max(300, vp.height())
+        img = QImage(vw, vh, QImage.Format.Format_ARGB32)
+        paint_ms: list[float] = []
+        for idx in range(11):
+            tp0 = time.perf_counter()
+            img.fill(0)
+            p = QPainter(img)
+            win.circuit_view.render(p, QRectF(0, 0, vw, vh))
+            p.end()
+            if idx > 0:
+                paint_ms.append((time.perf_counter() - tp0) * 1000.0)
+        avg_paint = sum(paint_ms) / len(paint_ms)
+        assert avg_paint < 18.0, f"Canvas repaint too slow: avg={avg_paint:.2f} ms"
+
+        t_stop0 = time.perf_counter()
+        win.stop_simulation(wait=True)
+        assert time.perf_counter() - t_stop0 < 1.0
+    finally:
+        win.stop_simulation(wait=True)
+        win.circuit_scene.undo_stack.setClean()
+        win.close()
+        _pump(qapp, 4)
+
+
+def test_v6_toolbar_buttons_never_elide_text(
+    qapp: QApplication, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V6: Junction, Calculator, Probe, Graph, Rotate, Delete never elide text at 1024x768 or 1280x800."""
+    from PySide6.QtWidgets import QToolButton
+
+    monkeypatch.setenv("OHMBENCH_USER_DATA_DIR", str(tmp_path / "user_data"))
+
+    win = MainWindow(initial_theme=ThemeMode.DARK)
+    try:
+        for w, h in ((1024, 768), (1280, 800)):
+            win.resize(w, h)
+            win.show()
+            _pump(qapp, 5)
+
+            ext_btn = win.main_tb.findChild(QToolButton, "qt_toolbar_ext_button")
+            assert not (ext_btn is not None and ext_btn.isVisible()), (
+                f"Toolbar overflowed into >> at {w}x{h}"
+            )
+
+            targets = [
+                ("Junction", win.main_tb.widgetForAction(win.act_junction)),
+                ("Rotate", win.main_tb.widgetForAction(win.act_rotate)),
+                ("Delete", win.main_tb.widgetForAction(win.act_delete)),
+                ("Probe", win._util_buttons[0]),
+                ("Calculator", win._util_buttons[1]),
+                ("Graph", win._util_buttons[2]),
+            ]
+            for label, widget in targets:
+                assert widget is not None and widget.isVisible(), f"{label} hidden at {w}x{h}"
+                text_w = widget.fontMetrics().horizontalAdvance(label)
+                assert widget.width() >= text_w + 4, (
+                    f"{label} elided at {w}x{h}: width={widget.width()}px < text={text_w}px+4"
+                )
+
+            assert win.speed_combo.width() >= 128
+            assert win._speed_lbl.geometry().right() < win.speed_combo.geometry().left()
+    finally:
+        win.stop_simulation(wait=True)
+        win.circuit_scene.undo_stack.setClean()
+        win.close()
+        _pump(qapp, 4)

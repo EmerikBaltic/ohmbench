@@ -352,7 +352,7 @@ class _SessionThreadWorker(QObject):
             return
 
         self._tick_counter += 1
-        if self._tick_counter == 1 or self._tick_counter % 3 == 0:
+        if self._tick_counter == 1 or self._tick_counter % 2 == 0:
             emit_wakeup = False
             with self._outbox_lock:
                 self._latest_tick_frame = frame

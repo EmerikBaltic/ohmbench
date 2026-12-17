@@ -1114,12 +1114,15 @@ class WorkbenchInspectorWidget(QWidget):
         if self._current_item is not item or self.stack.currentWidget() is not self.component_page:
             return False
         comp = item.component
-        self.val_v.setText(v_text)
-        self.val_i.setText(i_text)
-        self.val_p.setText(p_text)
+        if self.val_v.text() != v_text:
+            self.val_v.setText(v_text)
+        if self.val_i.text() != i_text:
+            self.val_i.setText(i_text)
+        if self.val_p.text() != p_text:
+            self.val_p.setText(p_text)
         if value_summary and hasattr(self, "gen_model_val"):
             model_txt = str(getattr(comp, "model_name", "") or "").strip() or value_summary
-            if comp.component_type != "custom_chip":
+            if comp.component_type != "custom_chip" and self.gen_model_val.text() != model_txt:
                 self.gen_model_val.setText(model_txt)
         if extra_notes:
             notes_txt = "\n".join(extra_notes)
@@ -1133,8 +1136,11 @@ class WorkbenchInspectorWidget(QWidget):
 
         if comp.component_type == "fuse":
             blown = bool(getattr(comp, "is_blown", False))
-            self.btn_reset_fuse.setEnabled(blown)
-            self.btn_reset_fuse.setText("Reset Fuse" if blown else "Fuse Intact")
+            if self.btn_reset_fuse.isEnabled() != blown:
+                self.btn_reset_fuse.setEnabled(blown)
+            fuse_txt = "Reset Fuse" if blown else "Fuse Intact"
+            if self.btn_reset_fuse.text() != fuse_txt:
+                self.btn_reset_fuse.setText(fuse_txt)
         if comp.component_type == "custom_chip" and hasattr(comp, "pin_voltage_rows"):
             rows = comp.pin_voltage_rows()  # type: ignore[attr-defined]
             if self.chip_pin_table.rowCount() == len(rows):

@@ -71,6 +71,33 @@ from circuitsim.engine.netlist import Circuit
 from circuitsim.engine.solver import MNASolver, SolverCancelledError
 
 
+_NON_DC_STEADY_TYPES: frozenset[str] = frozenset(
+    {
+        "ac_voltage",
+        "function_generator",
+        "wav_voltage",
+        "capacitor",
+        "inductor",
+        "transformer",
+        "center_tap_transformer",
+        "ne555",
+        "d_flip_flop",
+        "jk_flip_flop",
+        "counter_4bit",
+        "logic_gate",
+        "gate_and",
+        "gate_or",
+        "gate_nand",
+        "gate_nor",
+        "gate_xor",
+        "gate_xnor",
+        "gate_not",
+        "gate_buffer",
+        "rlc_meter",
+    }
+)
+
+
 class SimulationState(str, Enum):
     """Lifecycle state of a `SimulationSession`."""
 
@@ -462,6 +489,11 @@ class SimulationSession:
         self._ngspice_burst_end: float = 0.0
         self._ngspice_burst_warnings: list[CircuitWarning] = []
         self._last_compiled_ngspice: Any = None
+        self._dc_steady_ver: int = -1
+        self._dc_steady_streak: int = 0
+        self._dc_steady_voltages: dict[str, float] | None = None
+        self._dc_steady_sig: tuple[Any, ...] = ()
+        self._dc_steady_warnings: list[CircuitWarning] = []
 
     def request_cancel(self) -> None:
         """Signal any active in-flight solver step to yield/abort cooperatively."""
@@ -511,6 +543,7 @@ class SimulationSession:
         self._latched_warnings.clear()
         self.solver.invalidate_lu_cache()
         self._invalidate_ngspice_cache(reset_clock=True)
+        self._invalidate_dc_steady_cache()
         self._active_diagnostics.clear()
 
         if was_running:
@@ -532,6 +565,7 @@ class SimulationSession:
         self._latched_warnings.clear()
         self.solver.invalidate_lu_cache()
         self._invalidate_ngspice_cache(reset_clock=True)
+        self._invalidate_dc_steady_cache()
         self._active_diagnostics.clear()
 
         if was_running:
@@ -571,6 +605,67 @@ class SimulationSession:
         self._ngspice_burst_warnings.clear()
         if reset_clock:
             self._ngspice_sim_time = 0.0
+
+    def _invalidate_dc_steady_cache(self) -> None:
+        self._dc_steady_ver = -1
+        self._dc_steady_streak = 0
+        self._dc_steady_voltages = None
+        self._dc_steady_sig = ()
+        self._dc_steady_warnings.clear()
+
+    def _dc_state_signature(self) -> tuple[Any, ...]:
+        return (
+            self.circuit.version,
+            tuple(
+                (
+                    c.name,
+                    bool(getattr(c, "closed", False)),
+                    str(getattr(c, "position", "")),
+                    bool(getattr(c, "is_closed", False)),
+                    bool(getattr(c, "energized", False)),
+                    bool(getattr(c, "is_blown", False)),
+                    bool(getattr(c, "burned_out", False)),
+                )
+                for c in self.circuit.flat_components()
+            ),
+        )
+
+    def _is_dc_steady_state_eligible(self) -> bool:
+        comps = list(self.circuit.flat_components())
+        if not comps:
+            return False
+        for c in comps:
+            if isinstance(c, (ACVoltageSource, FunctionGenerator, Capacitor, LogicGate)):
+                return False
+            if getattr(c, "component_type", "") in _NON_DC_STEADY_TYPES:
+                return False
+            if isinstance(c, CustomChip) and getattr(c.definition, "backend", "ohmbench") == "spice_subckt":
+                return False
+            if isinstance(c, Switch) and getattr(c, "arcing", False):
+                return False
+            if isinstance(c, Lightbulb) and float(getattr(c, "thermal_tau", 0.0)) > 0.0:
+                return False
+            if isinstance(c, Fuse) and not c.is_blown and abs(float(c.current)) >= 0.9 * float(c.rating_amps):
+                return False
+            if (
+                isinstance(c, LED)
+                and bool(getattr(c, "burnout_enabled", False))
+                and not c.burned_out
+                and bool(getattr(c, "is_over_current", False))
+            ):
+                return False
+        return True
+
+    def _advance_steady_state_peripherals(self, sim_time_end: float, dt_total: float) -> None:
+        if dt_total <= 0.0:
+            return
+        for c in self.circuit.flat_components():
+            if isinstance(c, DCMotor):
+                c.advance_mechanical_state(dt_total)
+            elif isinstance(c, Voltmeter):
+                c.record_sample(sim_time_end, c.voltage, dt_total)
+            elif isinstance(c, Ammeter):
+                c.record_sample(sim_time_end, c.current, dt_total)
 
     def resolve_effective_engine(self) -> tuple[str, str, list[ProblemDiagnostic]]:
         """Return `(active_engine, human_label, preflight_diagnostics)` for current circuit."""
@@ -1351,6 +1446,7 @@ class SimulationSession:
         self.state = SimulationState.STOPPED
         self.solver.reset_transient()
         self._invalidate_ngspice_cache(reset_clock=True)
+        self._invalidate_dc_steady_cache()
         self.circuit.reset_state()
         self._last_speed_ratio = 0.0
         self._last_overflow = False
@@ -1413,6 +1509,43 @@ class SimulationSession:
         deadline_mono = (
             (t_wall_start + max_wall_budget_s) if max_wall_budget_s is not None else None
         )
+        dc_eligible = self._is_dc_steady_state_eligible()
+        if (
+            dc_eligible
+            and max_steps is not None
+            and self._dc_steady_streak >= 2
+            and self.solver._be_steps_remaining <= 0
+            and self._dc_steady_voltages is not None
+            and self._dc_steady_ver == self.circuit.version
+            and self._dc_steady_sig == self._dc_state_signature()
+        ):
+            n_fast = max(1, int(max_steps))
+            t0_fast = float(self.solver.sim_time) + step_dt
+            dt_total = float(n_fast) * step_dt
+            t_end_fast = float(self.solver.sim_time) + dt_total
+            self.solver.sim_time = t_end_fast
+            self._advance_steady_state_peripherals(t_end_fast, dt_total)
+            if self._has_scope_sink and self._dc_steady_voltages:
+                from circuitsim.scope.capture import SampleBlock
+
+                n_keys = tuple(self._dc_steady_voltages.keys())
+                row = np.array([self._dc_steady_voltages[k] for k in n_keys], dtype=np.float64)
+                arr = np.broadcast_to(row, (n_fast, len(n_keys))).copy()
+                blk = SampleBlock(t0=t0_fast, dt=step_dt, node_names=n_keys, data=arr)
+                for sink in tuple(self._scope_sinks):
+                    handler = getattr(sink, "on_sample_block", None)
+                    if handler is not None:
+                        handler(blk)
+                    else:
+                        sink(blk)
+            t_wall_elapsed = max(1e-9, self._clock() - t_wall_start)
+            self._last_speed_ratio = dt_total / t_wall_elapsed
+            self._last_overflow = False
+            self._active_diagnostics = self._collect_warnings_diagnostics(
+                self._dc_steady_warnings
+            )
+            return self.build_frame(node_voltages=self._dc_steady_voltages)
+
         last_node_voltages: dict[str, float] = {}
         collected_warnings: list[CircuitWarning] = []
         steps_done = 0
@@ -1441,6 +1574,42 @@ class SimulationSession:
                 steps_done += 1
                 if max_steps is not None and steps_done >= max_steps:
                     break
+                if (
+                    dc_eligible
+                    and max_steps is not None
+                    and self.solver._be_steps_remaining <= 0
+                ):
+                    cur_sig = self._dc_state_signature()
+                    prev_nv = self._dc_steady_voltages
+                    if (
+                        prev_nv is not None
+                        and self._dc_steady_ver == self.circuit.version
+                        and self._dc_steady_sig == cur_sig
+                        and prev_nv.keys() == last_node_voltages.keys()
+                        and all(
+                            abs(last_node_voltages[k] - prev_nv[k]) < 1e-9
+                            for k in last_node_voltages
+                        )
+                    ):
+                        self._dc_steady_streak += 1
+                        if self._dc_steady_streak >= 2 and self._is_dc_steady_state_eligible():
+                            rem_steps = int(max_steps) - steps_done
+                            if rem_steps > 0:
+                                dt_rem = float(rem_steps) * step_dt
+                                t_end_rem = float(self.solver.sim_time) + dt_rem
+                                self.solver.sim_time = t_end_rem
+                                self._advance_steady_state_peripherals(t_end_rem, dt_rem)
+                                if sink_active:
+                                    for _ in range(rem_steps):
+                                        append_captured(last_node_voltages)
+                                steps_done += rem_steps
+                            break
+                    else:
+                        self._dc_steady_ver = self.circuit.version
+                        self._dc_steady_sig = cur_sig
+                        self._dc_steady_voltages = dict(last_node_voltages)
+                        self._dc_steady_warnings = list(res.warnings)
+                        self._dc_steady_streak = 0
                 if (
                     deadline_mono is not None
                     and self._clock() >= deadline_mono
@@ -1524,6 +1693,7 @@ class SimulationSession:
         self.circuit.mark_modified()
         self.solver.invalidate_lu_cache()
         self._invalidate_ngspice_cache()
+        self._invalidate_dc_steady_cache()
         self._generation += 1
         self.solver._be_steps_remaining = max(self.solver._be_steps_remaining, 3)
 
@@ -1551,6 +1721,7 @@ class SimulationSession:
         self.circuit.mark_modified()
         self.solver.invalidate_lu_cache()
         self._invalidate_ngspice_cache()
+        self._invalidate_dc_steady_cache()
         self._generation += 1
         self.solver._be_steps_remaining = max(self.solver._be_steps_remaining, 2)
 
@@ -1611,6 +1782,7 @@ class SimulationSession:
         self.circuit.mark_modified()
         self.solver.invalidate_lu_cache()
         self._invalidate_ngspice_cache()
+        self._invalidate_dc_steady_cache()
         self._generation += 1
         self._dt = self._compute_step_dt()
 

@@ -567,15 +567,15 @@ def build_stylesheet(palette: ThemePalette) -> str:
         background-color: {palette.ui_bg_panel};
         border-bottom: 1px solid {palette.ui_border};
         spacing: 0px;
-        padding: 2px 3px;
+        padding: 2px 0px;
     }}
     QToolBar::separator {{
         background-color: {palette.ui_border};
         width: 1px;
-        margin: 4px 2px;
+        margin: 4px 0px;
     }}
     QToolBar QToolButton {{
-        padding: 2px 2px;
+        padding: 2px 1px;
         margin: 0px;
         font-size: 7pt;
     }}

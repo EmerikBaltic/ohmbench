@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from pathlib import Path
+import re
 import time
 from typing import Mapping, Sequence
 
@@ -20,6 +22,7 @@ from PySide6.QtGui import (
     QPainter,
     QPen,
     QPixmap,
+    QResizeEvent,
 )
 from PySide6.QtWidgets import (
     QComboBox,
@@ -393,6 +396,13 @@ class MainWindow(QMainWindow):
         self._last_inspector_item: object | None = None
         self._last_inspector_rev: int = -1
         self._last_inspector_theme: ThemeMode | None = None
+        self._pending_live_frame: SimulationFrame | None = None
+        self._last_canvas_frame_mono: float = 0.0
+        self._last_live_ui_refresh_mono: float = 0.0
+        self._live_frame_flush_timer = QTimer(self)
+        self._live_frame_flush_timer.setSingleShot(True)
+        self._live_frame_flush_timer.setInterval(33)
+        self._live_frame_flush_timer.timeout.connect(self._flush_pending_live_frame)
         self.instruments_dialog: object | None = None
         self.sweep_dialog: object | None = None
         self.monte_carlo_dialog: object | None = None
@@ -1116,18 +1126,26 @@ class MainWindow(QMainWindow):
         tb_font = QFont("Segoe UI", 8)
         self.main_tb.setFont(tb_font)
         if self.main_tb.layout() is not None:
-            self.main_tb.layout().setSpacing(1)
+            self.main_tb.layout().setSpacing(0)
+            self.main_tb.layout().setContentsMargins(0, 1, 0, 1)
+
+        def _add_tb_divider() -> None:
+            div = QFrame(self.main_tb)
+            div.setObjectName("ToolbarDivider")
+            div.setFrameShape(QFrame.Shape.VLine)
+            div.setFixedSize(1, 20)
+            self.main_tb.addWidget(div)
 
         # Group 1: File
         self.main_tb.addAction(self.act_new)
         self.main_tb.addAction(self.act_open)
         self.main_tb.addAction(self.act_save)
-        self.main_tb.addSeparator()
+        _add_tb_divider()
 
         # Group 2: Edit & Wiring
         self.main_tb.addAction(self.act_undo)
         self.main_tb.addAction(self.act_redo)
-        self.main_tb.addSeparator()
+        _add_tb_divider()
         self.main_tb.addAction(self.act_rotate)
         self.main_tb.addAction(self.act_flip)
         self.main_tb.addAction(self.act_wire_mode)
@@ -1139,7 +1157,7 @@ class MainWindow(QMainWindow):
         self.btn_wire_color.setToolTip("Choose active wire color (also recolors selected wires)")
         self.btn_wire_color.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.btn_wire_color.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.btn_wire_color.setFixedSize(26, 32)
+        self.btn_wire_color.setFixedSize(18, 30)
         self.btn_wire_color.setIconSize(QSize(14, 14))
         self.wire_color_menu = QMenu(self.btn_wire_color)
         self._wire_color_actions: dict[str, QAction] = {}
@@ -1158,12 +1176,12 @@ class MainWindow(QMainWindow):
 
         self.main_tb.addAction(self.act_junction)
         self.main_tb.addAction(self.act_delete)
-        self.main_tb.addSeparator()
+        _add_tb_divider()
 
-        # Constrain QToolBar action buttons cleanly so all 10 + Wire Color + Transport + Utilities fit 1024px
+        # Constrain QToolBar action buttons cleanly without clipping text at any DPI
         from PySide6.QtWidgets import QToolButton as _QTB
 
-        for tb_act in (
+        self._tb_icon_actions = (
             self.act_new,
             self.act_open,
             self.act_save,
@@ -1174,64 +1192,71 @@ class MainWindow(QMainWindow):
             self.act_wire_mode,
             self.act_junction,
             self.act_delete,
-        ):
+        )
+        tb_under_font = QFont(tb_font)
+        tb_under_font.setPointSize(7)
+        for tb_act in self._tb_icon_actions:
             w_btn = self.main_tb.widgetForAction(tb_act)
             if isinstance(w_btn, _QTB):
-                w_btn.setFont(tb_font)
-                w_btn.setMinimumWidth(0)
-                w_btn.setMaximumWidth(38)
+                w_btn.setFont(tb_under_font)
+                lbl = tb_act.iconText() or tb_act.text().replace("&", "")
+                min_w = max(28, w_btn.fontMetrics().horizontalAdvance(lbl) + 6)
+                w_btn.setMinimumWidth(min_w)
+                w_btn.setMaximumWidth(16777215)
 
         # Group 3: Hero Simulation Transport Pill
+        tb_pill_font = QFont(tb_font)
+        tb_pill_font.setPointSize(7)
         self.sim_transport_pill = QFrame(self.main_tb)
         self.sim_transport_pill.setObjectName("SimTransportPill")
-        self.sim_transport_pill.setFont(tb_font)
+        self.sim_transport_pill.setFont(tb_pill_font)
         pill_layout = QHBoxLayout(self.sim_transport_pill)
-        pill_layout.setContentsMargins(4, 2, 4, 2)
-        pill_layout.setSpacing(5)
+        pill_layout.setContentsMargins(1, 1, 1, 1)
+        pill_layout.setSpacing(1)
 
         self.btn_run = QToolButton(self.sim_transport_pill)
         self.btn_run.setObjectName("HeroRunButton")
         self.btn_run.setDefaultAction(self.act_run)
-        self.btn_run.setFont(tb_font)
+        self.btn_run.setFont(tb_pill_font)
         self.btn_run.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.btn_run.setAutoRaise(False)
         self.btn_run.setFixedHeight(26)
-        self.btn_run.setMaximumWidth(62)
         self.btn_run.setIconSize(QSize(12, 12))
+        self.btn_run.setMinimumWidth(max(46, self.btn_run.fontMetrics().horizontalAdvance("Run") + 18))
 
         self.btn_pause = QToolButton(self.sim_transport_pill)
         self.btn_pause.setObjectName("HeroPauseButton")
         self.btn_pause.setDefaultAction(self.act_pause)
-        self.btn_pause.setFont(tb_font)
+        self.btn_pause.setFont(tb_pill_font)
         self.btn_pause.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.btn_pause.setAutoRaise(False)
         self.btn_pause.setFixedHeight(26)
-        self.btn_pause.setMaximumWidth(60)
         self.btn_pause.setIconSize(QSize(12, 12))
+        self.btn_pause.setMinimumWidth(max(50, self.btn_pause.fontMetrics().horizontalAdvance("Pause") + 18))
 
         self.btn_stop = QToolButton(self.sim_transport_pill)
         self.btn_stop.setObjectName("HeroStopButton")
         self.btn_stop.setDefaultAction(self.act_stop)
-        self.btn_stop.setFont(tb_font)
+        self.btn_stop.setFont(tb_pill_font)
         self.btn_stop.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.btn_stop.setAutoRaise(False)
         self.btn_stop.setFixedHeight(26)
-        self.btn_stop.setMaximumWidth(54)
         self.btn_stop.setIconSize(QSize(12, 12))
+        self.btn_stop.setMinimumWidth(max(44, self.btn_stop.fontMetrics().horizontalAdvance("Stop") + 18))
 
         self._speed_lbl = QLabel("Speed", self.sim_transport_pill)
-        self._speed_lbl.setFont(tb_font)
+        self._speed_lbl.setFont(tb_pill_font)
         self._speed_lbl.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred
         )
         self._speed_lbl.setContentsMargins(2, 0, 2, 0)
         self._speed_lbl.setMinimumWidth(
-            self._speed_lbl.fontMetrics().horizontalAdvance("Speed") + 8
+            self._speed_lbl.fontMetrics().horizontalAdvance("Speed") + 4
         )
         self._speed_lbl.adjustSize()
         self._speed_lbl.setStyleSheet("padding: 0 2px; background: transparent;")
         self.speed_combo = QComboBox(self.sim_transport_pill)
-        self.speed_combo.setFont(tb_font)
+        self.speed_combo.setFont(tb_pill_font)
         self.speed_combo.setToolTip("Select simulation speed relative to real time")
         self.speed_combo.addItem("1x real-time", SimulationSpeed.REAL_TIME.value)
         self.speed_combo.addItem("0.1x slow", SimulationSpeed.SLOW_MOTION.value)
@@ -1242,7 +1267,7 @@ class MainWindow(QMainWindow):
         )
         self.speed_combo.setMinimumContentsLength(13)
         self.speed_combo.setMinimumWidth(128)
-        self.speed_combo.setMaximumWidth(148)
+        self.speed_combo.setMaximumWidth(134)
         self.speed_combo.currentIndexChanged.connect(self._on_speed_combo_changed)
 
         pill_layout.addWidget(self.btn_run)
@@ -1259,23 +1284,26 @@ class MainWindow(QMainWindow):
         self.main_tb.addWidget(tb_spacer)
 
         self.util_pill = QWidget(self.main_tb)
-        self.util_pill.setFont(tb_font)
+        self.util_pill.setFont(tb_pill_font)
         util_lay = QHBoxLayout(self.util_pill)
         util_lay.setContentsMargins(0, 0, 0, 0)
-        util_lay.setSpacing(2)
+        util_lay.setSpacing(1)
         self._util_buttons: list[QToolButton] = []
-        for act_u, max_w in (
-            (self.act_live_probe_hud, 46),
-            (self.act_calculators, 64),
-            (self.act_grapher, 46),
+        for act_u in (
+            self.act_live_probe_hud,
+            self.act_calculators,
+            self.act_grapher,
         ):
             ub = QToolButton(self.util_pill)
             ub.setObjectName("ToolbarUtilityButton")
             ub.setDefaultAction(act_u)
-            ub.setFont(tb_font)
+            ub.setFont(tb_pill_font)
             ub.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
             ub.setFixedHeight(26)
-            ub.setMaximumWidth(max_w)
+            lbl_u = act_u.iconText() or act_u.text().replace("&", "")
+            min_w_u = max(38, ub.fontMetrics().horizontalAdvance(lbl_u) + 12)
+            ub.setMinimumWidth(min_w_u)
+            ub.setMaximumWidth(16777215)
             ub.setCursor(Qt.CursorShape.PointingHandCursor)
             util_lay.addWidget(ub)
             self._util_buttons.append(ub)
@@ -1283,6 +1311,7 @@ class MainWindow(QMainWindow):
 
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.main_tb)
         self._refresh_toolbar_icons()
+        self._refresh_toolbar_button_widths()
 
     def _build_docks(self) -> None:
         self.setDockOptions(
@@ -1533,6 +1562,10 @@ class MainWindow(QMainWindow):
         self._last_diag_signature = None
         self._last_transport_ui_key = None
         self._last_inspector_rev = -1
+        self._pending_live_frame = None
+        self._last_canvas_frame_mono = 0.0
+        self._last_live_ui_refresh_mono = 0.0
+        self._live_frame_flush_timer.stop()
         if self._sim_state != SimulationState.PAUSED:
             self._user_closed_problems_panel = False
             self._prev_error_count = 0
@@ -1582,7 +1615,7 @@ class MainWindow(QMainWindow):
                 self.btn_run.setStyleSheet(
                     f"QToolButton#HeroRunButton {{ background-color: {pal_theme.run_bg}; "
                     f"border: 1px solid {pal_theme.run_bg}; border-radius: 6px; "
-                    f"color: #FFFFFF; font-weight: 700; padding: 2px 6px; font-size: 8.5pt; }}"
+                    f"color: #FFFFFF; font-weight: 700; padding: 2px 3px; font-size: 7pt; }}"
                     f"QToolButton#HeroRunButton:hover {{ background-color: {pal_theme.run_hover}; }}"
                     f"QToolButton#HeroRunButton:pressed {{ background-color: {pal_theme.run_pressed}; }}"
                 )
@@ -1591,14 +1624,14 @@ class MainWindow(QMainWindow):
                 self.btn_run.setStyleSheet(
                     f"QToolButton#HeroRunButton {{ background-color: rgba(217, 56, 58, 0.16); "
                     f"border: 1.5px solid {red_fg}; border-radius: 6px; "
-                    f"color: {red_fg}; font-weight: 700; padding: 2px 6px; font-size: 8.5pt; }}"
+                    f"color: {red_fg}; font-weight: 700; padding: 2px 3px; font-size: 7pt; }}"
                 )
                 run_icon_fg = red_fg
             else:
                 self.btn_run.setStyleSheet(
                     f"QToolButton#HeroRunButton {{ background-color: {pal_theme.run_bg}; "
                     f"border: 1px solid {pal_theme.run_bg}; border-radius: 6px; "
-                    f"color: #FFFFFF; font-weight: 700; padding: 2px 6px; font-size: 8.5pt; }}"
+                    f"color: #FFFFFF; font-weight: 700; padding: 2px 3px; font-size: 7pt; }}"
                     f"QToolButton#HeroRunButton:hover {{ background-color: {pal_theme.run_hover}; }}"
                     f"QToolButton#HeroRunButton:pressed {{ background-color: {pal_theme.run_pressed}; }}"
                     f"QToolButton#HeroRunButton:disabled {{ background-color: {pal_theme.ui_border}; color: {muted_fg}; border-color: {pal_theme.ui_border}; }}"
@@ -1611,12 +1644,12 @@ class MainWindow(QMainWindow):
                 self.btn_pause.setStyleSheet(
                     f"background-color: rgba(210, 153, 34, 0.22); "
                     f"border: 1.5px solid {amber_fg}; border-radius: 6px; "
-                    f"color: {amber_fg}; font-weight: 700; padding: 2px 5px; font-size: 8.5pt;"
+                    f"color: {amber_fg}; font-weight: 700; padding: 2px 3px; font-size: 7pt;"
                 )
             else:
                 self.btn_pause.setStyleSheet(
                     f"background-color: transparent; border: 1px solid {pal_theme.ui_border}; "
-                    f"border-radius: 6px; color: {pal_theme.ui_text}; padding: 2px 5px; font-size: 8.5pt;"
+                    f"border-radius: 6px; color: {pal_theme.ui_text}; padding: 2px 3px; font-size: 7pt;"
                 )
             self.act_pause.setIcon(
                 make_ui_icon(
@@ -1630,13 +1663,13 @@ class MainWindow(QMainWindow):
             if state == SimulationState.RUNNING:
                 self.btn_stop.setStyleSheet(
                     f"background-color: transparent; border: 1px solid {red_fg}; "
-                    f"border-radius: 6px; color: {red_fg}; font-weight: 600; padding: 2px 5px; font-size: 8.5pt;"
+                    f"border-radius: 6px; color: {red_fg}; font-weight: 600; padding: 2px 3px; font-size: 7pt;"
                 )
                 stop_icon_fg = red_fg
             else:
                 self.btn_stop.setStyleSheet(
                     f"background-color: transparent; border: 1px solid {pal_theme.ui_border}; "
-                    f"border-radius: 6px; color: {muted_fg}; padding: 2px 5px; font-size: 8.5pt;"
+                    f"border-radius: 6px; color: {muted_fg}; padding: 2px 3px; font-size: 7pt;"
                 )
                 stop_icon_fg = muted_fg
             self.act_stop.setIcon(make_ui_icon("stop", stop_icon_fg, size=12))
@@ -1687,6 +1720,10 @@ class MainWindow(QMainWindow):
         self._last_diag_signature = None
         self._last_transport_ui_key = None
         self._last_inspector_rev = -1
+        self._pending_live_frame = None
+        self._last_canvas_frame_mono = 0.0
+        self._last_live_ui_refresh_mono = 0.0
+        self._live_frame_flush_timer.stop()
         self.sim_controller.stop(wait=wait)
         self.circuit_scene.clear_diagnostics()
         for item in self.circuit_scene.placed_items:
@@ -2887,48 +2924,98 @@ class MainWindow(QMainWindow):
             or getattr(frame, "generation", 0) < getattr(self.sim_controller, "_min_generation", 0)
         ):
             return
+        if frame.state != SimulationState.RUNNING or frame.state != self._sim_state:
+            self._live_frame_flush_timer.stop()
+            self._pending_live_frame = None
+            self._apply_simulation_frame_now(frame, force_ui=True)
+            return
+
+        now_m = time.perf_counter()
+        elapsed_ms = (now_m - self._last_canvas_frame_mono) * 1000.0
+        if elapsed_ms >= 32.0:
+            self._live_frame_flush_timer.stop()
+            self._pending_live_frame = None
+            self._apply_simulation_frame_now(frame, force_ui=False)
+        else:
+            self._pending_live_frame = frame
+            if not self._live_frame_flush_timer.isActive():
+                wait_ms = max(1, min(33, int(math.ceil(33.0 - elapsed_ms))))
+                self._live_frame_flush_timer.start(wait_ms)
+
+    def _flush_pending_live_frame(self) -> None:
+        frame = self._pending_live_frame
+        self._pending_live_frame = None
+        if frame is None or getattr(self, "_is_closing", False):
+            return
+        if self._sim_state != SimulationState.RUNNING:
+            return
+        self._apply_simulation_frame_now(frame, force_ui=False)
+
+    def _apply_simulation_frame_now(
+        self, frame: SimulationFrame, *, force_ui: bool = False
+    ) -> None:
+        now_m = time.perf_counter()
+        self._last_canvas_frame_mono = now_m
+        prev_state = self._sim_state
         self._sim_state = frame.state
         self.circuit_scene.apply_simulation_frame(frame)
 
-        combined = list(frame.diagnostics)
-        seen = {(d.code, tuple(d.component_names)) for d in combined}
-        for sd in getattr(self.circuit_scene, "latest_stress_diagnostics", ()):
-            key = (sd.code, tuple(sd.component_names))
-            if key not in seen:
-                combined.append(sd)
-                seen.add(key)
-
-        errors = [d for d in combined if d.severity == "error"]
-        err_msg = errors[0].message if errors else ""
-        if (frame.state, err_msg, self.theme) != self._last_transport_ui_key:
-            self._apply_transport_controls_ui(frame.state, error_reason=err_msg)
-
-        t_str = format_engineering_value(frame.sim_time, "s", sig_figs=3)
-        dt_str = format_engineering_value(frame.dt, "s", sig_figs=3)
-        if frame.state == SimulationState.RUNNING:
-            self.status_sim.setText(
-                f"Sim: Running | t = {t_str} | dt = {dt_str} | Speed: {frame.speed_ratio:.2f}x"
-            )
-            self.status_sim_time.setText(f"t = {t_str} · {frame.speed_ratio:.2f}x")
-        elif frame.state == SimulationState.PAUSED:
-            self.status_sim.setText(
-                f"Sim: Paused | t = {t_str} | dt = {dt_str}"
-            )
-            self.status_sim_time.setText(f"t = {t_str}")
-        elif frame.state == SimulationState.ERROR:
-            self.status_sim.setText("Sim: Stopped (Topology Error)")
-            self.status_sim_time.setText("Topology Error")
-        else:
-            self.status_sim.setText("Sim: Stopped (t = 0 s)")
-            self.status_sim_time.setText("t = 0 s")
-
-        self.refresh_diagnostics_display(
-            frame.diagnostics,
-            from_live_frame=(frame.state == SimulationState.RUNNING),
+        state_changed = prev_state != frame.state
+        ui_due = bool(
+            force_ui
+            or state_changed
+            or (now_m - self._last_live_ui_refresh_mono) >= 0.16
         )
-        frame_eng_lbl = str(getattr(frame, "engine_label", "") or "").strip()
-        if frame_eng_lbl and frame_eng_lbl != getattr(self, "_active_engine_label", None):
-            self._update_status_engine_label(frame_eng_lbl)
+
+        if ui_due:
+            self._last_live_ui_refresh_mono = now_m
+            combined = list(frame.diagnostics)
+            seen = {(d.code, tuple(d.component_names)) for d in combined}
+            for sd in getattr(self.circuit_scene, "latest_stress_diagnostics", ()):
+                key = (sd.code, tuple(sd.component_names))
+                if key not in seen:
+                    combined.append(sd)
+                    seen.add(key)
+
+            errors = [d for d in combined if d.severity == "error"]
+            err_msg = errors[0].message if errors else ""
+            if (frame.state, err_msg, self.theme) != self._last_transport_ui_key:
+                self._apply_transport_controls_ui(frame.state, error_reason=err_msg)
+
+            t_str = format_engineering_value(frame.sim_time, "s", sig_figs=3)
+            dt_str = format_engineering_value(frame.dt, "s", sig_figs=3)
+            if frame.state == SimulationState.RUNNING:
+                sim_txt = f"Sim: Running | t = {t_str} | dt = {dt_str} | Speed: {frame.speed_ratio:.2f}x"
+                time_txt = f"t = {t_str} · {frame.speed_ratio:.2f}x"
+            elif frame.state == SimulationState.PAUSED:
+                sim_txt = f"Sim: Paused | t = {t_str} | dt = {dt_str}"
+                time_txt = f"t = {t_str}"
+            elif frame.state == SimulationState.ERROR:
+                sim_txt = "Sim: Stopped (Topology Error)"
+                time_txt = "Topology Error"
+            else:
+                sim_txt = "Sim: Stopped (t = 0 s)"
+                time_txt = "t = 0 s"
+            if self.status_sim.text() != sim_txt:
+                self.status_sim.setText(sim_txt)
+            if self.status_sim_time.text() != time_txt:
+                self.status_sim_time.setText(time_txt)
+
+            self.refresh_diagnostics_display(
+                frame.diagnostics,
+                from_live_frame=(frame.state == SimulationState.RUNNING),
+            )
+            frame_eng_lbl = str(getattr(frame, "engine_label", "") or "").strip()
+            if frame_eng_lbl and frame_eng_lbl != getattr(self, "_active_engine_label", None):
+                self._update_status_engine_label(frame_eng_lbl)
+
+            if frame.state == SimulationState.RUNNING:
+                selected = [
+                    it for it in self.circuit_scene.selectedItems() if isinstance(it, ComponentItem)
+                ]
+                if selected:
+                    self._update_info_panel(selected[0])
+
         if self.instruments_dialog is not None:
             self.instruments_dialog.on_simulation_frame(frame)  # type: ignore[attr-defined]
         for dlg in list(self._dso_dialogs.values()):
@@ -3627,6 +3714,99 @@ class MainWindow(QMainWindow):
                 fallback_hex=get_theme_palette(self.theme).wire_color,
             )
 
+    def resizeEvent(self, event: QResizeEvent) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        if hasattr(self, "main_tb"):
+            self._refresh_toolbar_button_widths()
+
+    def _refresh_toolbar_button_widths(self) -> None:
+        """Size toolbar buttons dynamically from their active fontMetrics so labels never elide."""
+        from PySide6.QtGui import QFont
+        from PySide6.QtWidgets import QToolButton as _QTB
+
+        avail_w = max(800, self.width() - 24)
+        for candidate_pt in (7.0, 6.0, 5.5):
+            if candidate_pt < 7.0:
+                self.main_tb.setStyleSheet(
+                    f"QToolBar QToolButton, QToolBar QLabel {{ font-size: {candidate_pt:g}pt; }}"
+                )
+            else:
+                self.main_tb.setStyleSheet("")
+            self.main_tb.ensurePolished()
+            f_test = QFont("Segoe UI")
+            f_test.setPointSizeF(candidate_pt)
+            for tb_act in getattr(self, "_tb_icon_actions", ()):
+                w_btn = self.main_tb.widgetForAction(tb_act)
+                if isinstance(w_btn, _QTB):
+                    w_btn.setFont(f_test)
+            for ub in getattr(self, "_util_buttons", ()):
+                ub.setFont(f_test)
+                cur_ss = ub.styleSheet()
+                if "font-size:" in cur_ss:
+                    ub.setStyleSheet(
+                        re.sub(
+                            r"font-size:\s*[0-9.]+pt",
+                            f"font-size: {candidate_pt:g}pt",
+                            cur_ss,
+                        )
+                    )
+            for bw in (
+                getattr(self, "btn_run", None),
+                getattr(self, "btn_pause", None),
+                getattr(self, "btn_stop", None),
+                getattr(self, "_speed_lbl", None),
+            ):
+                if bw is not None:
+                    bw.setFont(f_test)
+
+            req_total = 32  # wire_color + dividers + margins
+            for tb_act in getattr(self, "_tb_icon_actions", ()):
+                w_btn = self.main_tb.widgetForAction(tb_act)
+                if isinstance(w_btn, _QTB):
+                    w_btn.ensurePolished()
+                    lbl = tb_act.iconText() or tb_act.text().replace("&", "")
+                    req_total += max(28, w_btn.fontMetrics().horizontalAdvance(lbl) + 4)
+            for ub in getattr(self, "_util_buttons", ()):
+                ub.ensurePolished()
+                act_u = ub.defaultAction()
+                lbl_u = (act_u.iconText() or act_u.text().replace("&", "")) if act_u else ub.text()
+                req_total += max(36, ub.fontMetrics().horizontalAdvance(lbl_u) + 6)
+            if hasattr(self, "btn_run"):
+                self.btn_run.ensurePolished()
+                req_total += max(42, self.btn_run.fontMetrics().horizontalAdvance("Run") + 15)
+            if hasattr(self, "btn_pause"):
+                self.btn_pause.ensurePolished()
+                req_total += max(46, self.btn_pause.fontMetrics().horizontalAdvance("Pause") + 15)
+            if hasattr(self, "btn_stop"):
+                self.btn_stop.ensurePolished()
+                req_total += max(42, self.btn_stop.fontMetrics().horizontalAdvance("Stop") + 15)
+            if hasattr(self, "_speed_lbl"):
+                self._speed_lbl.ensurePolished()
+                req_total += self._speed_lbl.fontMetrics().horizontalAdvance("Speed") + 4
+            req_total += 128
+            if req_total <= avail_w:
+                break
+
+        for tb_act in getattr(self, "_tb_icon_actions", ()):
+            w_btn = self.main_tb.widgetForAction(tb_act)
+            if isinstance(w_btn, _QTB):
+                lbl = tb_act.iconText() or tb_act.text().replace("&", "")
+                w_btn.setFixedWidth(max(28, w_btn.fontMetrics().horizontalAdvance(lbl) + 4))
+        for ub in getattr(self, "_util_buttons", ()):
+            act_u = ub.defaultAction()
+            lbl_u = (act_u.iconText() or act_u.text().replace("&", "")) if act_u else ub.text()
+            ub.setFixedWidth(max(36, ub.fontMetrics().horizontalAdvance(lbl_u) + 6))
+        if hasattr(self, "btn_run"):
+            self.btn_run.setFixedWidth(max(42, self.btn_run.fontMetrics().horizontalAdvance("Run") + 15))
+        if hasattr(self, "btn_pause"):
+            self.btn_pause.setFixedWidth(max(46, self.btn_pause.fontMetrics().horizontalAdvance("Pause") + 15))
+        if hasattr(self, "btn_stop"):
+            self.btn_stop.setFixedWidth(max(42, self.btn_stop.fontMetrics().horizontalAdvance("Stop") + 15))
+        if hasattr(self, "_speed_lbl"):
+            self._speed_lbl.setFixedWidth(self._speed_lbl.fontMetrics().horizontalAdvance("Speed") + 4)
+        if hasattr(self, "speed_combo"):
+            self.speed_combo.setFixedWidth(128)
+
     def _on_inspector_wire_color_changed(self, color_key: str) -> None:
         self._on_wire_color_selected(color_key)
 
@@ -3744,7 +3924,7 @@ class MainWindow(QMainWindow):
                 ub.setStyleSheet(
                     f"QToolButton#ToolbarUtilityButton {{ background-color: {palette.ui_bg_card}; "
                     f"border: 1px solid {palette.ui_border}; border-radius: 6px; "
-                    f"color: {palette.ui_text}; padding: 2px 7px; font-size: 8.5pt; font-weight: 600; }}"
+                    f"color: {palette.ui_text}; padding: 2px 2px; font-size: 7pt; font-weight: 600; }}"
                     f"QToolButton#ToolbarUtilityButton:hover {{ border-color: {palette.hover_border}; }}"
                     f"QToolButton#ToolbarUtilityButton:checked {{ background-color: {palette.selection_accent}; "
                     f"border-color: {palette.selection_accent}; color: #FFFFFF; }}"
@@ -3752,6 +3932,7 @@ class MainWindow(QMainWindow):
         self._refresh_toolbar_icons()
         if hasattr(self, "_sim_state"):
             self._apply_transport_controls_ui(self._sim_state, error_reason=getattr(self, "_last_error_reason", ""))
+        self._refresh_toolbar_button_widths()
         if hasattr(self, "status_sim_time"):
             self.status_sim_time.setStyleSheet(
                 f"color: {palette.ui_text_muted}; padding: 0 6px; font-size: 9pt;"
@@ -4989,5 +5170,7 @@ class MainWindow(QMainWindow):
                 self.grapher_dialog.close()  # type: ignore[attr-defined]
             except RuntimeError:
                 pass
+        if getattr(self, "_live_frame_flush_timer", None) is not None:
+            self._live_frame_flush_timer.stop()
         self.circuit_scene.shutdown_scene()
         super().closeEvent(event)
