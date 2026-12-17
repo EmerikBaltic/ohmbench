@@ -253,3 +253,50 @@ def make_ui_icon(
 
     p.end()
     return QIcon(pm)
+
+
+def make_wire_color_swatch_icon(
+    color_key: str,
+    *,
+    fallback_hex: str = "#60A5FA",
+    border_hex: str = "#64748B",
+    size: int = 14,
+) -> QIcon:
+    """Paint a crisp square wire-color swatch icon (supporting striped `green_yellow` PE)."""
+    from circuitsim.wiring.model import WIRE_COLOR_PALETTE, normalize_wire_color
+
+    norm = normalize_wire_color(color_key)
+    spec = WIRE_COLOR_PALETTE[norm]
+    px = max(10, int(size))
+    dpr = 2
+    pm = QPixmap(px * dpr, px * dpr)
+    pm.setDevicePixelRatio(float(dpr))
+    pm.fill(Qt.GlobalColor.transparent)
+
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    r = QRectF(1.2, 1.2, float(px) - 2.4, float(px) - 2.4)
+    primary = QColor(spec.hex) if spec.hex else QColor(fallback_hex)
+    if spec.striped and spec.secondary_hex:
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(primary)
+        p.drawRoundedRect(r, 2.5, 2.5)
+        p.setBrush(QColor(spec.secondary_hex))
+        p.drawPolygon(
+            QPolygonF(
+                [
+                    QPointF(r.left() + r.width() * 0.45, r.top()),
+                    QPointF(r.right(), r.top()),
+                    QPointF(r.left() + r.width() * 0.55, r.bottom()),
+                    QPointF(r.left(), r.bottom()),
+                ]
+            )
+        )
+        p.setBrush(Qt.BrushStyle.NoBrush)
+    else:
+        p.setBrush(primary)
+    outline_col = QColor(spec.light_outline or spec.dark_halo or border_hex)
+    p.setPen(QPen(outline_col, 1.2))
+    p.drawRoundedRect(r, 2.5, 2.5)
+    p.end()
+    return QIcon(pm)

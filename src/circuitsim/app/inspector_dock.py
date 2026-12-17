@@ -251,6 +251,7 @@ class WorkbenchInspectorWidget(QWidget):
     solver_mode_selected = Signal(str)
     theme_mode_selected = Signal(str)
     symbol_standard_changed = Signal(str)
+    wire_color_changed = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -291,6 +292,22 @@ class WorkbenchInspectorWidget(QWidget):
         ov_lay = QVBoxLayout(self.overview_page)
         ov_lay.setContentsMargins(0, 0, 0, 0)
         ov_lay.setSpacing(8)
+
+        # 0. Selected Wire Card (shown only when wires are selected)
+        self.sec_wire = _CollapsibleEDASection("Selected Wire", expanded=True, parent=self.overview_page)
+        wire_frame, wire_grid = _make_prop_grid_container(self.sec_wire.body)
+        self.wire_sel_val = _add_prop_row(wire_frame, wire_grid, 0, "Selection", initial_val="1 wire")
+        self.wire_color_combo = QComboBox(wire_frame)
+        self.wire_color_combo.setObjectName("WireColorInspectorCombo")
+        from circuitsim.wiring.model import WIRE_COLOR_ORDER, WIRE_COLOR_PALETTE
+
+        for ck in WIRE_COLOR_ORDER:
+            self.wire_color_combo.addItem(WIRE_COLOR_PALETTE[ck].label, ck)
+        self.wire_color_combo.currentIndexChanged.connect(self._on_wire_color_combo_changed)
+        _add_prop_row(wire_frame, wire_grid, 1, "Color", value_widget=self.wire_color_combo)
+        self.sec_wire.body_layout.addWidget(wire_frame)
+        self.sec_wire.hide()
+        ov_lay.addWidget(self.sec_wire)
 
         # 1. Circuit Card
         self.sec_document = _CollapsibleEDASection("Circuit", expanded=True, parent=self.overview_page)
@@ -644,6 +661,42 @@ class WorkbenchInspectorWidget(QWidget):
     def show_overview(self) -> None:
         self._current_item = None
         self.stack.setCurrentWidget(self.overview_page)
+
+    def _on_wire_color_combo_changed(self, _index: int) -> None:
+        ck = str(self.wire_color_combo.currentData() or "default")
+        self.wire_color_changed.emit(ck)
+
+    def update_wire_selection(self, wire_colors: list[str], *, fallback_hex: str = "#60A5FA") -> None:
+        """Show/hide Selected Wire card and synchronize color swatches cleanly."""
+        if not wire_colors:
+            self.sec_wire.hide()
+            return
+        from circuitsim.app.ui_icons import make_wire_color_swatch_icon
+        from circuitsim.wiring.model import WIRE_COLOR_ORDER, normalize_wire_color
+
+        count = len(wire_colors)
+        self.wire_sel_val.setText(f"{count} wire{'s' if count != 1 else ''}")
+        norm_colors = [normalize_wire_color(c) for c in wire_colors]
+        target_key = norm_colors[0] if len(set(norm_colors)) == 1 else "default"
+        tp = get_theme_palette(self._theme)
+        blocked = self.wire_color_combo.blockSignals(True)
+        try:
+            for idx, ck in enumerate(WIRE_COLOR_ORDER):
+                self.wire_color_combo.setItemIcon(
+                    idx,
+                    make_wire_color_swatch_icon(
+                        ck,
+                        fallback_hex=fallback_hex or tp.wire_color,
+                        border_hex=tp.ui_border,
+                        size=12,
+                    ),
+                )
+            sel_idx = self.wire_color_combo.findData(target_key)
+            if sel_idx >= 0:
+                self.wire_color_combo.setCurrentIndex(sel_idx)
+        finally:
+            self.wire_color_combo.blockSignals(blocked)
+        self.sec_wire.show()
 
     def update_overview(
         self,

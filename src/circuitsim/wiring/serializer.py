@@ -64,8 +64,12 @@ from circuitsim.wiring.model import (
     PointPx,
     TerminalRef,
     Wire,
+    WireColorSpec,
     WireGraph,
     WireGraphError,
+    WIRE_COLOR_ORDER,
+    WIRE_COLOR_PALETTE,
+    normalize_wire_color,
     snap_px,
 )
 from circuitsim.wiring.netlist import (
@@ -158,22 +162,14 @@ def document_to_dict_v2(doc: CircuitDocumentV2) -> dict[str, Any]:
             for j in doc.graph.junctions
         ],
         "wires": [
-            (
-                {
-                    "id": w.id,
-                    "end_a": attachment_to_dict(w.end_a),
-                    "end_b": attachment_to_dict(w.end_b),
-                    "hints": [[x, y] for x, y in w.hints],
-                    "net_label": w.net_label,
-                }
-                if w.net_label
-                else {
-                    "id": w.id,
-                    "end_a": attachment_to_dict(w.end_a),
-                    "end_b": attachment_to_dict(w.end_b),
-                    "hints": [[x, y] for x, y in w.hints],
-                }
-            )
+            {
+                "id": w.id,
+                "end_a": attachment_to_dict(w.end_a),
+                "end_b": attachment_to_dict(w.end_b),
+                "hints": [[x, y] for x, y in w.hints],
+                **({"net_label": w.net_label} if w.net_label else {}),
+                **({"color": w.color} if w.color != "default" else {}),
+            }
             for w in doc.graph.wires
         ],
         "view": {
@@ -284,7 +280,9 @@ def dict_to_document_v2(
         w_lbl = wd.get("net_label", "")
         if not isinstance(w_lbl, str):
             raise CircuitFileError(f"Wire {wid} 'net_label' must be text.")
-        wires.append(Wire(wid, end_a, end_b, hints, net_label=w_lbl.strip()))
+        raw_col = wd.get("color", "default")
+        w_col = normalize_wire_color(raw_col if isinstance(raw_col, str) else "default")
+        wires.append(Wire(wid, end_a, end_b, hints, net_label=w_lbl.strip(), color=w_col))
 
     graph = WireGraph(wires=tuple(wires), junctions=tuple(junctions))
     # Validate attachment integrity

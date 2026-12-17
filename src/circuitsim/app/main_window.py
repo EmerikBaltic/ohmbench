@@ -46,7 +46,11 @@ from circuitsim.app.palette_dock import ComponentPaletteWidget
 from circuitsim.app.problems_panel import ProblemsDock
 from circuitsim.app.settings import AppSettings, DEFAULT_SHORTCUTS
 from circuitsim.app.sim_worker import SimulationWorkerController
-from circuitsim.app.ui_icons import make_theme_swatch_icon, make_ui_icon
+from circuitsim.app.ui_icons import (
+    make_theme_swatch_icon,
+    make_ui_icon,
+    make_wire_color_swatch_icon,
+)
 from circuitsim.app.themes import (
     THEME_ORDER,
     THEME_REGISTRY,
@@ -84,6 +88,7 @@ from circuitsim.canvas.export import (
 from circuitsim.canvas.scene import CircuitScene
 from circuitsim.canvas.symbol_renderer import SymbolLibrary
 from circuitsim.canvas.view import CircuitView
+from circuitsim.canvas.wire_item import WireItem
 from circuitsim.components.lightbulb import Lightbulb
 from circuitsim.dialogs.preferences_dialog import PreferencesDialog, ShortcutsDialog
 from circuitsim.dialogs.value_parser import (
@@ -1126,11 +1131,36 @@ class MainWindow(QMainWindow):
         self.main_tb.addAction(self.act_rotate)
         self.main_tb.addAction(self.act_flip)
         self.main_tb.addAction(self.act_wire_mode)
+
+        from circuitsim.wiring.model import WIRE_COLOR_ORDER, WIRE_COLOR_PALETTE
+
+        self.btn_wire_color = QToolButton(self.main_tb)
+        self.btn_wire_color.setObjectName("WireColorButton")
+        self.btn_wire_color.setToolTip("Choose active wire color (also recolors selected wires)")
+        self.btn_wire_color.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.btn_wire_color.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.btn_wire_color.setFixedSize(26, 32)
+        self.btn_wire_color.setIconSize(QSize(14, 14))
+        self.wire_color_menu = QMenu(self.btn_wire_color)
+        self._wire_color_actions: dict[str, QAction] = {}
+        for _ck in WIRE_COLOR_ORDER:
+            _spec = WIRE_COLOR_PALETTE[_ck]
+            _c_act = QAction(_spec.label, self.wire_color_menu)
+            _c_act.setCheckable(True)
+            _c_act.setChecked(_ck == "default")
+            _c_act.triggered.connect(
+                lambda _chk=False, ck=_ck: self._on_wire_color_selected(ck)
+            )
+            self.wire_color_menu.addAction(_c_act)
+            self._wire_color_actions[_ck] = _c_act
+        self.btn_wire_color.setMenu(self.wire_color_menu)
+        self.main_tb.addWidget(self.btn_wire_color)
+
         self.main_tb.addAction(self.act_junction)
         self.main_tb.addAction(self.act_delete)
         self.main_tb.addSeparator()
 
-        # Constrain QToolBar action buttons cleanly so all 10 + Transport + Utilities fit 1024px
+        # Constrain QToolBar action buttons cleanly so all 10 + Wire Color + Transport + Utilities fit 1024px
         from PySide6.QtWidgets import QToolButton as _QTB
 
         for tb_act in (
@@ -1149,7 +1179,7 @@ class MainWindow(QMainWindow):
             if isinstance(w_btn, _QTB):
                 w_btn.setFont(tb_font)
                 w_btn.setMinimumWidth(0)
-                w_btn.setMaximumWidth(40)
+                w_btn.setMaximumWidth(38)
 
         # Group 3: Hero Simulation Transport Pill
         self.sim_transport_pill = QFrame(self.main_tb)
@@ -1327,6 +1357,9 @@ class MainWindow(QMainWindow):
         )
         self.inspector_widget.symbol_standard_changed.connect(
             self._on_symbol_standard_changed
+        )
+        self.inspector_widget.wire_color_changed.connect(
+            self._on_inspector_wire_color_changed
         )
 
         # Compatibility mirror label kept strictly in sync (hidden visually)
@@ -3494,6 +3527,54 @@ class MainWindow(QMainWindow):
         for act, name, color in icon_map:
             if act is not None:
                 act.setIcon(make_ui_icon(name, color, size=18))
+        self._refresh_wire_color_swatches()
+
+    def _refresh_wire_color_swatches(self) -> None:
+        if not hasattr(self, "btn_wire_color"):
+            return
+        theme_pal = get_theme_palette(self.theme)
+        active_key = getattr(self.circuit_scene, "active_wire_color", "default")
+        self.btn_wire_color.setIcon(
+            make_wire_color_swatch_icon(
+                active_key,
+                fallback_hex=theme_pal.wire_color,
+                border_hex=theme_pal.ui_border,
+                size=14,
+            )
+        )
+        for ck, act in getattr(self, "_wire_color_actions", {}).items():
+            act.setIcon(
+                make_wire_color_swatch_icon(
+                    ck,
+                    fallback_hex=theme_pal.wire_color,
+                    border_hex=theme_pal.ui_border,
+                    size=14,
+                )
+            )
+            act.setChecked(ck == active_key)
+
+    def _sync_wire_color_ui(self, color_key: str) -> None:
+        self.circuit_scene.set_active_wire_color(color_key)
+        self._refresh_wire_color_swatches()
+
+    def _on_wire_color_selected(self, color_key: str) -> None:
+        norm = self.circuit_scene.set_active_wire_color(color_key)
+        selected_wires = [
+            it.wire_id
+            for it in self.circuit_scene.selectedItems()
+            if isinstance(it, WireItem)
+        ]
+        if selected_wires:
+            self.circuit_scene.set_wires_color(selected_wires, norm)
+        self._refresh_wire_color_swatches()
+        if hasattr(self, "inspector_widget") and selected_wires:
+            self.inspector_widget.update_wire_selection(
+                [norm] * len(selected_wires),
+                fallback_hex=get_theme_palette(self.theme).wire_color,
+            )
+
+    def _on_inspector_wire_color_changed(self, color_key: str) -> None:
+        self._on_wire_color_selected(color_key)
 
     def apply_theme(self, theme: ThemeMode | str, *, persist: bool = True) -> None:
         """Apply any supported `ThemeMode` across window chrome, palette icons, and canvas."""
@@ -3915,6 +3996,15 @@ class MainWindow(QMainWindow):
             self.info_label.setText(help_txt)
             if hasattr(self, "inspector_widget"):
                 self.inspector_widget.set_shortcuts_text(help_txt)
+                selected_wire_cols = [
+                    it.wire_color
+                    for it in self.circuit_scene.selectedItems()
+                    if isinstance(it, WireItem)
+                ]
+                self.inspector_widget.update_wire_selection(
+                    selected_wire_cols,
+                    fallback_hex=get_theme_palette(self.theme).wire_color,
+                )
                 self.inspector_widget.show_overview()
                 self._refresh_inspector_overview(recompute_nets=True)
             return

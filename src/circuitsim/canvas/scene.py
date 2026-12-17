@@ -31,6 +31,7 @@ from circuitsim.canvas.commands import (
     PasteItemsCommand,
     PackageSelectionAsChipCommand,
     RotateComponentsCommand,
+    SetWireColorCommand,
     SetWireGraphCommand,
     ToggleJunctionCommand,
 )
@@ -84,10 +85,12 @@ from circuitsim.wiring.model import (
     Junction,
     JunctionRef,
     TerminalRef,
+    WIRE_COLOR_PALETTE,
     Wire,
     WireGraph,
     WireGraphError,
     extract_subgraph,
+    normalize_wire_color,
     paste_subgraph,
     snap_px as wire_snap_px,
 )
@@ -183,6 +186,7 @@ class CircuitScene(QGraphicsScene):
         self._wire_preview_previous: tuple[PointPx, ...] | None = None
         self._wire_prefer_horiz: bool = True
         self._preview_wire_item: WireItem | None = None
+        self.active_wire_color: str = "default"
         self.last_status_notice: str = ""
 
         # Interactive wire segment dragging state
@@ -638,6 +642,7 @@ class CircuitScene(QGraphicsScene):
                 existing.end_b = wire.end_b
                 existing.hints = wire.hints
                 existing.set_net_label(wire.net_label)
+                existing.set_wire_color(wire.color)
                 existing.set_points(pts)
                 if existing.scene() is not self:
                     self.addItem(existing)
@@ -651,6 +656,7 @@ class CircuitScene(QGraphicsScene):
                     end_b=wire.end_b,
                     hints=wire.hints,
                     net_label=wire.net_label,
+                    color=wire.color,
                 )
                 self.addItem(item)
             if select_wire_ids and wire.id in select_wire_ids:
@@ -1407,9 +1413,11 @@ class CircuitScene(QGraphicsScene):
                 (start_pt, start_pt),
                 theme=self.theme,
                 is_preview=True,
+                color=self.active_wire_color,
             )
             self.addItem(self._preview_wire_item)
         else:
+            self._preview_wire_item.set_wire_color(self.active_wire_color)
             self._preview_wire_item.set_points((start_pt, start_pt))
         self.update()
         return start_pt
@@ -1489,7 +1497,7 @@ class CircuitScene(QGraphicsScene):
         wid = self._next_unused_wire_id(self._wire_graph)
         try:
             base_graph = self._wire_graph.add_wire(
-                att_a, att_b, hints=hints, wire_id=wid
+                att_a, att_b, hints=hints, wire_id=wid, color=self.active_wire_color
             )
         except WireGraphError:
             return None
@@ -1504,6 +1512,7 @@ class CircuitScene(QGraphicsScene):
                 end_a=w_obj.end_a,
                 end_b=w_obj.end_b,
                 hints=w_obj.hints,
+                color=w_obj.color,
             )
             self.undo_stack.push(
                 AddWireCommand(
@@ -2625,7 +2634,7 @@ class CircuitScene(QGraphicsScene):
         wid = wire_id if wire_id is not None else self._next_unused_wire_id(working_graph)
         try:
             new_graph = working_graph.add_wire(
-                att_a, att_b, hints=norm_hints, wire_id=wid
+                att_a, att_b, hints=norm_hints, wire_id=wid, color=self.active_wire_color
             )
         except WireGraphError:
             return None
@@ -2638,6 +2647,7 @@ class CircuitScene(QGraphicsScene):
             end_a=att_a,
             end_b=att_b,
             hints=norm_hints,
+            color=self.active_wire_color,
         )
         self.undo_stack.push(
             AddWireCommand(
@@ -2872,11 +2882,14 @@ class CircuitScene(QGraphicsScene):
                         new_b,
                         shifted_hints,
                         net_label=w.net_label,
+                        color=w.color,
                     )
                 )
             elif (a_comp or b_comp) and w.hints:
                 changed = True
-                new_wires.append(Wire(w.id, w.end_a, w.end_b, (), net_label=w.net_label))
+                new_wires.append(
+                    Wire(w.id, w.end_a, w.end_b, (), net_label=w.net_label, color=w.color)
+                )
             else:
                 new_wires.append(w)
         if not changed:
@@ -3752,6 +3765,32 @@ class CircuitScene(QGraphicsScene):
                 old_graph,
                 new_graph,
                 description=f"Set Net Label ({cleaned or 'none'})",
+            )
+        )
+        return True
+
+    def set_active_wire_color(self, color: str) -> str:
+        """Set active color key used when drawing new wires."""
+        norm = normalize_wire_color(color)
+        self.active_wire_color = norm
+        if self._preview_wire_item is not None:
+            self._preview_wire_item.set_wire_color(norm)
+        return norm
+
+    def set_wires_color(self, wire_ids: Sequence[str], color: str) -> bool:
+        """Assign custom `color` to `wire_ids` via an Undo/Redo-able command."""
+        norm = normalize_wire_color(color)
+        old_graph = self._wire_graph
+        new_graph = old_graph.set_wires_color(wire_ids, norm)
+        if new_graph is old_graph:
+            return False
+        spec = WIRE_COLOR_PALETTE.get(norm, WIRE_COLOR_PALETTE["default"])
+        self.undo_stack.push(
+            SetWireColorCommand(
+                self,
+                old_graph,
+                new_graph,
+                color_label=spec.label,
             )
         )
         return True

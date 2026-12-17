@@ -847,8 +847,8 @@ When ready to perform Stage 2 (internal/package rename after Stage 1 settles):
 | Item | Description | Status | Notes |
 | :--- | :--- | :--- | :--- |
 | `V0` | Pre-flight Hotfix U6 check, branch `phase-v-living-workbench`, Phase V queue & `tests/test_v_living_workbench.py` | `[x]` | Done (`1 passed in 2.35s`: verified U6 stiff closed loop + live `"1m"` edit + flip/rotate, zero `QBasicTimer::stop`, non-overlapping `Speed` label at `1024x768`) |
-| `V1` | Custom wire colors (`WIRE_COLOR_PALETTE` incl. `green_yellow` PE stripe), toolbar swatch picker next to `Wire`, context menu, Inspector & `.ohm` v2 roundtrip | `[~]` | In progress |
-| `V2` | Expanded real-world transistors/parts (`BC337`, `TIP120`, `TIP125`, etc.), 6 verified SPICE `.SUBCKT` ICs (`TL072_SPICE`, `LM741_SPICE`, `LM7812_SPICE`, `AMS1117_3V3_SPICE`, `LM317_SPICE`, `NE555_SPICE`) & instant palette/command search | `[ ]` | Pending |
+| `V1` | Custom wire colors (`WIRE_COLOR_PALETTE` incl. `green_yellow` PE stripe), toolbar swatch picker next to `Wire`, context menu, Inspector & `.ohm` v2 roundtrip | `[x]` | Done (`12 passed in 7.62s` across `test_v` [2/2] & `test_u` [10/10]; 10-color `WIRE_COLOR_PALETTE`, dark/light halos, `SetWireColorCommand` Undo/Redo, `btn_wire_color` next to `Wire`, context menu + `Selected Wire` card, `.ohm` v2 roundtrip) |
+| `V2` | Expanded real-world transistors/parts (`BC337`, `TIP120`, `TIP125`, etc.), 6 verified SPICE `.SUBCKT` ICs (`TL072_SPICE`, `LM741_SPICE`, `LM7812_SPICE`, `AMS1117_3V3_SPICE`, `LM317_SPICE`, `NE555_SPICE`) & instant palette/command search | `[~]` | In progress |
 | `V3` | Living animated components: multi-color LED current bloom, warm incandescent `Lightbulb`, spinning `DCMotor`, acoustic-arc `Buzzer`, energized `SPDTRelay`, one-click `Fuse` reset & glowing current beads | `[ ]` | Pending |
 | `V4` | Two new living demo examples (`traffic_light_relay_demo`, `dc_motor_speed_controller`) & inspector polish (0 `QSlider`, updated Learn & Formulas) | `[ ]` | Pending |
 | `V5` | `packaging/ohmbench.spec` update, `spice_security` audit, theme paint parity & Qt-free core audit | `[ ]` | Pending |

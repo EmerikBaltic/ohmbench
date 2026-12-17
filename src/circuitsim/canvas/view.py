@@ -1887,6 +1887,33 @@ class CircuitView(QGraphicsView):
                 )
             )
             menu.addAction(act_net_lbl)
+            if len(selected_wires) >= 1:
+                from circuitsim.app.ui_icons import make_wire_color_swatch_icon
+                from circuitsim.wiring.model import WIRE_COLOR_ORDER, WIRE_COLOR_PALETTE
+
+                target_wids = [w.wire_id for w in selected_wires]
+                color_menu = menu.addMenu("Wire Color")
+                pal_menu = get_theme_palette(self.circuit_scene.theme)
+                for c_key in WIRE_COLOR_ORDER:
+                    spec = WIRE_COLOR_PALETTE[c_key]
+                    act_col = QAction(spec.label, color_menu)
+                    act_col.setIcon(
+                        make_wire_color_swatch_icon(
+                            c_key,
+                            fallback_hex=pal_menu.wire_color,
+                            border_hex=pal_menu.ui_border,
+                            size=14,
+                        )
+                    )
+                    act_col.setCheckable(True)
+                    act_col.setChecked(all(w.wire_color == c_key for w in selected_wires))
+                    act_col.triggered.connect(
+                        lambda _chk=False, ck=c_key, wids=target_wids: self._apply_wire_color_selection(
+                            wids, ck
+                        )
+                    )
+                    color_menu.addAction(act_col)
+
             if len(selected_wires) == 1:
                 wid_probe = selected_wires[0].wire_id
                 act_probe = QAction("Toggle Voltage Probe Badge", menu)
@@ -1982,6 +2009,13 @@ class CircuitView(QGraphicsView):
         menu.addAction(act_junction)
 
         menu.exec(event.globalPos())
+
+    def _apply_wire_color_selection(self, wire_ids: list[str], color_key: str) -> None:
+        self.circuit_scene.set_active_wire_color(color_key)
+        self.circuit_scene.set_wires_color(wire_ids, color_key)
+        win = self.window()
+        if win is not None and hasattr(win, "_sync_wire_color_ui"):
+            win._sync_wire_color_ui(color_key)  # type: ignore[attr-defined]
         event.accept()
 
     def set_settings(self, settings: AppSettings | None) -> None:

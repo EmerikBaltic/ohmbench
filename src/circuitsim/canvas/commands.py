@@ -64,6 +64,25 @@ class SetWireGraphCommand(QUndoCommand):
         self.scene.set_wire_graph(self.old_graph)
 
 
+class SetWireColorCommand(SetWireGraphCommand):
+    """Undoable command changing the custom color on one or more schematic wires."""
+
+    def __init__(
+        self,
+        scene: CircuitScene,
+        old_graph: WireGraph,
+        new_graph: WireGraph,
+        *,
+        color_label: str = "Default",
+    ) -> None:
+        super().__init__(
+            scene,
+            old_graph,
+            new_graph,
+            description=f"Set Wire Color ({color_label})",
+        )
+
+
 class AddComponentCommand(QUndoCommand):
     """Undoable command that places a `ComponentItem` onto `CircuitScene`."""
 
@@ -127,6 +146,25 @@ class AddWireCommand(QUndoCommand):
 
     def undo(self) -> None:
         self.scene.set_wire_graph(self.old_graph)
+
+
+class SetWireColorCommand(SetWireGraphCommand):
+    """Undoable command changing the custom color on one or more schematic wires."""
+
+    def __init__(
+        self,
+        scene: CircuitScene,
+        old_graph: WireGraph,
+        new_graph: WireGraph,
+        *,
+        color_label: str = "Default",
+    ) -> None:
+        super().__init__(
+            scene,
+            old_graph,
+            new_graph,
+            description=f"Set Wire Color ({color_label})",
+        )
 
 
 class ToggleJunctionCommand(QUndoCommand):

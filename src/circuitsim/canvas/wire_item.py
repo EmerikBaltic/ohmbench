@@ -28,7 +28,7 @@ from circuitsim.canvas.connectivity import (
     WireSpec,
     simplify_orthogonal_points,
 )
-from circuitsim.wiring.model import FreeEnd
+from circuitsim.wiring.model import FreeEnd, WIRE_COLOR_PALETTE, normalize_wire_color
 
 if TYPE_CHECKING:
     from circuitsim.wiring.model import Attachment
@@ -54,6 +54,7 @@ class WireItem(QGraphicsObject):
         end_b: Attachment | None = None,
         hints: Sequence[tuple[int, int]] = (),
         net_label: str = "",
+        color: str = "default",
     ) -> None:
         super().__init__()
         self.wire_id: str = wire_id
@@ -63,6 +64,7 @@ class WireItem(QGraphicsObject):
         self.end_b: Attachment | None = end_b
         self.hints: tuple[PointPx, ...] = tuple((int(p[0]), int(p[1])) for p in hints)
         self.net_label: str = str(net_label or "").strip()
+        self.wire_color: str = normalize_wire_color(color)
         self._points: tuple[PointPx, ...] = simplify_orthogonal_points(
             points, snap=True
         )
@@ -112,6 +114,14 @@ class WireItem(QGraphicsObject):
         self.prepareGeometryChange()
         self.net_label = cleaned
         self._rebuild_paths()
+        self.update()
+
+    def set_wire_color(self, color: str) -> None:
+        """Update custom wire color key (`wire_color`) and repaint cleanly."""
+        norm = normalize_wire_color(color)
+        if norm == self.wire_color:
+            return
+        self.wire_color = norm
         self.update()
 
     def set_probe_badge(self, enabled: bool, text: str = "") -> None:
@@ -345,8 +355,10 @@ class WireItem(QGraphicsObject):
 
         active_color: QColor | None = None
         if self.is_preview:
+            spec_p = WIRE_COLOR_PALETTE.get(self.wire_color, WIRE_COLOR_PALETTE["default"])
+            prev_col = QColor(spec_p.hex) if (spec_p.key != "default" and spec_p.hex) else QColor(palette.terminal_hover)
             pen = QPen(
-                QColor(palette.terminal_hover),
+                prev_col,
                 2.4,
                 Qt.PenStyle.DashLine,
                 Qt.PenCapStyle.RoundCap,
@@ -440,19 +452,75 @@ class WireItem(QGraphicsObject):
         else:
             if self.voltage_color_enabled and self.overlay_rgb is not None:
                 active_color = QColor(*self.overlay_rgb)
-                pen_w = 2.6
+                pen = QPen(
+                    active_color,
+                    2.6,
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                    Qt.PenJoinStyle.MiterJoin,
+                )
+                painter.setPen(pen)
+                painter.drawPath(self._path)
             else:
-                active_color = QColor(palette.wire_color)
-                pen_w = 2.2
-            pen = QPen(
-                active_color,
-                pen_w,
-                Qt.PenStyle.SolidLine,
-                Qt.PenCapStyle.RoundCap,
-                Qt.PenJoinStyle.MiterJoin,
-            )
-            painter.setPen(pen)
-            painter.drawPath(self._path)
+                spec = WIRE_COLOR_PALETTE.get(self.wire_color, WIRE_COLOR_PALETTE["default"])
+                if spec.key == "default" or not spec.hex:
+                    active_color = QColor(palette.wire_color)
+                    pen = QPen(
+                        active_color,
+                        2.2,
+                        Qt.PenStyle.SolidLine,
+                        Qt.PenCapStyle.RoundCap,
+                        Qt.PenJoinStyle.MiterJoin,
+                    )
+                    painter.setPen(pen)
+                    painter.drawPath(self._path)
+                else:
+                    active_color = QColor(spec.hex)
+                    if palette.is_dark and spec.dark_halo:
+                        painter.setPen(
+                            QPen(
+                                QColor(spec.dark_halo),
+                                4.2,
+                                Qt.PenStyle.SolidLine,
+                                Qt.PenCapStyle.RoundCap,
+                                Qt.PenJoinStyle.RoundJoin,
+                            )
+                        )
+                        painter.drawPath(self._path)
+                    elif (not palette.is_dark) and spec.light_outline:
+                        painter.setPen(
+                            QPen(
+                                QColor(spec.light_outline),
+                                3.8,
+                                Qt.PenStyle.SolidLine,
+                                Qt.PenCapStyle.RoundCap,
+                                Qt.PenJoinStyle.RoundJoin,
+                            )
+                        )
+                        painter.drawPath(self._path)
+
+                    painter.setPen(
+                        QPen(
+                            active_color,
+                            2.4,
+                            Qt.PenStyle.SolidLine,
+                            Qt.PenCapStyle.RoundCap,
+                            Qt.PenJoinStyle.MiterJoin,
+                        )
+                    )
+                    painter.drawPath(self._path)
+
+                    if spec.striped and spec.secondary_hex:
+                        stripe_pen = QPen(
+                            QColor(spec.secondary_hex),
+                            2.4,
+                            Qt.PenStyle.CustomDashLine,
+                            Qt.PenCapStyle.FlatCap,
+                            Qt.PenJoinStyle.MiterJoin,
+                        )
+                        stripe_pen.setDashPattern([5.0, 5.0])
+                        painter.setPen(stripe_pen)
+                        painter.drawPath(self._path)
 
         if not self.is_preview and self.current_dots_enabled and abs(self.dot_velocity) > 0.0:
             dot_pts = self._sample_dot_positions()

@@ -54,6 +54,59 @@ GRID_PX: int = 20
 PointPx = tuple[int, int]
 
 
+@dataclass(frozen=True)
+class WireColorSpec:
+    """Qt-free canonical wire color specification with dark/light readability hints."""
+
+    key: str
+    label: str
+    hex: str
+    secondary_hex: str = ""
+    striped: bool = False
+    dark_halo: str = ""
+    light_outline: str = ""
+
+
+WIRE_COLOR_PALETTE: dict[str, WireColorSpec] = {
+    "default": WireColorSpec("default", "Default", ""),
+    "red": WireColorSpec("red", "Red (+V)", "#EF4444"),
+    "black": WireColorSpec("black", "Black (GND)", "#111827", dark_halo="#475569"),
+    "blue": WireColorSpec("blue", "Blue", "#3B82F6"),
+    "yellow": WireColorSpec("yellow", "Yellow", "#FACC15", light_outline="#64748B"),
+    "green": WireColorSpec("green", "Green", "#22C55E"),
+    "purple": WireColorSpec("purple", "Purple", "#A855F7"),
+    "orange": WireColorSpec("orange", "Orange", "#F97316"),
+    "white": WireColorSpec("white", "White", "#F8FAFC", light_outline="#64748B"),
+    "green_yellow": WireColorSpec(
+        "green_yellow",
+        "Green/Yellow (PE)",
+        "#16A34A",
+        secondary_hex="#FACC15",
+        striped=True,
+        light_outline="#64748B",
+    ),
+}
+
+WIRE_COLOR_ORDER: tuple[str, ...] = (
+    "default",
+    "red",
+    "black",
+    "blue",
+    "yellow",
+    "green",
+    "purple",
+    "orange",
+    "white",
+    "green_yellow",
+)
+
+
+def normalize_wire_color(color: str | None) -> str:
+    """Normalize any wire color key (preserving canonical entries, defaulting cleanly)."""
+    key = str(color or "default").strip().lower()
+    return key if key in WIRE_COLOR_PALETTE else "default"
+
+
 def snap_px(pt: tuple[float, float]) -> PointPx:
     """Round a point to the nearest 20 px grid intersection (integer result)."""
     return (int(round(pt[0] / GRID_PX)) * GRID_PX, int(round(pt[1] / GRID_PX)) * GRID_PX)
@@ -111,6 +164,10 @@ class Wire:
     end_b: Attachment
     hints: tuple[PointPx, ...] = ()
     net_label: str = ""
+    color: str = "default"
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "color", normalize_wire_color(self.color))
 
     def reversed(self) -> Wire:
         """Same wire with its ends (and hints) swapped."""
@@ -120,6 +177,7 @@ class Wire:
             self.end_a,
             tuple(reversed(self.hints)),
             net_label=self.net_label,
+            color=self.color,
         )
 
     def touches(self, att: Attachment) -> bool:
@@ -221,7 +279,7 @@ def _normalize(wires: list[Wire], junctions: list[Junction], affected: Iterable[
                 continue
             wires.insert(
                 i,
-                Wire(old.id, new_a, new_b, old.hints, net_label=old.net_label),
+                Wire(old.id, new_a, new_b, old.hints, net_label=old.net_label, color=old.color),
             )
             continue
         # Exactly two wires meet here: they become one wire.
@@ -237,7 +295,8 @@ def _normalize(wires: list[Wire], junctions: list[Junction], affected: Iterable[
             _queue_ends(queue, x, y)
             continue
         merged_lbl = w1o.net_label or w2o.net_label or junc.net_label
-        wires.insert(i1, Wire(w1.id, x, y, hints, net_label=merged_lbl))
+        merged_col = w1o.color if w1o.color != "default" else w2o.color
+        wires.insert(i1, Wire(w1.id, x, y, hints, net_label=merged_lbl, color=merged_col))
 
 
 # ---------------------------------------------------------------------------
@@ -299,6 +358,7 @@ class WireGraph:
         hints: Iterable[tuple[float, float]] = (),
         wire_id: str | None = None,
         net_label: str = "",
+        color: str = "default",
     ) -> WireGraph:
         """Add a wire. If a wire between the same two attachments exists, nothing changes."""
         if end_a == end_b:
@@ -320,6 +380,7 @@ class WireGraph:
                 end_b,
                 _snap_hints(hints),
                 net_label=str(net_label or "").strip(),
+                color=normalize_wire_color(color),
             )
         )
         return WireGraph(tuple(wires), self.junctions)
@@ -340,7 +401,7 @@ class WireGraph:
         """Return a new graph with `wire_id`'s waypoint hints replaced (snapped to grid)."""
         old = self.wire(wire_id)
         updated = Wire(
-            old.id, old.end_a, old.end_b, _snap_hints(hints), net_label=old.net_label
+            old.id, old.end_a, old.end_b, _snap_hints(hints), net_label=old.net_label, color=old.color
         )
         wires = tuple(updated if w.id == wire_id else w for w in self.wires)
         return WireGraph(wires, self.junctions)
@@ -351,9 +412,33 @@ class WireGraph:
         cleaned = str(net_label or "").strip()
         if old.net_label == cleaned:
             return self
-        updated = Wire(old.id, old.end_a, old.end_b, old.hints, net_label=cleaned)
+        updated = Wire(old.id, old.end_a, old.end_b, old.hints, net_label=cleaned, color=old.color)
         wires = tuple(updated if w.id == wire_id else w for w in self.wires)
         return WireGraph(wires, self.junctions)
+
+    def set_wire_color(self, wire_id: str, color: str) -> WireGraph:
+        """Return a new graph with `wire_id`'s custom `color` updated."""
+        return self.set_wires_color((wire_id,), color)
+
+    def set_wires_color(self, wire_ids: Iterable[str], color: str) -> WireGraph:
+        """Return a new graph with the given `wire_ids`' custom `color` updated."""
+        norm = normalize_wire_color(color)
+        target_ids = set(wire_ids)
+        if not target_ids:
+            return self
+        changed = False
+        new_wires: list[Wire] = []
+        for w in self.wires:
+            if w.id in target_ids and w.color != norm:
+                new_wires.append(
+                    Wire(w.id, w.end_a, w.end_b, w.hints, net_label=w.net_label, color=norm)
+                )
+                changed = True
+            else:
+                new_wires.append(w)
+        if not changed:
+            return self
+        return WireGraph(tuple(new_wires), self.junctions)
 
     def set_junction_net_label(self, junction_id: str, net_label: str) -> WireGraph:
         """Return a new graph with `junction_id`'s `net_label` updated."""
@@ -402,7 +487,7 @@ class WireGraph:
             )
 
         updated = Wire(
-            old.id, new_a, new_b, _snap_hints(hints), net_label=old.net_label
+            old.id, new_a, new_b, _snap_hints(hints), net_label=old.net_label, color=old.color
         )
         wires = [updated if w.id == wire_id else w for w in self.wires]
         junctions = list(self.junctions)
@@ -463,9 +548,10 @@ class WireGraph:
             ref,
             old.hints[:hints_before],
             net_label=old.net_label,
+            color=old.color,
         )
         second_id = _lowest_free_id("W", (w.id for w in wires))
-        second = Wire(second_id, ref, old.end_b, old.hints[hints_before:])
+        second = Wire(second_id, ref, old.end_b, old.hints[hints_before:], color=old.color)
         wires[idx] = first
         dup = _find_duplicate(wires, second.end_a, second.end_b)
         if dup is not None:
@@ -484,7 +570,7 @@ class WireGraph:
             if w.touches(ref):
                 new_a = free if w.end_a == ref else w.end_a
                 new_b = free if w.end_b == ref else w.end_b
-                converted.append(Wire(w.id, new_a, new_b, w.hints, net_label=w.net_label))
+                converted.append(Wire(w.id, new_a, new_b, w.hints, net_label=w.net_label, color=w.color))
             else:
                 converted.append(w)
         # Moving the ends to a FreeEnd can make a wire pointless or identical to
@@ -518,7 +604,7 @@ class WireGraph:
         idx = self.wires.index(old)
         inserted: list[Wire] = []
         if old.end_a != term_a and _find_duplicate(remaining, old.end_a, term_a) is None:
-            inserted.append(Wire(old.id, old.end_a, term_a, _snap_hints(hints_a)))
+            inserted.append(Wire(old.id, old.end_a, term_a, _snap_hints(hints_a), net_label=old.net_label, color=old.color))
         with_first = remaining + inserted
         if term_b != old.end_b and _find_duplicate(with_first, term_b, old.end_b) is None:
             if second_wire_id is None:
@@ -527,7 +613,7 @@ class WireGraph:
                 if any(w.id == second_wire_id for w in with_first):
                     raise WireGraphError(f"Wire id {second_wire_id!r} already exists.")
                 second_id = second_wire_id
-            inserted.append(Wire(second_id, term_b, old.end_b, _snap_hints(hints_b)))
+            inserted.append(Wire(second_id, term_b, old.end_b, _snap_hints(hints_b), color=old.color))
         new_wires = list(self.wires)
         new_wires[idx : idx + 1] = inserted
         junctions = list(self.junctions)
@@ -562,7 +648,7 @@ class WireGraph:
             for j in self.junctions
         )
         wires = tuple(
-            Wire(w.id, w.end_a, w.end_b, (), net_label=w.net_label)
+            Wire(w.id, w.end_a, w.end_b, (), net_label=w.net_label, color=w.color)
             if (w.hints and w.touches(ref))
             else w
             for w in self.wires
@@ -608,7 +694,7 @@ class WireGraph:
                 _queue_ends(affected, w.end_a, w.end_b)
                 continue
             if new_a != w.end_a or new_b != w.end_b:
-                wires.append(Wire(w.id, new_a, new_b, w.hints, net_label=w.net_label))
+                wires.append(Wire(w.id, new_a, new_b, w.hints, net_label=w.net_label, color=w.color))
             else:
                 wires.append(w)
         junctions = list(self.junctions)
@@ -736,6 +822,7 @@ def extract_subgraph(
             _project_end(w.end_b),
             w.hints,
             net_label=w.net_label,
+            color=w.color,
         )
         for w in graph.wires
         if w.id in included_wids
@@ -793,6 +880,7 @@ def paste_subgraph(
             hints=new_hints,
             wire_id=new_wid,
             net_label=w.net_label,
+            color=w.color,
         )
 
     return working, new_wire_ids, new_junction_ids
