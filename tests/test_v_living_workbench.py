@@ -903,3 +903,248 @@ def test_v7_toolbar_pause_speed_junction_calculator_no_elision_and_collapsed_sho
         win.circuit_scene.undo_stack.setClean()
         win.close()
         _pump(qapp, 4)
+
+
+def test_v8_dso_no_ghost_trail_default_and_sub_sample_trigger_lock(
+    qapp: QApplication,
+) -> None:
+    """V8: Persistence defaults OFF (no ghost trail), opaque clear, and tight sub-sample trigger lock."""
+    import numpy as np
+    from PySide6.QtGui import QColor, QImage
+
+    from circuitsim.app.dso_panel import DSOOscilloscopeDialog
+    from circuitsim.components.oscilloscope import Oscilloscope
+
+    osc = Oscilloscope("OSC1")
+    dlg = DSOOscilloscopeDialog(osc)
+    try:
+        assert dlg.state.display.persistence is False
+        dlg.state.horizontal.sec_per_div = 0.2  # M 200ms/div -> 2.4 s window
+        dlg.state.ch1.volts_per_div = 5.0
+        dlg.state.ch1.position_div = 0.2
+        dlg.state.acquire.acq_mode = "NORMAL"
+        dlg.state.trigger.mode = "NORMAL"
+        dlg.state.trigger.source = "CH1"
+        dlg.state.trigger.slope = "RISING"
+        dlg.state.trigger.level_v = 0.0
+
+        dlg.resize(980, 620)
+        dlg.show()
+        dlg.screen_widget.resize(620, 400)
+        _pump(qapp, 4)
+
+        crossing_x_norms: list[float] = []
+        # Feed 5 shifted captures of a 1 Hz, 20 Vpp sine wave (amplitude 10 V)
+        t = np.linspace(0.0, 4.8, 1200, endpoint=False)
+        for idx in range(5):
+            phase_s = idx * 0.137  # non-integer sample shift
+            c1 = 10.0 * np.sin(2.0 * np.pi * 1.0 * (t + phase_s))
+            c2 = np.zeros_like(t)
+            dlg.load_ring_buffer(t, c1, c2)
+            frame = dlg.latest_frame
+            assert frame is not None
+            assert frame.triggered is True
+
+            # Interpolate rising zero-crossing near center x_norm=0.5
+            x_n = np.asarray(frame.x_norm, dtype=np.float64)
+            v1 = np.asarray(frame.ch1_v, dtype=np.float64)
+            idx_c = np.flatnonzero((v1[:-1] < 0.0) & (v1[1:] >= 0.0) & (x_n[:-1] >= 0.4) & (x_n[:-1] <= 0.6))
+            assert len(idx_c) >= 1, f"Missing centered crossing on frame {idx}"
+            k = int(idx_c[0])
+            frac = (0.0 - float(v1[k])) / max(float(v1[k + 1] - v1[k]), 1e-12)
+            xc = float(x_n[k]) + frac * float(x_n[k + 1] - x_n[k])
+            crossing_x_norms.append(xc)
+
+            img = QImage(dlg.screen_widget.size(), QImage.Format.Format_ARGB32)
+            img.fill(QColor("#0F172A"))
+            dlg.screen_widget.render(img)
+            _pump(qapp, 2)
+            assert len(dlg.screen_widget._phosphor_history) == 0
+
+        jitter = max(crossing_x_norms) - min(crossing_x_norms)
+        assert all(abs(x - 0.5) < 0.005 for x in crossing_x_norms), (
+            f"Trigger crossing drifted from center: {crossing_x_norms}"
+        )
+        assert jitter < 0.005, f"Trigger horizontal jitter too high: {jitter:.6f}"
+    finally:
+        dlg.close()
+        _pump(qapp, 3)
+
+
+def test_v8_mini_pip_drag_and_fixed_during_zoom_pan(
+    qapp: QApplication, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V8: Mini PiP uses vector Pause icon (no emoji), drags freely, stays fixed on zoom/pan, and clamps on resize."""
+    from PySide6.QtCore import QEvent, QPoint, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    from circuitsim.app.pip_tray import MiniOscilloscopeCard
+
+    monkeypatch.setenv("OHMBENCH_USER_DATA_DIR", str(tmp_path / "user_data"))
+    win = MainWindow(initial_theme=ThemeMode.DARK)
+    try:
+        win.resize(1280, 800)
+        win.show()
+        _pump(qapp, 5)
+
+        osc = win.circuit_scene.place_new_component("oscilloscope", QPointF(0.0, 0.0))
+        assert osc is not None
+        dso_dlg = win.open_dso_dialog_for_item(osc)
+        win.minimize_instrument_to_pip(dso_dlg)
+        _pump(qapp, 5)
+
+        tray = win.circuit_view.pip_tray
+        card = tray.get_card(osc.component.name)
+        assert isinstance(card, MiniOscilloscopeCard)
+        assert tray.parent() is win.circuit_view
+        assert card.btn_run_stop.text() == ""
+        assert not card.btn_run_stop.icon().isNull()
+
+        # Simulate dragging header_bar to a new screen position
+        hdr = card.header_bar
+        assert hdr is not None
+        start_pos = tray.pos()
+        local_p = QPointF(20.0, 8.0)
+        g_start = hdr.mapToGlobal(local_p.toPoint())
+        g_end = g_start + QPoint(140, -180)
+
+        press = QMouseEvent(
+            QEvent.Type.MouseButtonPress,
+            local_p,
+            QPointF(g_start),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        move = QMouseEvent(
+            QEvent.Type.MouseMove,
+            local_p,
+            QPointF(g_end),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        release = QMouseEvent(
+            QEvent.Type.MouseButtonRelease,
+            local_p,
+            QPointF(g_end),
+            Qt.MouseButton.LeftButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        qapp.sendEvent(hdr, press)
+        qapp.sendEvent(hdr, move)
+        qapp.sendEvent(hdr, release)
+        _pump(qapp, 4)
+
+        dragged_pos = tray.pos()
+        dragged_size = tray.size()
+        assert dragged_pos != start_pos, "Mini PiP did not move on header drag"
+
+        # Zoom repeatedly and pan the canvas; Mini PiP pixel position & size must NOT move or scale
+        for z in (1.0, 2.5, 0.25, 1.0):
+            win.circuit_view.set_view_state(z, (240.0 * z, -150.0 * z))
+            _pump(qapp, 3)
+            assert tray.pos() == dragged_pos, f"Mini PiP moved on zoom={z}: {tray.pos()} != {dragged_pos}"
+            assert tray.size() == dragged_size, f"Mini PiP scaled on zoom={z}: {tray.size()} != {dragged_size}"
+
+        # Shrink window so previous position exceeds bounds and verify clamping
+        tray.move_user_to(QPoint(900, 500))
+        _pump(qapp, 2)
+        win.resize(640, 480)
+        _pump(qapp, 5)
+        vp_geo = win.circuit_view.viewport().geometry()
+        assert tray.x() >= vp_geo.left()
+        assert tray.y() >= vp_geo.top()
+        assert tray.x() + tray.width() <= vp_geo.left() + vp_geo.width()
+        assert tray.y() + tray.height() <= vp_geo.top() + vp_geo.height()
+    finally:
+        win.circuit_view.pip_tray.clear_all()
+        win.stop_simulation(wait=True)
+        win.circuit_scene.undo_stack.setClean()
+        win.close()
+        _pump(qapp, 4)
+
+
+def test_v8_bridge_rectifier_zoom_out_stress_no_crash(
+    qapp: QApplication, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V8: bridge_rectifier + OSC1 + Mini PiP survives 35+ zoom-out wheel steps across Midnight & Classic light."""
+    import numpy as np
+    from PySide6.QtCore import QPoint, QRectF, Qt
+    from PySide6.QtGui import QImage, QPainter, QWheelEvent
+
+    from circuitsim.canvas.view import CircuitView
+    from circuitsim.engine.examples_catalog import build_example_document
+
+    monkeypatch.setenv("OHMBENCH_USER_DATA_DIR", str(tmp_path / "user_data"))
+    win = MainWindow(initial_theme=ThemeMode.DARK)
+    try:
+        win.resize(1280, 800)
+        win.show()
+        _pump(qapp, 4)
+
+        doc = build_example_document("bridge_rectifier")
+        win.circuit_scene.load_document(doc)
+        osc = win.circuit_scene.place_new_component("oscilloscope", QPointF(620.0, 220.0))
+        assert osc is not None
+        r1 = next(it for it in win.circuit_scene.placed_items if it.component.name == "R1")
+        r1_pts = r1.terminal_scene_positions()
+        osc_pts = osc.terminal_scene_positions()
+        win.circuit_scene.add_routed_wire(osc_pts["CH1"], r1_pts["a"])
+        win.circuit_scene.add_routed_wire(osc_pts["GND"], r1_pts["b"])
+        _pump(qapp, 4)
+
+        dso_dlg = win.open_dso_dialog_for_item(osc)
+        win.minimize_instrument_to_pip(dso_dlg)
+        _pump(qapp, 4)
+
+        win.start_simulation()
+        for _ in range(4):
+            time.sleep(0.02)
+            qapp.processEvents()
+
+        view = win.circuit_view
+        vp = view.viewport()
+        for mode in (ThemeMode.DARK, ThemeMode.LIGHT):
+            win.apply_theme(mode)
+            _pump(qapp, 2)
+            for _ in range(35):
+                c_local = QPointF(vp.width() * 0.5, vp.height() * 0.5)
+                ev = QWheelEvent(
+                    c_local,
+                    QPointF(vp.mapToGlobal(c_local.toPoint())),
+                    QPoint(0, 0),
+                    QPoint(0, -120),
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                    Qt.ScrollPhase.NoScrollPhase,
+                    False,
+                )
+                view.wheelEvent(ev)
+                qapp.processEvents()
+
+            assert view.zoom_factor == pytest.approx(CircuitView.MIN_ZOOM, abs=1e-6)
+            img = QImage(max(400, vp.width()), max(300, vp.height()), QImage.Format.Format_ARGB32)
+            img.fill(0)
+            p = QPainter(img)
+            try:
+                view.render(p, QRectF(0, 0, img.width(), img.height()))
+            finally:
+                p.end()
+
+            card = view.pip_tray.get_card(osc.component.name)
+            assert card is not None
+            pip_img = card.grab().toImage()
+            assert not pip_img.isNull()
+
+            frame = dso_dlg.latest_frame
+            if frame is not None and len(frame.ch1_v) > 0:
+                assert bool(np.all(np.isfinite(frame.ch1_v)))
+                assert bool(np.all(np.isfinite(frame.ch2_v)))
+    finally:
+        win.circuit_view.pip_tray.clear_all()
+        win.stop_simulation(wait=True)
+        win.circuit_scene.undo_stack.setClean()
+        win.close()
+        _pump(qapp, 4)

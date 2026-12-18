@@ -158,11 +158,18 @@ def test_p1_precise_timers_and_dso_phosphor_persistence(qapp: QApplication) -> N
     try:
         assert dlg._refresh_timer.timerType() == Qt.TimerType.PreciseTimer
         assert dlg._refresh_timer.interval() == 16
-        assert dlg.state.display.persistence is True
+        assert dlg.state.display.persistence is False
 
         dlg.resize(980, 620)
         dlg.show()
         qapp.processEvents()
+
+        dlg.btn_display.click()
+        menu_dict = dict(dlg.screen_widget.menu_rows)
+        assert menu_dict.get("Persistence") == "OFF"
+        dlg.softkey_buttons[1].click()
+        assert dlg.state.display.persistence is True
+        assert dict(dlg.screen_widget.menu_rows).get("Persistence") == "ON"
 
         t = np.linspace(0.0, 0.06, 600, endpoint=False)
         for frame_idx in range(5):
@@ -179,15 +186,10 @@ def test_p1_precise_timers_and_dso_phosphor_persistence(qapp: QApplication) -> N
 
         assert len(dlg.screen_widget._phosphor_history) >= 2
 
-        dlg.btn_display.click()
-        menu_dict = dict(dlg.screen_widget.menu_rows)
-        assert menu_dict.get("Persistence") == "ON"
         dlg.softkey_buttons[1].click()
         assert dlg.state.display.persistence is False
         assert dict(dlg.screen_widget.menu_rows).get("Persistence") == "OFF"
         assert len(dlg.screen_widget._phosphor_history) == 0
-        dlg.softkey_buttons[1].click()
-        assert dlg.state.display.persistence is True
     finally:
         dlg.close()
         qapp.processEvents()

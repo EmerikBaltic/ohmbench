@@ -797,6 +797,7 @@ class SimulationSession:
                 dtype=np.float64,
             )
 
+        arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
         block = SampleBlock(
             t0=t0,
             dt=dt,
@@ -1369,7 +1370,12 @@ class SimulationSession:
                     from circuitsim.scope.capture import SampleBlock
 
                     n_names = tuple(node_cols.keys())
-                    arr = np.column_stack([node_cols[k] for k in n_names]).astype(np.float64)
+                    arr = np.nan_to_num(
+                        np.column_stack([node_cols[k] for k in n_names]).astype(np.float64),
+                        nan=0.0,
+                        posinf=0.0,
+                        neginf=0.0,
+                    )
                     blk = SampleBlock(t0=t0, dt=self._dt, node_names=n_names, data=arr)
                     for sink in tuple(self._scope_sinks):
                         handler = getattr(sink, "on_sample_block", None)
@@ -1488,7 +1494,12 @@ class SimulationSession:
                 from circuitsim.scope.capture import SampleBlock
 
                 n_names = tuple(node_cols.keys())
-                arr = np.column_stack([node_cols[k] for k in n_names]).astype(np.float64)
+                arr = np.nan_to_num(
+                    np.column_stack([node_cols[k] for k in n_names]).astype(np.float64),
+                    nan=0.0,
+                    posinf=0.0,
+                    neginf=0.0,
+                )
                 blk = SampleBlock(t0=t0, dt=step_dt, node_names=n_names, data=arr)
                 for sink in tuple(self._scope_sinks):
                     handler = getattr(sink, "on_sample_block", None)
@@ -1530,7 +1541,12 @@ class SimulationSession:
 
                 n_keys = tuple(self._dc_steady_voltages.keys())
                 row = np.array([self._dc_steady_voltages[k] for k in n_keys], dtype=np.float64)
-                arr = np.broadcast_to(row, (n_fast, len(n_keys))).copy()
+                arr = np.nan_to_num(
+                    np.broadcast_to(row, (n_fast, len(n_keys))).copy(),
+                    nan=0.0,
+                    posinf=0.0,
+                    neginf=0.0,
+                )
                 blk = SampleBlock(t0=t0_fast, dt=step_dt, node_names=n_keys, data=arr)
                 for sink in tuple(self._scope_sinks):
                     handler = getattr(sink, "on_sample_block", None)

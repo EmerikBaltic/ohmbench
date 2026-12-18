@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import QEvent, QKeyCombination, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import (
     QAction,
@@ -342,7 +344,7 @@ class _MinimapOverlay(QWidget):
     """Lightweight 160x110 px corner overview minimap displaying components, wires, and viewport."""
 
     def __init__(self, view: CircuitView) -> None:
-        super().__init__(view.viewport())
+        super().__init__(view)
         self._view = view
         self.setFixedSize(160, 110)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -351,6 +353,7 @@ class _MinimapOverlay(QWidget):
         _ = event
         if not self.isVisible():
             return
+        painter: QPainter | None = None
         try:
             import shiboken6
 
@@ -369,6 +372,13 @@ class _MinimapOverlay(QWidget):
             painter.drawRect(0, 0, w - 1, h - 1)
 
             vp_scene = self._view.mapToScene(self._view.viewport().rect()).boundingRect()
+            if not (
+                math.isfinite(vp_scene.left())
+                and math.isfinite(vp_scene.top())
+                and math.isfinite(vp_scene.width())
+                and math.isfinite(vp_scene.height())
+            ):
+                return
             bounds = vp_scene
             for it in items:
                 bounds = bounds.united(it.scene_body_rect())
@@ -377,8 +387,12 @@ class _MinimapOverlay(QWidget):
             bw = max(bounds.width(), 1.0)
             bh = max(bounds.height(), 1.0)
             scale = min((w - 12.0) / bw, (h - 12.0) / bh)
+            if not math.isfinite(scale) or scale <= 0.0:
+                return
             ox = 6.0 + (w - 12.0 - bw * scale) * 0.5 - bounds.left() * scale
             oy = 6.0 + (h - 12.0 - bh * scale) * 0.5 - bounds.top() * scale
+            if not (math.isfinite(ox) and math.isfinite(oy)):
+                return
 
             def to_mini(x: float, y: float) -> QPointF:
                 return QPointF(x * scale + ox, y * scale + oy)
@@ -403,6 +417,9 @@ class _MinimapOverlay(QWidget):
             painter.drawRect(QRectF(vtl, vbr))
         except Exception:
             return
+        finally:
+            if painter is not None and painter.isActive():
+                painter.end()
 
 
 class CircuitView(QGraphicsView):
@@ -415,7 +432,7 @@ class CircuitView(QGraphicsView):
     probe_mode_changed = Signal(bool)  # Synced with toolbar Probe toggle
     examples_gallery_requested = Signal()  # Emitted when user clicks Open an Example link
 
-    MIN_ZOOM: float = 0.25
+    MIN_ZOOM: float = 0.15
     MAX_ZOOM: float = 4.0
     ZOOM_STEP: float = 1.15
     _PLACEMENT_HOTKEYS: dict[Qt.Key, str] = {
@@ -483,8 +500,8 @@ class CircuitView(QGraphicsView):
 
         from circuitsim.app.pip_tray import FloatingInstrumentTray, _DropZoneBanner
 
-        self.pip_tray: FloatingInstrumentTray = FloatingInstrumentTray(self.viewport())
-        self._pip_drop_banner: _DropZoneBanner = _DropZoneBanner(self.viewport())
+        self.pip_tray: FloatingInstrumentTray = FloatingInstrumentTray(self)
+        self._pip_drop_banner: _DropZoneBanner = _DropZoneBanner(self)
         self._pip_drop_banner.hide()
         self.live_probe_hud_enabled: bool = False
         self.probe_hud: ProbeHUDWidget = ProbeHUDWidget(self.viewport())
@@ -589,15 +606,16 @@ class CircuitView(QGraphicsView):
                 bx = max(8, (vp.width() - self.onboarding_example_btn.width()) // 2)
                 by = min(vp.height() - self.onboarding_example_btn.height() - 10, cy + self.onboarding_card.height() + 10)
                 self.onboarding_example_btn.move(bx, by)
+        vp_geo = self.viewport().geometry()
         self._minimap.move(
-            max(8, vp.width() - self._minimap.width() - 10),
-            max(top_offset + 8, vp.height() - self._minimap.height() - 10),
+            vp_geo.left() + max(8, vp.width() - self._minimap.width() - 10),
+            vp_geo.top() + max(top_offset + 8, vp.height() - self._minimap.height() - 10),
         )
         if hasattr(self, "pip_tray"):
             self.pip_tray.reposition()
         if hasattr(self, "_pip_drop_banner"):
-            bx = max(8, (vp.width() - self._pip_drop_banner.width()) // 2)
-            by = max(8, vp.height() - self._pip_drop_banner.height() - 14)
+            bx = vp_geo.left() + max(8, (vp.width() - self._pip_drop_banner.width()) // 2)
+            by = vp_geo.top() + max(8, vp.height() - self._pip_drop_banner.height() - 14)
             self._pip_drop_banner.move(bx, by)
 
     def pip_bottom_drop_zone_viewport_rect(self) -> QRect:
@@ -788,18 +806,20 @@ class CircuitView(QGraphicsView):
 
     def _ensure_scene_rect_covers(self, center_scene: QPointF, zoom: float) -> None:
         """Ensure `sceneRect` is large enough around `center_scene` so scrollbars do not clamp."""
+        cx = float(center_scene.x())
+        cy = float(center_scene.y())
+        if not (math.isfinite(cx) and math.isfinite(cy) and math.isfinite(zoom)):
+            return
         vp_size = self.viewport().size()
-        half_w = max(2000.0, (vp_size.width() / max(zoom, 0.05)) * 1.5)
-        half_h = max(2000.0, (vp_size.height() / max(zoom, 0.05)) * 1.5)
-        needed = QRectF(
-            center_scene.x() - half_w,
-            center_scene.y() - half_h,
-            2.0 * half_w,
-            2.0 * half_h,
-        )
+        half_w = min(25000.0, max(2000.0, (vp_size.width() / max(zoom, 0.05)) * 1.5))
+        half_h = min(25000.0, max(2000.0, (vp_size.height() / max(zoom, 0.05)) * 1.5))
+        needed = QRectF(cx - half_w, cy - half_h, 2.0 * half_w, 2.0 * half_h)
+        max_bounds = QRectF(-50000.0, -50000.0, 100000.0, 100000.0)
         cur = self.circuit_scene.sceneRect()
         if not cur.contains(needed):
-            self.circuit_scene.setSceneRect(cur.united(needed))
+            united = cur.united(needed).intersected(max_bounds)
+            if united.isValid() and united.width() > 0.0 and united.height() > 0.0:
+                self.circuit_scene.setSceneRect(united)
 
     def _apply_zoom(self, factor: float) -> None:
         new_zoom = min(max(self._zoom_factor * factor, self.MIN_ZOOM), self.MAX_ZOOM)

@@ -1039,45 +1039,47 @@ class _ModernRotaryKnob(QDial):
     def paintEvent(self, event) -> None:  # type: ignore[override]
         _ = event
         p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        w, h = float(self.width()), float(self.height())
-        side = max(12.0, min(w, h))
-        cx, cy = w * 0.5, h * 0.5
-        r_outer = side * 0.45
-        r_cap = side * 0.34
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            w, h = float(self.width()), float(self.height())
+            side = max(12.0, min(w, h))
+            cx, cy = w * 0.5, h * 0.5
+            r_outer = side * 0.45
+            r_cap = side * 0.34
 
-        tick_col = QColor("#475569") if self._dark_mode else QColor("#94A3B8")
-        ring_col = QColor("#334155") if self._dark_mode else QColor("#94A3B8")
-        cap_col = QColor("#253044") if self._dark_mode else QColor("#E2E8F0")
-        cap_inner = QColor("#1A2232") if self._dark_mode else QColor("#F8FAFC")
-        notch_col = QColor("#38BDF8") if self._dark_mode else QColor("#1D4ED8")
+            tick_col = QColor("#475569") if self._dark_mode else QColor("#94A3B8")
+            ring_col = QColor("#334155") if self._dark_mode else QColor("#94A3B8")
+            cap_col = QColor("#253044") if self._dark_mode else QColor("#E2E8F0")
+            cap_inner = QColor("#1A2232") if self._dark_mode else QColor("#F8FAFC")
+            notch_col = QColor("#38BDF8") if self._dark_mode else QColor("#1D4ED8")
 
-        p.setPen(QPen(tick_col, 1.3))
-        if self.notchesVisible():
-            for i in range(9):
-                ang = math.radians(135.0 + (270.0 * i / 8.0))
-                p.drawLine(
-                    QPointF(cx + math.cos(ang) * (r_outer - 2.0), cy + math.sin(ang) * (r_outer - 2.0)),
-                    QPointF(cx + math.cos(ang) * r_outer, cy + math.sin(ang) * r_outer),
-                )
+            p.setPen(QPen(tick_col, 1.3))
+            if self.notchesVisible():
+                for i in range(9):
+                    ang = math.radians(135.0 + (270.0 * i / 8.0))
+                    p.drawLine(
+                        QPointF(cx + math.cos(ang) * (r_outer - 2.0), cy + math.sin(ang) * (r_outer - 2.0)),
+                        QPointF(cx + math.cos(ang) * r_outer, cy + math.sin(ang) * r_outer),
+                    )
 
-        p.setPen(QPen(ring_col, 1.4))
-        p.setBrush(cap_col)
-        p.drawEllipse(QPointF(cx, cy), r_cap, r_cap)
+            p.setPen(QPen(ring_col, 1.4))
+            p.setBrush(cap_col)
+            p.drawEllipse(QPointF(cx, cy), r_cap, r_cap)
 
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(cap_inner)
-        p.drawEllipse(QPointF(cx, cy), r_cap * 0.72, r_cap * 0.72)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(cap_inner)
+            p.drawEllipse(QPointF(cx, cy), r_cap * 0.72, r_cap * 0.72)
 
-        span = max(1, self.maximum() - self.minimum())
-        frac = (self.value() - self.minimum()) / float(span)
-        ang = math.radians(360.0 * frac if self.wrapping() else (135.0 + 270.0 * frac))
-        p.setPen(QPen(notch_col, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        p.drawLine(
-            QPointF(cx + math.cos(ang) * (r_cap * 0.25), cy + math.sin(ang) * (r_cap * 0.25)),
-            QPointF(cx + math.cos(ang) * (r_cap * 0.85), cy + math.sin(ang) * (r_cap * 0.85)),
-        )
-        p.end()
+            span = max(1, self.maximum() - self.minimum())
+            frac = (self.value() - self.minimum()) / float(span)
+            ang = math.radians(360.0 * frac if self.wrapping() else (135.0 + 270.0 * frac))
+            p.setPen(QPen(notch_col, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(
+                QPointF(cx + math.cos(ang) * (r_cap * 0.25), cy + math.sin(ang) * (r_cap * 0.25)),
+                QPointF(cx + math.cos(ang) * (r_cap * 0.85), cy + math.sin(ang) * (r_cap * 0.85)),
+            )
+        finally:
+            p.end()
 
 
 class DSOOscilloscopeDialog(QDialog):
@@ -1767,6 +1769,7 @@ class DSOOscilloscopeDialog(QDialog):
                 ch.probe_atten = float(_cycle_choice(ch.probe_atten, (1.0, 10.0)))
             elif index == 4:
                 ch.invert = not ch.invert
+                self.screen_widget.clear_persistence()
             elif index == 5:
                 ch.volts_per_div = _step_table(ch.volts_per_div, DSO_VOLTS_PER_DIV, 1)
                 self.screen_widget.clear_persistence()
@@ -1860,6 +1863,7 @@ class DSOOscilloscopeDialog(QDialog):
                 s.trigger.source = str(_cycle_choice(s.trigger.source, ("CH1", "CH2", "EXT")))
             elif index == 1:
                 s.trigger.slope = str(_cycle_choice(s.trigger.slope, ("RISING", "FALLING", "EITHER")))
+                self.screen_widget.clear_persistence()
             elif index == 2:
                 s.trigger.mode = str(_cycle_choice(s.trigger.mode, ("AUTO", "NORMAL", "SINGLE")))
                 s.trigger.single_armed = s.trigger.mode == "SINGLE"
@@ -1869,6 +1873,7 @@ class DSOOscilloscopeDialog(QDialog):
                     self._single_hold_locked = False
             elif index == 3:
                 s.trigger.coupling = "AC" if s.trigger.coupling == "DC" else "DC"
+                self.screen_widget.clear_persistence()
             elif index == 4:
                 self._on_set_to_50()
                 return
@@ -1930,6 +1935,7 @@ class DSOOscilloscopeDialog(QDialog):
         if self._syncing_dials:
             return
         self.state.ch1.position_div = val / 10.0
+        self.screen_widget.clear_persistence()
         self.knob_status_label.setText(f"CH1 Position: {self.state.ch1.position_div:+.1f} div")
         self._persist_state_to_component()
         self._sync_ui_from_state()
@@ -1938,6 +1944,7 @@ class DSOOscilloscopeDialog(QDialog):
         if self._syncing_dials:
             return
         self.state.ch2.position_div = val / 10.0
+        self.screen_widget.clear_persistence()
         self.knob_status_label.setText(f"CH2 Position: {self.state.ch2.position_div:+.1f} div")
         self._persist_state_to_component()
         self._sync_ui_from_state()
@@ -1964,6 +1971,7 @@ class DSOOscilloscopeDialog(QDialog):
         if self._syncing_dials:
             return
         self.state.horizontal.position_s = (val / 10.0) * self.state.horizontal.sec_per_div
+        self.screen_widget.clear_persistence()
         self.knob_status_label.setText(f"Horiz Pos: {format_sdiv(self.state.horizontal.position_s)}")
         self._persist_state_to_component()
         self._reprocess_or_capture()
@@ -2018,6 +2026,7 @@ class DSOOscilloscopeDialog(QDialog):
         ref_ch = self.state.ch2 if self.state.trigger.source == "CH2" else self.state.ch1
         lvl = (val / 20.0) * ref_ch.volts_per_div
         self.state.trigger.level_v = 0.0 if abs(lvl) < 1e-12 else lvl
+        self.screen_widget.clear_persistence()
         self.knob_status_label.setText(f"Trigger Level: {format_engineering_value(self.state.trigger.level_v, 'V')}")
         self._persist_state_to_component()
         self._reprocess_or_capture()
@@ -2225,6 +2234,7 @@ class DSOOscilloscopeDialog(QDialog):
             self.state.trigger.level_v = compute_set_to_50_percent(sig)
         if abs(self.state.trigger.level_v) < 1e-12:
             self.state.trigger.level_v = 0.0
+        self.screen_widget.clear_persistence()
         self.knob_status_label.setText(f"Trigger set to 50%: {format_engineering_value(self.state.trigger.level_v, 'V')}")
         self._persist_state_to_component()
         self._reprocess_or_capture()
@@ -2232,6 +2242,7 @@ class DSOOscilloscopeDialog(QDialog):
 
     def _on_force_trig(self) -> None:
         self.state.trigger.forced = True
+        self.screen_widget.clear_persistence()
         self.knob_status_label.setText("Trigger forced")
         self._reprocess_or_capture()
         self._sync_ui_from_state()

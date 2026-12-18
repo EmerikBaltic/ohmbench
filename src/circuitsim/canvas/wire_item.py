@@ -273,18 +273,24 @@ class WireItem(QGraphicsObject):
 
     def _sample_dot_positions(self, spacing_px: float = 28.0) -> list[QPointF]:
         """Return animated dot positions along `self._points` shifted by normalized `dot_phase`."""
-        if len(self._points) < 2:
+        if (
+            len(self._points) < 2
+            or not math.isfinite(self.dot_phase)
+            or not math.isfinite(self.dot_velocity)
+        ):
             return []
         segments: list[tuple[float, float, float, float, float]] = []
         total_len = 0.0
         for idx in range(len(self._points) - 1):
             x0, y0 = float(self._points[idx][0]), float(self._points[idx][1])
             x1, y1 = float(self._points[idx + 1][0]), float(self._points[idx + 1][1])
+            if not (math.isfinite(x0) and math.isfinite(y0) and math.isfinite(x1) and math.isfinite(y1)):
+                continue
             seg_len = math.hypot(x1 - x0, y1 - y0)
-            if seg_len > 1e-6:
+            if math.isfinite(seg_len) and seg_len > 1e-6:
                 segments.append((x0, y0, x1, y1, seg_len))
                 total_len += seg_len
-        if total_len < 6.0:
+        if total_len < 6.0 or not math.isfinite(total_len):
             return []
         step = max(12.0, float(spacing_px))
         offset = (self.dot_phase % 1.0) * step
@@ -572,7 +578,13 @@ class WireItem(QGraphicsObject):
                         painter.drawPath(self._path)
 
         if not self.is_preview and self.current_dots_enabled and abs(self.dot_velocity) > 0.0:
-            dot_pts = self._sample_dot_positions()
+            wt_dots = painter.worldTransform()
+            dot_scale = math.hypot(wt_dots.m11(), wt_dots.m12())
+            dot_pts = (
+                self._sample_dot_positions()
+                if (math.isfinite(dot_scale) and dot_scale >= 0.20)
+                else []
+            )
             if dot_pts:
                 painter.save()
                 painter.setPen(Qt.PenStyle.NoPen)

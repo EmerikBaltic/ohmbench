@@ -137,7 +137,7 @@ class DSODisplayState:
     """LCD display rendering options."""
 
     render_style: str = "VECTORS"  # "VECTORS", "DOTS"
-    persistence: bool = True
+    persistence: bool = False
     grid_brightness: float = 0.8
 
 

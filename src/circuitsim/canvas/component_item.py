@@ -1582,13 +1582,17 @@ class ComponentItem(QGraphicsObject):
         if not isinstance(self.component, Lightbulb) or self.is_ghost:
             return
         bulb = self.component
-        if bulb.burned_out or bulb.brightness <= 0.005:
+        if bulb.burned_out or not math.isfinite(bulb.brightness) or bulb.brightness <= 0.005:
             return
 
         clamped = bulb.clamped_brightness
+        if not math.isfinite(clamped):
+            return
         bucket = min(14, max(1, int(round(clamped * 12.0))))
         q_clamped = min(1.0, float(bucket) / 12.0)
         radius = 16.0 + 20.0 * q_clamped
+        if not math.isfinite(radius) or radius <= 0.0:
+            return
         key = ("bulb", bool(bulb.is_over_bright), bucket)
         cache = self._glow_pixmap_cache()
         pm = cache.get(key)
@@ -1597,44 +1601,46 @@ class ComponentItem(QGraphicsObject):
             if len(cache) >= 256:
                 cache.clear()
             dpr = 2
-            side = int(half * 2.0 * dpr)
+            side = max(2, int(half * 2.0 * dpr))
             pm = QPixmap(side, side)
             pm.setDevicePixelRatio(float(dpr))
             pm.fill(Qt.GlobalColor.transparent)
             gp = QPainter(pm)
-            gp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            grad = QRadialGradient(QPointF(half, half), radius)
-            if bulb.is_over_bright:
-                grad.setColorAt(0.0, QColor(255, 255, 245, 240))
-                grad.setColorAt(0.45, QColor(255, 210, 70, 195))
-                grad.setColorAt(0.8, QColor(255, 95, 30, 125))
-                grad.setColorAt(1.0, QColor(255, 40, 0, 0))
-            elif q_clamped < 0.35:
-                t = q_clamped / 0.35
-                alpha_core = int(50 + 95 * t)
-                alpha_mid = int(20 + 60 * t)
-                grad.setColorAt(0.0, QColor(255, 165, 65, alpha_core))
-                grad.setColorAt(0.55, QColor(245, 115, 25, alpha_mid))
-                grad.setColorAt(1.0, QColor(220, 80, 0, 0))
-            elif q_clamped < 0.85:
-                t = (q_clamped - 0.35) / 0.50
-                alpha_core = int(145 + 60 * t)
-                alpha_mid = int(80 + 50 * t)
-                g_core = int(210 + 35 * t)
-                b_core = int(115 + 75 * t)
-                grad.setColorAt(0.0, QColor(255, g_core, b_core, alpha_core))
-                grad.setColorAt(0.55, QColor(255, 198, 65, alpha_mid))
-                grad.setColorAt(1.0, QColor(255, 160, 0, 0))
-            else:
-                alpha_core = int(205 + 30 * min(1.0, (q_clamped - 0.85) / 0.15))
-                alpha_mid = 140
-                grad.setColorAt(0.0, QColor(255, 252, 224, alpha_core))
-                grad.setColorAt(0.5, QColor(255, 218, 95, alpha_mid))
-                grad.setColorAt(1.0, QColor(255, 175, 15, 0))
-            gp.setPen(Qt.PenStyle.NoPen)
-            gp.setBrush(QBrush(grad))
-            gp.drawEllipse(QPointF(half, half), radius, radius)
-            gp.end()
+            try:
+                gp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                grad = QRadialGradient(QPointF(half, half), radius)
+                if bulb.is_over_bright:
+                    grad.setColorAt(0.0, QColor(255, 255, 245, 240))
+                    grad.setColorAt(0.45, QColor(255, 210, 70, 195))
+                    grad.setColorAt(0.8, QColor(255, 95, 30, 125))
+                    grad.setColorAt(1.0, QColor(255, 40, 0, 0))
+                elif q_clamped < 0.35:
+                    t = q_clamped / 0.35
+                    alpha_core = int(50 + 95 * t)
+                    alpha_mid = int(20 + 60 * t)
+                    grad.setColorAt(0.0, QColor(255, 165, 65, alpha_core))
+                    grad.setColorAt(0.55, QColor(245, 115, 25, alpha_mid))
+                    grad.setColorAt(1.0, QColor(220, 80, 0, 0))
+                elif q_clamped < 0.85:
+                    t = (q_clamped - 0.35) / 0.50
+                    alpha_core = int(145 + 60 * t)
+                    alpha_mid = int(80 + 50 * t)
+                    g_core = int(210 + 35 * t)
+                    b_core = int(115 + 75 * t)
+                    grad.setColorAt(0.0, QColor(255, g_core, b_core, alpha_core))
+                    grad.setColorAt(0.55, QColor(255, 198, 65, alpha_mid))
+                    grad.setColorAt(1.0, QColor(255, 160, 0, 0))
+                else:
+                    alpha_core = int(205 + 30 * min(1.0, (q_clamped - 0.85) / 0.15))
+                    alpha_mid = 140
+                    grad.setColorAt(0.0, QColor(255, 252, 224, alpha_core))
+                    grad.setColorAt(0.5, QColor(255, 218, 95, alpha_mid))
+                    grad.setColorAt(1.0, QColor(255, 175, 15, 0))
+                gp.setPen(Qt.PenStyle.NoPen)
+                gp.setBrush(QBrush(grad))
+                gp.drawEllipse(QPointF(half, half), radius, radius)
+            finally:
+                gp.end()
             cache[key] = pm
 
         painter.drawPixmap(QPointF(-half, -half), pm)
@@ -1643,14 +1649,24 @@ class ComponentItem(QGraphicsObject):
         if not isinstance(self.component, LED) or self.is_ghost:
             return
         led = self.component
-        if led.burned_out or led.brightness <= 0.0 or abs(led.current) < 1e-5:
+        if (
+            led.burned_out
+            or not math.isfinite(led.brightness)
+            or not math.isfinite(led.current)
+            or led.brightness <= 0.0
+            or abs(led.current) < 1e-5
+        ):
             return
 
         current_ratio = min(1.5, max(0.0, abs(led.current) / max(1e-6, led.rated_current)))
         bloom = max(min(1.4, float(led.brightness)), min(1.4, current_ratio * 0.9))
+        if not math.isfinite(bloom):
+            return
         bucket = min(16, max(1, int(round(bloom * 12.0))))
         q_bloom = float(bucket) / 12.0
         radius = 14.0 + 18.0 * min(1.35, q_bloom)
+        if not math.isfinite(radius) or radius <= 0.0:
+            return
 
         base_color = QColor(led.color)
         rgb = (base_color.red(), base_color.green(), base_color.blue())
@@ -1662,29 +1678,31 @@ class ComponentItem(QGraphicsObject):
             if len(cache) >= 256:
                 cache.clear()
             dpr = 2
-            side = int(half * 2.0 * dpr)
+            side = max(2, int(half * 2.0 * dpr))
             pm = QPixmap(side, side)
             pm.setDevicePixelRatio(float(dpr))
             pm.fill(Qt.GlobalColor.transparent)
             gp = QPainter(pm)
-            gp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            grad = QRadialGradient(QPointF(half, half), radius)
-            r, g, b = rgb
-            if led.is_over_current:
-                grad.setColorAt(0.0, QColor(255, 255, 255, 240))
-                grad.setColorAt(0.32, QColor(r, g, b, 235))
-                grad.setColorAt(0.68, QColor(255, 80, 60, 175))
-                grad.setColorAt(1.0, QColor(r, g, b, 0))
-            else:
-                alpha_core = int(min(235, 55 + 165 * min(1.0, q_bloom)))
-                alpha_mid = int(min(160, 30 + 105 * min(1.0, q_bloom)))
-                grad.setColorAt(0.0, QColor(r, g, b, alpha_core))
-                grad.setColorAt(0.52, QColor(r, g, b, alpha_mid))
-                grad.setColorAt(1.0, QColor(r, g, b, 0))
-            gp.setPen(Qt.PenStyle.NoPen)
-            gp.setBrush(QBrush(grad))
-            gp.drawEllipse(QPointF(half, half), radius, radius)
-            gp.end()
+            try:
+                gp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                grad = QRadialGradient(QPointF(half, half), radius)
+                r, g, b = rgb
+                if led.is_over_current:
+                    grad.setColorAt(0.0, QColor(255, 255, 255, 240))
+                    grad.setColorAt(0.32, QColor(r, g, b, 235))
+                    grad.setColorAt(0.68, QColor(255, 80, 60, 175))
+                    grad.setColorAt(1.0, QColor(r, g, b, 0))
+                else:
+                    alpha_core = int(min(235, 55 + 165 * min(1.0, q_bloom)))
+                    alpha_mid = int(min(160, 30 + 105 * min(1.0, q_bloom)))
+                    grad.setColorAt(0.0, QColor(r, g, b, alpha_core))
+                    grad.setColorAt(0.52, QColor(r, g, b, alpha_mid))
+                    grad.setColorAt(1.0, QColor(r, g, b, 0))
+                gp.setPen(Qt.PenStyle.NoPen)
+                gp.setBrush(QBrush(grad))
+                gp.drawEllipse(QPointF(half, half), radius, radius)
+            finally:
+                gp.end()
             cache[key] = pm
 
         painter.drawPixmap(QPointF(-half, -half), pm)

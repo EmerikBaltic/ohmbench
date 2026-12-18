@@ -5008,7 +5008,7 @@ class CircuitScene(QGraphicsScene):
         dpr = max(1, min(3, int(dpr)))
         grid_style = palette.grid_style
         if grid_style == "ltspice_dots":
-            dots_vis = scale >= 0.45
+            dots_vis = (GRID_PITCH_PX * scale) >= 7.0
             key: tuple[object, ...] = (
                 palette.mode.value,
                 "ltspice_dots",
@@ -5028,25 +5028,27 @@ class CircuitScene(QGraphicsScene):
                 pm.fill(QColor(palette.canvas_bg))
                 if dots_vis:
                     p = QPainter(pm)
-                    m_pen = QPen(QColor(palette.grid_minor), 1.4)
-                    m_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                    p.setPen(m_pen)
-                    minor_pts = [
-                        QPointF(float(x), float(y))
-                        for x in range(0, tile_sz, GRID_PITCH_PX)
-                        for y in range(0, tile_sz, GRID_PITCH_PX)
-                        if not (x == 0 and y == 0)
-                    ]
-                    p.drawPoints(minor_pts)
-                    M_pen = QPen(QColor(palette.grid_major), 2.1)
-                    M_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                    p.setPen(M_pen)
-                    p.drawPoint(QPointF(0.0, 0.0))
-                    p.end()
+                    try:
+                        m_pen = QPen(QColor(palette.grid_minor), 1.4)
+                        m_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                        p.setPen(m_pen)
+                        minor_pts = [
+                            QPointF(float(x), float(y))
+                            for x in range(0, tile_sz, GRID_PITCH_PX)
+                            for y in range(0, tile_sz, GRID_PITCH_PX)
+                            if not (x == 0 and y == 0)
+                        ]
+                        p.drawPoints(minor_pts)
+                        M_pen = QPen(QColor(palette.grid_major), 2.1)
+                        M_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                        p.setPen(M_pen)
+                        p.drawPoint(QPointF(0.0, 0.0))
+                    finally:
+                        p.end()
                 self._grid_tile_cache[key] = pm
             return pm
 
-        if scale < 0.55:
+        if (GRID_PITCH_PX * scale) < 7.0 or scale < 0.55:
             bucket = 0
         elif scale < 0.70:
             bucket = 1
@@ -5072,29 +5074,40 @@ class CircuitScene(QGraphicsScene):
             pm.setDevicePixelRatio(float(dpr))
             pm.fill(QColor(palette.canvas_bg))
             p = QPainter(pm)
-            maj_pen = QPen(QColor(palette.grid_major), 0.8)
-            p.setPen(maj_pen)
-            p.drawLine(QLineF(0.0, 0.0, 0.0, float(tile_sz)))
-            p.drawLine(QLineF(0.0, 0.0, float(tile_sz), 0.0))
-            if bucket > 0:
-                alpha_factor = {1: 0.45, 2: 0.72, 3: 1.0}[bucket]
-                minor_c = QColor(palette.grid_minor)
-                minor_c.setAlphaF(minor_c.alphaF() * alpha_factor)
-                dot_pen = QPen(minor_c, 1.35)
-                dot_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                p.setPen(dot_pen)
-                minor_pts = [
-                    QPointF(float(x), float(y))
-                    for x in range(GRID_PITCH_PX, tile_sz, GRID_PITCH_PX)
-                    for y in range(GRID_PITCH_PX, tile_sz, GRID_PITCH_PX)
-                ]
-                p.drawPoints(minor_pts)
-            p.end()
+            try:
+                maj_pen = QPen(QColor(palette.grid_major), 0.8)
+                p.setPen(maj_pen)
+                p.drawLine(QLineF(0.0, 0.0, 0.0, float(tile_sz)))
+                p.drawLine(QLineF(0.0, 0.0, float(tile_sz), 0.0))
+                if bucket > 0:
+                    alpha_factor = {1: 0.45, 2: 0.72, 3: 1.0}[bucket]
+                    minor_c = QColor(palette.grid_minor)
+                    minor_c.setAlphaF(minor_c.alphaF() * alpha_factor)
+                    dot_pen = QPen(minor_c, 1.35)
+                    dot_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                    p.setPen(dot_pen)
+                    minor_pts = [
+                        QPointF(float(x), float(y))
+                        for x in range(GRID_PITCH_PX, tile_sz, GRID_PITCH_PX)
+                        for y in range(GRID_PITCH_PX, tile_sz, GRID_PITCH_PX)
+                    ]
+                    p.drawPoints(minor_pts)
+            finally:
+                p.end()
             self._grid_tile_cache[key] = pm
         return pm
 
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
         """Draw themed canvas background and zoom-aware two-tier engineering grid."""
+        if not (
+            math.isfinite(rect.left())
+            and math.isfinite(rect.top())
+            and math.isfinite(rect.width())
+            and math.isfinite(rect.height())
+            and rect.width() >= 0.0
+            and rect.height() >= 0.0
+        ):
+            return
         palette = get_theme_palette(self.theme)
         bg_override = getattr(self, "_export_bg_override", None)
         is_export = bool(
@@ -5110,119 +5123,123 @@ class CircuitScene(QGraphicsScene):
 
         t = painter.worldTransform()
         scale = math.hypot(t.m11(), t.m12())
-        if scale <= 1e-6:
+        if not math.isfinite(scale) or scale <= 1e-6:
             scale = 1.0
 
         painter.save()
-        if not is_export:
-            dev = painter.device()
-            dpr = max(1, int(round(dev.devicePixelRatioF()))) if dev is not None else 1
-            tile = self._get_cached_grid_tile(palette, scale, dpr=dpr)
-            tile_id = id(tile)
-            brush = self._grid_brush_cache.get(tile_id)
-            if brush is None:
-                if len(self._grid_brush_cache) >= 24:
-                    self._grid_brush_cache.clear()
-                brush = QBrush(tile)
-                self._grid_brush_cache[tile_id] = brush
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
-            painter.fillRect(rect, brush)
-        else:
-            painter.fillRect(
-                rect,
-                QColor(bg_override) if bg_override is not None else QColor(palette.canvas_bg),
-            )
-            minor_step = GRID_PITCH_PX
-            major_step = GRID_PITCH_PX * 5
-
-            left = int(math.floor(rect.left() / minor_step) * minor_step)
-            right = int(math.ceil(rect.right() / minor_step) * minor_step)
-            top = int(math.floor(rect.top() / minor_step) * minor_step)
-            bottom = int(math.ceil(rect.bottom() / minor_step) * minor_step)
-
-            grid_style = palette.grid_style
-            if grid_style == "ltspice_dots":
-                if scale >= 0.45:
-                    xs = range(left, right + minor_step, minor_step)
-                    ys = range(top, bottom + minor_step, minor_step)
-                    if len(xs) * len(ys) <= 60000:
-                        minor_pts: list[QPointF] = []
-                        major_pts: list[QPointF] = []
-                        for x in xs:
-                            is_mx = x % major_step == 0
-                            fx = float(x)
-                            for y in ys:
-                                if is_mx and (y % major_step == 0):
-                                    major_pts.append(QPointF(fx, float(y)))
-                                else:
-                                    minor_pts.append(QPointF(fx, float(y)))
-                        if minor_pts:
-                            m_pen = QPen(QColor(palette.grid_minor), 1.4)
-                            m_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                            m_pen.setCosmetic(True)
-                            painter.setPen(m_pen)
-                            painter.drawPoints(minor_pts)
-                        if major_pts:
-                            M_pen = QPen(QColor(palette.grid_major), 2.1)
-                            M_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                            M_pen.setCosmetic(True)
-                            painter.setPen(M_pen)
-                            painter.drawPoints(major_pts)
+        try:
+            if not is_export:
+                dev = painter.device()
+                dpr = max(1, int(round(dev.devicePixelRatioF()))) if dev is not None else 1
+                tile = self._get_cached_grid_tile(palette, scale, dpr=dpr)
+                tile_id = id(tile)
+                brush = self._grid_brush_cache.get(tile_id)
+                if brush is None:
+                    if len(self._grid_brush_cache) >= 24:
+                        self._grid_brush_cache.clear()
+                    brush = QBrush(tile)
+                    self._grid_brush_cache[tile_id] = brush
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+                painter.fillRect(rect, brush)
             else:
-                m_left = int(math.floor(rect.left() / major_step) * major_step)
-                m_right = int(math.ceil(rect.right() / major_step) * major_step)
-                m_top = int(math.floor(rect.top() / major_step) * major_step)
-                m_bottom = int(math.ceil(rect.bottom() / major_step) * major_step)
+                painter.fillRect(
+                    rect,
+                    QColor(bg_override) if bg_override is not None else QColor(palette.canvas_bg),
+                )
+                minor_step = GRID_PITCH_PX
+                major_step = GRID_PITCH_PX * 5
 
-                major_lines: list[QLineF] = []
-                for x in range(m_left, m_right + major_step, major_step):
-                    major_lines.append(QLineF(float(x), rect.top(), float(x), rect.bottom()))
-                for y in range(m_top, m_bottom + major_step, major_step):
-                    major_lines.append(QLineF(rect.left(), float(y), rect.right(), float(y)))
-                if major_lines:
-                    maj_pen = QPen(QColor(palette.grid_major), 0.8)
-                    maj_pen.setCosmetic(True)
-                    painter.setPen(maj_pen)
-                    painter.drawLines(major_lines)
+                left = int(math.floor(rect.left() / minor_step) * minor_step)
+                right = int(math.ceil(rect.right() / minor_step) * minor_step)
+                top = int(math.floor(rect.top() / minor_step) * minor_step)
+                bottom = int(math.ceil(rect.bottom() / minor_step) * minor_step)
 
-                if scale >= 0.55:
-                    xs = range(left, right + minor_step, minor_step)
-                    ys = range(top, bottom + minor_step, minor_step)
-                    if len(xs) * len(ys) <= 60000:
-                        alpha_factor = min(
-                            1.0, max(0.25, (scale - 0.55) / 0.30 * 0.75 + 0.25)
-                        )
-                        minor_c = QColor(palette.grid_minor)
-                        minor_c.setAlphaF(minor_c.alphaF() * alpha_factor)
-                        dot_pen = QPen(minor_c, 1.35)
-                        dot_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-                        dot_pen.setCosmetic(True)
-                        minor_pts = [
-                            QPointF(float(x), float(y))
-                            for x in xs
-                            for y in ys
-                            if (x % major_step != 0) and (y % major_step != 0)
-                        ]
-                        if minor_pts:
-                            painter.setPen(dot_pen)
-                            painter.drawPoints(minor_pts)
+                grid_style = palette.grid_style
+                if grid_style == "ltspice_dots":
+                    if (GRID_PITCH_PX * scale) >= 7.0:
+                        xs = range(left, right + minor_step, minor_step)
+                        ys = range(top, bottom + minor_step, minor_step)
+                        if len(xs) * len(ys) <= 20000:
+                            minor_pts: list[QPointF] = []
+                            major_pts: list[QPointF] = []
+                            for x in xs:
+                                is_mx = x % major_step == 0
+                                fx = float(x)
+                                for y in ys:
+                                    if is_mx and (y % major_step == 0):
+                                        major_pts.append(QPointF(fx, float(y)))
+                                    else:
+                                        minor_pts.append(QPointF(fx, float(y)))
+                            if minor_pts:
+                                m_pen = QPen(QColor(palette.grid_minor), 1.4)
+                                m_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                                m_pen.setCosmetic(True)
+                                painter.setPen(m_pen)
+                                painter.drawPoints(minor_pts)
+                            if major_pts:
+                                M_pen = QPen(QColor(palette.grid_major), 2.1)
+                                M_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                                M_pen.setCosmetic(True)
+                                painter.setPen(M_pen)
+                                painter.drawPoints(major_pts)
+                else:
+                    m_left = int(math.floor(rect.left() / major_step) * major_step)
+                    m_right = int(math.ceil(rect.right() / major_step) * major_step)
+                    m_top = int(math.floor(rect.top() / major_step) * major_step)
+                    m_bottom = int(math.ceil(rect.bottom() / major_step) * major_step)
 
-        # Muted dashed low-opacity origin reticle at (0, 0)
-        if rect.intersects(QRectF(-32.0, -32.0, 64.0, 64.0)):
-            orig_c = QColor(palette.origin_cross)
-            orig_c.setAlpha(105)
-            orig_pen = QPen(orig_c, 1.0, Qt.PenStyle.DashLine)
-            orig_pen.setCosmetic(True)
-            painter.setPen(orig_pen)
-            painter.drawLine(QLineF(-22.0, 0.0, 22.0, 0.0))
-            painter.drawLine(QLineF(0.0, -22.0, 0.0, 22.0))
-            if scale >= 0.45:
-                f = QFont("Segoe UI")
-                f.setPointSize(7)
-                painter.setFont(f)
-                painter.drawText(QPointF(5.0, -4.0), "0,0")
+                    m_xs = range(m_left, m_right + major_step, major_step)
+                    m_ys = range(m_top, m_bottom + major_step, major_step)
+                    if (len(m_xs) + len(m_ys)) <= 2000:
+                        major_lines: list[QLineF] = []
+                        for x in m_xs:
+                            major_lines.append(QLineF(float(x), rect.top(), float(x), rect.bottom()))
+                        for y in m_ys:
+                            major_lines.append(QLineF(rect.left(), float(y), rect.right(), float(y)))
+                        if major_lines:
+                            maj_pen = QPen(QColor(palette.grid_major), 0.8)
+                            maj_pen.setCosmetic(True)
+                            painter.setPen(maj_pen)
+                            painter.drawLines(major_lines)
 
-        painter.restore()
+                    if (GRID_PITCH_PX * scale) >= 7.0 and scale >= 0.55:
+                        xs = range(left, right + minor_step, minor_step)
+                        ys = range(top, bottom + minor_step, minor_step)
+                        if len(xs) * len(ys) <= 20000:
+                            alpha_factor = min(
+                                1.0, max(0.25, (scale - 0.55) / 0.30 * 0.75 + 0.25)
+                            )
+                            minor_c = QColor(palette.grid_minor)
+                            minor_c.setAlphaF(minor_c.alphaF() * alpha_factor)
+                            dot_pen = QPen(minor_c, 1.35)
+                            dot_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                            dot_pen.setCosmetic(True)
+                            minor_pts = [
+                                QPointF(float(x), float(y))
+                                for x in xs
+                                for y in ys
+                                if (x % major_step != 0) and (y % major_step != 0)
+                            ]
+                            if minor_pts:
+                                painter.setPen(dot_pen)
+                                painter.drawPoints(minor_pts)
+
+            # Muted dashed low-opacity origin reticle at (0, 0)
+            if rect.intersects(QRectF(-32.0, -32.0, 64.0, 64.0)):
+                orig_c = QColor(palette.origin_cross)
+                orig_c.setAlpha(105)
+                orig_pen = QPen(orig_c, 1.0, Qt.PenStyle.DashLine)
+                orig_pen.setCosmetic(True)
+                painter.setPen(orig_pen)
+                painter.drawLine(QLineF(-22.0, 0.0, 22.0, 0.0))
+                painter.drawLine(QLineF(0.0, -22.0, 0.0, 22.0))
+                if scale >= 0.45:
+                    f = QFont("Segoe UI")
+                    f.setPointSize(7)
+                    painter.setFont(f)
+                    painter.drawText(QPointF(5.0, -4.0), "0,0")
+        finally:
+            painter.restore()
 
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
         """Draw filled junction dots (T-junctions + explicit junctions) and terminal hover rings."""

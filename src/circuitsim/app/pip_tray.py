@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPen, QPolygonF
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPen, QPolygonF, QWheelEvent
 from PySide6.QtWidgets import (
     QBoxLayout,
     QFrame,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from circuitsim.app.ui_icons import make_ui_icon
 from circuitsim.components.sources import WaveformType
 from circuitsim.dialogs.value_parser import format_engineering_value
 from circuitsim.scope.dso_engine import (
@@ -121,69 +122,91 @@ class _MiniWaveformCanvas(QWidget):
     def paintEvent(self, event) -> None:  # type: ignore[override]
         _ = event
         p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        w, h = float(self.width()), float(self.height())
-        rect = QRectF(0.5, 0.5, max(1.0, w - 1.0), max(1.0, h - 1.0))
+        try:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            w, h = float(self.width()), float(self.height())
+            rect = QRectF(0.5, 0.5, max(1.0, w - 1.0), max(1.0, h - 1.0))
 
-        p.fillRect(rect, QColor("#060D1A"))
-        p.setPen(QPen(QColor("#1E293B"), 1.0))
-        p.drawRoundedRect(rect, 5.0, 5.0)
+            p.fillRect(rect, QColor("#060D1A"))
+            p.setPen(QPen(QColor("#1E293B"), 1.0))
+            p.drawRoundedRect(rect, 5.0, 5.0)
 
-        plot = rect.adjusted(4.0, 4.0, -4.0, -4.0)
-        # 8x4 graticule
-        p.setPen(QPen(QColor(51, 65, 85, 110), 0.7))
-        for i in range(1, 8):
-            x = plot.left() + (plot.width() * i) / 8.0
-            p.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
-        for j in range(1, 4):
-            y = plot.top() + (plot.height() * j) / 4.0
-            p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
+            plot = rect.adjusted(4.0, 4.0, -4.0, -4.0)
+            # 8x4 graticule
+            p.setPen(QPen(QColor(51, 65, 85, 110), 0.7))
+            for i in range(1, 8):
+                x = plot.left() + (plot.width() * i) / 8.0
+                p.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()))
+            for j in range(1, 4):
+                y = plot.top() + (plot.height() * j) / 4.0
+                p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
 
-        if self._state is None or self._frame is None or len(self._frame.times_rel_s) < 2:
-            p.setPen(QColor("#64748B"))
-            p.setFont(QFont("Consolas", 8))
-            p.drawText(plot, Qt.AlignmentFlag.AlignCenter, "NO TRACE\nClick to Expand")
-            return
-
-        s = self._state
-        f = self._frame
-        t_arr = np.asarray(f.times_rel_s, dtype=np.float64)
-        span_s = max(float(DSO_HORIZONTAL_DIVS) * max(float(s.horizontal.sec_per_div), 1e-12), 1e-12)
-        if len(f.x_norm) == len(t_arr):
-            x_norm = np.asarray(f.x_norm, dtype=np.float64)
-        else:
-            x_norm = np.clip((t_arr + 0.5 * span_s) / span_s, 0.0, 1.0)
-        max_bins = max(120, int(round(plot.width())))
-
-        def _draw_channel(arr: np.ndarray, enabled: bool, vdiv: float, pos_div: float, color: str) -> None:
-            if not enabled or len(arr) != len(x_norm) or len(arr) < 2:
+            if self._state is None or self._frame is None or len(self._frame.times_rel_s) < 2:
+                p.setPen(QColor("#64748B"))
+                p.setFont(QFont("Consolas", 8))
+                p.drawText(plot, Qt.AlignmentFlag.AlignCenter, "NO TRACE\nClick to Expand")
                 return
-            x_dec, y_dec = decimate_xy_minmax(x_norm, arr, max_bins=max_bins)
-            if len(x_dec) < 2:
-                return
-            y_divs = (y_dec / max(float(vdiv), 1e-12)) + float(pos_div)
-            y_norm = np.clip(0.5 - y_divs / 8.0, 0.02, 0.98)
-            px_arr = plot.left() + x_dec * plot.width()
-            py_arr = plot.top() + y_norm * plot.height()
-            poly = QPolygonF(list(map(QPointF, px_arr.tolist(), py_arr.tolist())))
-            p.setPen(QPen(QColor(color), 1.5))
-            p.drawPolyline(poly)
 
-        _draw_channel(f.ch2_v, s.ch2.enabled, s.ch2.volts_per_div, s.ch2.position_div, "#38BDF8")
-        _draw_channel(f.ch1_v, s.ch1.enabled, s.ch1.volts_per_div, s.ch1.position_div, "#FACC15")
+            s = self._state
+            f = self._frame
+            t_arr = np.asarray(f.times_rel_s, dtype=np.float64)
+            span_s = max(float(DSO_HORIZONTAL_DIVS) * max(float(s.horizontal.sec_per_div), 1e-12), 1e-12)
+            if len(f.x_norm) == len(t_arr):
+                x_norm = np.asarray(f.x_norm, dtype=np.float64)
+            else:
+                x_norm = np.clip((t_arr + 0.5 * span_s) / span_s, 0.0, 1.0)
+            max_bins = max(120, int(round(plot.width())))
 
-        # Tiny status indicator top-right
-        p.setPen(QColor("#22C55E" if s.running else "#F87171"))
-        p.setFont(QFont("Consolas", 7, QFont.Weight.Bold))
-        p.drawText(
-            plot.adjusted(0, 0, -2, 0),
-            Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight,
-            "RUN" if s.running else "STOP",
-        )
+            def _draw_channel(arr: np.ndarray, enabled: bool, vdiv: float, pos_div: float, color: str) -> None:
+                if not enabled or len(arr) != len(x_norm) or len(arr) < 2:
+                    return
+                x_dec, y_dec = decimate_xy_minmax(x_norm, arr, max_bins=max_bins)
+                if len(x_dec) < 2:
+                    return
+                valid = np.isfinite(x_dec) & np.isfinite(y_dec)
+                if not bool(np.all(valid)):
+                    x_dec = x_dec[valid]
+                    y_dec = y_dec[valid]
+                    if len(x_dec) < 2:
+                        return
+                y_divs = (y_dec / max(float(vdiv), 1e-12)) + float(pos_div)
+                y_norm = np.clip(0.5 - y_divs / 8.0, 0.02, 0.98)
+                px_arr = np.clip(plot.left() + x_dec * plot.width(), plot.left(), plot.right())
+                py_arr = np.clip(plot.top() + y_norm * plot.height(), plot.top(), plot.bottom())
+                pts_list = list(map(QPointF, px_arr.tolist(), py_arr.tolist()))
+                n_pts = len(pts_list)
+                if n_pts > 256:
+                    # Avoid Qt wide-AA tessellation stall on dense switching waveforms
+                    fast_pen = QPen(QColor(color), 0)
+                    fast_pen.setCosmetic(True)
+                    p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+                    p.setPen(fast_pen)
+                    for k in range(0, n_pts - 1, 63):
+                        p.drawPolyline(QPolygonF(pts_list[k : k + 64]))
+                    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                else:
+                    p.setPen(QPen(QColor(color), 1.5))
+                    p.drawPolyline(QPolygonF(pts_list))
+
+            _draw_channel(f.ch2_v, s.ch2.enabled, s.ch2.volts_per_div, s.ch2.position_div, "#38BDF8")
+            _draw_channel(f.ch1_v, s.ch1.enabled, s.ch1.volts_per_div, s.ch1.position_div, "#FACC15")
+
+            # Tiny status indicator top-right
+            p.setPen(QColor("#22C55E" if s.running else "#F87171"))
+            p.setFont(QFont("Consolas", 7, QFont.Weight.Bold))
+            p.drawText(
+                plot.adjusted(0, 0, -2, 0),
+                Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignRight,
+                "RUN" if s.running else "STOP",
+            )
+        except Exception:
+            pass
+        finally:
+            p.end()
 
 
-class MiniOscilloscopeCard(QFrame):
-    """Floating PiP card (~350x175 px) controlling a live `DSOOscilloscopeDialog`."""
+class _DraggablePipCard(QFrame):
+    """Base PiP card providing smooth title-bar dragging and full mouse/wheel event consumption."""
 
     expand_requested = Signal(object)
     close_requested = Signal(object)
@@ -191,6 +214,82 @@ class MiniOscilloscopeCard(QFrame):
     def __init__(self, dialog: Any, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.dialog = dialog
+        self._drag_active: bool = False
+        self._drag_moved: bool = False
+        self._drag_start_global: QPoint = QPoint()
+        self._tray_start_pos: QPoint = QPoint()
+        self.header_bar: QWidget | None = None
+        self.title_btn: QPushButton | None = None
+
+    def _install_header_drag(self, header_bar: QWidget, title_btn: QPushButton) -> None:
+        self.header_bar = header_bar
+        self.title_btn = title_btn
+        header_bar.setCursor(Qt.CursorShape.OpenHandCursor)
+        title_btn.setCursor(Qt.CursorShape.OpenHandCursor)
+        header_bar.installEventFilter(self)
+        title_btn.installEventFilter(self)
+
+    def eventFilter(self, watched: object, event: QEvent) -> bool:  # type: ignore[override]
+        if watched in (self.header_bar, self.title_btn):
+            etype = event.type()
+            if etype == QEvent.Type.MouseButtonPress:
+                me = event  # type: ignore[assignment]
+                if me.button() == Qt.MouseButton.LeftButton:
+                    tray = self.parentWidget()
+                    self._drag_active = True
+                    self._drag_moved = False
+                    self._drag_start_global = me.globalPosition().toPoint()
+                    self._tray_start_pos = tray.pos() if tray is not None else self.pos()
+                    if self.header_bar is not None:
+                        self.header_bar.setCursor(Qt.CursorShape.ClosedHandCursor)
+                    if self.title_btn is not None:
+                        self.title_btn.setCursor(Qt.CursorShape.ClosedHandCursor)
+                    me.accept()
+                    return True
+            elif etype == QEvent.Type.MouseMove and self._drag_active:
+                me = event  # type: ignore[assignment]
+                delta = me.globalPosition().toPoint() - self._drag_start_global
+                if delta.manhattanLength() >= 4:
+                    self._drag_moved = True
+                if self._drag_moved:
+                    tray = self.parentWidget()
+                    if tray is not None and hasattr(tray, "move_user_to"):
+                        tray.move_user_to(self._tray_start_pos + delta)
+                me.accept()
+                return True
+            elif etype == QEvent.Type.MouseButtonRelease and self._drag_active:
+                me = event  # type: ignore[assignment]
+                was_moved = self._drag_moved
+                self._drag_active = False
+                self._drag_moved = False
+                if self.header_bar is not None:
+                    self.header_bar.setCursor(Qt.CursorShape.OpenHandCursor)
+                if self.title_btn is not None:
+                    self.title_btn.setCursor(Qt.CursorShape.OpenHandCursor)
+                if not was_moved and watched is self.title_btn:
+                    self.expand_requested.emit(self.dialog)
+                me.accept()
+                return True
+        return super().eventFilter(watched, event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        event.accept()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        event.accept()
+
+    def wheelEvent(self, event: QWheelEvent) -> None:  # type: ignore[override]
+        event.accept()
+
+
+class MiniOscilloscopeCard(_DraggablePipCard):
+    """Floating PiP card (~350x175 px) controlling a live `DSOOscilloscopeDialog`."""
+
+    def __init__(self, dialog: Any, parent: QWidget | None = None) -> None:
+        super().__init__(dialog, parent)
         self.comp_name: str = str(dialog.osc_component.name)
         self.setObjectName(f"pip_dso_card_{self.comp_name}")
         self.setFixedSize(350, 175)
@@ -220,38 +319,42 @@ class MiniOscilloscopeCard(QFrame):
         root.setContentsMargins(8, 6, 8, 6)
         root.setSpacing(4)
 
-        # Header row
-        hdr = QHBoxLayout()
+        # Draggable header row
+        header_bar = QWidget(self)
+        header_bar.setObjectName(f"pip_dso_header_{self.comp_name}")
+        header_bar.setStyleSheet("background: transparent; border: none;")
+        hdr = QHBoxLayout(header_bar)
+        hdr.setContentsMargins(0, 0, 0, 0)
         hdr.setSpacing(4)
-        self.title_btn = QPushButton(f"{self.comp_name} — DSO-1062D", self)
+        self.title_btn = QPushButton(f"{self.comp_name} — DSO-1062D", header_bar)
         self.title_btn.setFlat(True)
-        self.title_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.title_btn.setToolTip("Drag to move Mini PiP • Click to expand full DSO-1062D")
         self.title_btn.setStyleSheet(
             "QPushButton { background: transparent; border: none; color: #F8FAFC; font-weight: bold; font-size: 10px; text-align: left; padding: 0; }"
             "QPushButton:hover { color: #38BDF8; }"
         )
-        self.title_btn.clicked.connect(lambda: self.expand_requested.emit(self.dialog))
         hdr.addWidget(self.title_btn, 1)
 
-        self.status_pill = QLabel("RUN", self)
+        self.status_pill = QLabel("RUN", header_bar)
         self.status_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.status_pill.setFixedSize(36, 16)
         hdr.addWidget(self.status_pill)
 
-        self.btn_expand = QPushButton("⤢", self)
+        self.btn_expand = QPushButton("⤢", header_bar)
         self.btn_expand.setObjectName(f"pip_expand_{self.comp_name}")
         self.btn_expand.setToolTip("Expand to full DSO-1062D panel")
         self.btn_expand.setFixedSize(22, 18)
         self.btn_expand.clicked.connect(lambda: self.expand_requested.emit(self.dialog))
         hdr.addWidget(self.btn_expand)
 
-        self.btn_close = QPushButton("×", self)
+        self.btn_close = QPushButton("×", header_bar)
         self.btn_close.setObjectName(f"pip_close_{self.comp_name}")
         self.btn_close.setToolTip("Close instrument panel")
         self.btn_close.setFixedSize(20, 18)
         self.btn_close.clicked.connect(lambda: self.close_requested.emit(self.dialog))
         hdr.addWidget(self.btn_close)
-        root.addLayout(hdr)
+        root.addWidget(header_bar)
+        self._install_header_drag(header_bar, self.title_btn)
 
         # Body: left live waveform canvas, right interactive compact controls
         body = QHBoxLayout()
@@ -268,10 +371,12 @@ class MiniOscilloscopeCard(QFrame):
         # Row 1: RUN/STOP + AUTO + SNGL
         row1 = QHBoxLayout()
         row1.setSpacing(3)
-        self.btn_run_stop = QPushButton("⏸", self)
+        self.btn_run_stop = QPushButton("", self)
         self.btn_run_stop.setObjectName("pip_dso_run_stop")
         self.btn_run_stop.setToolTip("Run / Stop acquisition")
         self.btn_run_stop.setFixedHeight(22)
+        self.btn_run_stop.setIconSize(QSize(12, 12))
+        self.btn_run_stop.setIcon(make_ui_icon("pause", "#E2E8F0", size=12))
         self.btn_run_stop.clicked.connect(self._on_run_stop_clicked)
         row1.addWidget(self.btn_run_stop, 1)
 
@@ -301,7 +406,7 @@ class MiniOscilloscopeCard(QFrame):
 
         row_t = QHBoxLayout()
         row_t.setSpacing(2)
-        self.btn_sdiv_dec = QPushButton("◀", self)
+        self.btn_sdiv_dec = QPushButton("−", self)
         self.btn_sdiv_dec.setObjectName("pip_dso_sdiv_dec")
         self.btn_sdiv_dec.setFixedSize(22, 20)
         self.btn_sdiv_dec.clicked.connect(lambda: self._step_timebase(-1))
@@ -309,7 +414,7 @@ class MiniOscilloscopeCard(QFrame):
         self.lbl_sdiv.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_sdiv.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
         self.lbl_sdiv.setStyleSheet("color: #E2E8F0;")
-        self.btn_sdiv_inc = QPushButton("▶", self)
+        self.btn_sdiv_inc = QPushButton("+", self)
         self.btn_sdiv_inc.setObjectName("pip_dso_sdiv_inc")
         self.btn_sdiv_inc.setFixedSize(22, 20)
         self.btn_sdiv_inc.clicked.connect(lambda: self._step_timebase(1))
@@ -326,7 +431,7 @@ class MiniOscilloscopeCard(QFrame):
 
         row_v = QHBoxLayout()
         row_v.setSpacing(2)
-        self.btn_ch1_dec = QPushButton("◀", self)
+        self.btn_ch1_dec = QPushButton("−", self)
         self.btn_ch1_dec.setObjectName("pip_dso_ch1_dec")
         self.btn_ch1_dec.setFixedSize(22, 20)
         self.btn_ch1_dec.clicked.connect(lambda: self._step_ch1_vdiv(-1))
@@ -334,7 +439,7 @@ class MiniOscilloscopeCard(QFrame):
         self.lbl_ch1_vdiv.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_ch1_vdiv.setFont(QFont("Consolas", 8, QFont.Weight.Bold))
         self.lbl_ch1_vdiv.setStyleSheet("color: #FACC15;")
-        self.btn_ch1_inc = QPushButton("▶", self)
+        self.btn_ch1_inc = QPushButton("+", self)
         self.btn_ch1_inc.setObjectName("pip_dso_ch1_inc")
         self.btn_ch1_inc.setFixedSize(22, 20)
         self.btn_ch1_inc.clicked.connect(lambda: self._step_ch1_vdiv(1))
@@ -394,13 +499,17 @@ class MiniOscilloscopeCard(QFrame):
             self.status_pill.setStyleSheet(
                 "background-color: #16A34A; color: #FFFFFF; border-radius: 4px; font-weight: bold; font-size: 8px;"
             )
-            self.btn_run_stop.setText("⏸")
+            self.btn_run_stop.setText("")
+            self.btn_run_stop.setIcon(make_ui_icon("pause", "#E2E8F0", size=12))
+            self.btn_run_stop.setIconSize(QSize(12, 12))
         else:
             self.status_pill.setText("STOP")
             self.status_pill.setStyleSheet(
                 "background-color: #DC2626; color: #FFFFFF; border-radius: 4px; font-weight: bold; font-size: 8px;"
             )
-            self.btn_run_stop.setText("▶")
+            self.btn_run_stop.setText("")
+            self.btn_run_stop.setIcon(make_ui_icon("play", "#E2E8F0", size=12))
+            self.btn_run_stop.setIconSize(QSize(12, 12))
 
         self.lbl_sdiv.setText(f"{format_dso_scale_value(s.horizontal.sec_per_div, 's')}/d")
         self.lbl_ch1_vdiv.setText(f"{format_dso_scale_value(s.ch1.volts_per_div, 'V')}/d")
@@ -425,15 +534,11 @@ class MiniOscilloscopeCard(QFrame):
             self.meas_label.setText(f"Trig: {s.trigger.source} {s.trigger.mode}")
 
 
-class MiniFunctionGeneratorCard(QFrame):
+class MiniFunctionGeneratorCard(_DraggablePipCard):
     """Floating PiP card (~290x128 px) controlling a live `FunctionGeneratorDialog`."""
 
-    expand_requested = Signal(object)
-    close_requested = Signal(object)
-
     def __init__(self, dialog: Any, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.dialog = dialog
+        super().__init__(dialog, parent)
         self.comp_name: str = str(dialog.fg.name)
         self.setObjectName(f"pip_fg_card_{self.comp_name}")
         self.setFixedSize(290, 128)
@@ -463,40 +568,44 @@ class MiniFunctionGeneratorCard(QFrame):
         root.setContentsMargins(8, 6, 8, 6)
         root.setSpacing(4)
 
-        # Header
-        hdr = QHBoxLayout()
+        # Draggable header
+        header_bar = QWidget(self)
+        header_bar.setObjectName(f"pip_fg_header_{self.comp_name}")
+        header_bar.setStyleSheet("background: transparent; border: none;")
+        hdr = QHBoxLayout(header_bar)
+        hdr.setContentsMargins(0, 0, 0, 0)
         hdr.setSpacing(4)
-        self.title_btn = QPushButton(f"{self.comp_name} — FuncGen", self)
+        self.title_btn = QPushButton(f"{self.comp_name} — FuncGen", header_bar)
         self.title_btn.setFlat(True)
-        self.title_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.title_btn.setToolTip("Drag to move Mini PiP • Click to expand Function Generator")
         self.title_btn.setStyleSheet(
             "QPushButton { background: transparent; border: none; color: #F8FAFC; font-weight: bold; font-size: 10px; text-align: left; padding: 0; }"
             "QPushButton:hover { color: #38BDF8; }"
         )
-        self.title_btn.clicked.connect(lambda: self.expand_requested.emit(self.dialog))
         hdr.addWidget(self.title_btn, 1)
 
-        self.btn_output = QPushButton("OUT ON", self)
+        self.btn_output = QPushButton("OUT ON", header_bar)
         self.btn_output.setObjectName("pip_fg_output")
         self.btn_output.setCheckable(True)
         self.btn_output.setFixedSize(58, 18)
         self.btn_output.clicked.connect(self._on_output_clicked)
         hdr.addWidget(self.btn_output)
 
-        self.btn_expand = QPushButton("⤢", self)
+        self.btn_expand = QPushButton("⤢", header_bar)
         self.btn_expand.setObjectName(f"pip_expand_{self.comp_name}")
         self.btn_expand.setToolTip("Expand full Function Generator panel")
         self.btn_expand.setFixedSize(22, 18)
         self.btn_expand.clicked.connect(lambda: self.expand_requested.emit(self.dialog))
         hdr.addWidget(self.btn_expand)
 
-        self.btn_close = QPushButton("×", self)
+        self.btn_close = QPushButton("×", header_bar)
         self.btn_close.setObjectName(f"pip_close_{self.comp_name}")
         self.btn_close.setToolTip("Close instrument panel")
         self.btn_close.setFixedSize(20, 18)
         self.btn_close.clicked.connect(lambda: self.close_requested.emit(self.dialog))
         hdr.addWidget(self.btn_close)
-        root.addLayout(hdr)
+        root.addWidget(header_bar)
+        self._install_header_drag(header_bar, self.title_btn)
 
         # Clickable dark LCD frame
         self.lcd_frame = _ClickableDisplayFrame(self)
@@ -627,24 +736,74 @@ class MiniFunctionGeneratorCard(QFrame):
 
 
 class FloatingInstrumentTray(QWidget):
-    """Bottom-anchored PiP instrument tray inside `CircuitView.viewport()`.
+    """Viewport-fixed, freely draggable PiP instrument tray parented to `CircuitView`.
 
     Places minimized DSO (`~350x175 px`) and Function Generator (`~290x128 px`)
-    cards cleanly along bottom-left/center while reserving >= 210 px at the
-    bottom-right so the optional `160x110 px` overview minimap never collides.
+    cards cleanly along bottom-left/center by default while reserving >= 210 px
+    at the bottom-right so the optional `160x110 px` overview minimap never
+    collides. Users can drag any card's title bar freely within view bounds,
+    and zooming or panning the schematic never moves or scales the tray.
     """
 
-    def __init__(self, parent_viewport: QWidget) -> None:
-        super().__init__(parent_viewport)
+    def __init__(self, parent_view: QWidget) -> None:
+        super().__init__(parent_view)
         self.setObjectName("floating_instrument_tray")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._cards: dict[str, MiniOscilloscopeCard | MiniFunctionGeneratorCard] = {}
+        self._user_positioned: bool = False
 
         self._layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(10)
         self._layout.setAlignment(Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft)
         self.hide()
+
+    def _bounds_rect(self) -> QRect:
+        parent = self.parentWidget()
+        if parent is None:
+            return QRect(0, 0, 0, 0)
+        vp = parent.viewport() if hasattr(parent, "viewport") else None
+        if vp is not None:
+            return vp.geometry()
+        return parent.rect()
+
+    def move_user_to(self, pos: QPoint) -> None:
+        """Move the tray to user-dragged `pos`, clamped inside parent viewport bounds."""
+        b = self._bounds_rect()
+        min_x = b.left() + 4
+        min_y = b.top() + 4
+        max_x = max(min_x, b.left() + b.width() - self.width() - 4)
+        max_y = max(min_y, b.top() + b.height() - self.height() - 4)
+        cx = max(min_x, min(int(pos.x()), max_x))
+        cy = max(min_y, min(int(pos.y()), max_y))
+        self._user_positioned = True
+        self.move(cx, cy)
+        self.raise_()
+
+    def clamp_to_bounds(self) -> None:
+        """Keep the tray within visible parent viewport bounds without resetting user position."""
+        b = self._bounds_rect()
+        min_x = b.left() + 4
+        min_y = b.top() + 4
+        max_x = max(min_x, b.left() + b.width() - self.width() - 4)
+        max_y = max(min_y, b.top() + b.height() - self.height() - 4)
+        cur = self.pos()
+        cx = max(min_x, min(cur.x(), max_x))
+        cy = max(min_y, min(cur.y(), max_y))
+        if cx != cur.x() or cy != cur.y():
+            self.move(cx, cy)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        event.accept()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        event.accept()
+
+    def wheelEvent(self, event: QWheelEvent) -> None:  # type: ignore[override]
+        event.accept()
 
     def card_count(self) -> int:
         return len(self._cards)
@@ -718,6 +877,8 @@ class FloatingInstrumentTray(QWidget):
         self._layout.removeWidget(card)
         card.hide()
         card.deleteLater()
+        if not self._cards:
+            self._user_positioned = False
         self.reposition()
         return True
 
@@ -727,21 +888,21 @@ class FloatingInstrumentTray(QWidget):
             self._layout.removeWidget(card)
             card.hide()
             card.deleteLater()
+        self._user_positioned = False
         self.hide()
 
     def reposition(self) -> None:
-        """Anchor tray cleanly in bottom-left/center leaving >=210 px free at bottom-right."""
+        """Anchor tray cleanly at bottom-left by default, or clamp user-dragged position inside view."""
         if not self._cards:
             self.hide()
             return
-        parent = self.parentWidget()
-        if parent is None:
+        b = self._bounds_rect()
+        if b.width() <= 0 or b.height() <= 0:
             return
-        vp = parent.rect()
-        # Decide row vs stacked column so cards stay inside [14, vp.width() - 215]
+        # Decide row vs stacked column so cards stay inside [14, b.width() - 215]
         cards = list(self._cards.values())
         row_w = sum(c.width() for c in cards) + max(0, len(cards) - 1) * self._layout.spacing()
-        max_avail_w = max(350, vp.width() - _MINIMAP_RESERVE_RIGHT_PX - 14)
+        max_avail_w = max(350, b.width() - _MINIMAP_RESERVE_RIGHT_PX - 14)
 
         if row_w <= max_avail_w:
             self._layout.setDirection(QBoxLayout.Direction.LeftToRight)
@@ -753,11 +914,14 @@ class FloatingInstrumentTray(QWidget):
             tray_h = sum(c.height() for c in cards) + max(0, len(cards) - 1) * self._layout.spacing()
 
         self.setFixedSize(tray_w, tray_h)
-        # Center subtly within available left/center zone without ever crossing into right 215px reserve
-        usable_zone_w = max(tray_w, vp.width() - _MINIMAP_RESERVE_RIGHT_PX - 14)
-        x = max(14, 14 + (usable_zone_w - tray_w) // 3)
-        x = min(x, max(14, vp.width() - _MINIMAP_RESERVE_RIGHT_PX - tray_w))
-        y = max(12, vp.height() - tray_h - 14)
-        self.move(x, y)
+        if self._user_positioned:
+            self.clamp_to_bounds()
+        else:
+            # Center subtly within available left/center zone without ever crossing into right 215px reserve
+            usable_zone_w = max(tray_w, b.width() - _MINIMAP_RESERVE_RIGHT_PX - 14)
+            x = max(14, 14 + (usable_zone_w - tray_w) // 3)
+            x = min(x, max(14, b.width() - _MINIMAP_RESERVE_RIGHT_PX - tray_w))
+            y = max(12, b.height() - tray_h - 14)
+            self.move(b.left() + x, b.top() + y)
         self.show()
         self.raise_()

@@ -204,7 +204,9 @@ class SymbolLibrary:
             world_scale = math.hypot(wt.m11(), wt.m12())
             dev = painter.device()
             dev_dpr = float(dev.devicePixelRatioF()) if dev is not None else 1.0
-            if 0.25 <= world_scale <= 2.5:
+            if not math.isfinite(dev_dpr) or dev_dpr <= 0.0:
+                dev_dpr = 1.0
+            if math.isfinite(world_scale) and 0.15 <= world_scale <= 2.5:
                 px_scale = 2 if (world_scale * dev_dpr) <= 1.5 else 3
                 iw = max(1, int(round(w_px)))
                 ih = max(1, int(round(h_px)))
@@ -217,12 +219,14 @@ class SymbolLibrary:
                     pm.setDevicePixelRatio(float(px_scale))
                     pm.fill(Qt.GlobalColor.transparent)
                     pm_p = QPainter(pm)
-                    pm_p.setRenderHints(
-                        QPainter.RenderHint.Antialiasing
-                        | QPainter.RenderHint.SmoothPixmapTransform
-                    )
-                    svg_renderer.render(pm_p, QRectF(0.0, 0.0, float(iw), float(ih)))
-                    pm_p.end()
+                    try:
+                        pm_p.setRenderHints(
+                            QPainter.RenderHint.Antialiasing
+                            | QPainter.RenderHint.SmoothPixmapTransform
+                        )
+                        svg_renderer.render(pm_p, QRectF(0.0, 0.0, float(iw), float(ih)))
+                    finally:
+                        pm_p.end()
                     self._svg_pixmap_cache[pm_key] = pm
                 painter.drawPixmap(target_rect.topLeft(), pm)
             else:
