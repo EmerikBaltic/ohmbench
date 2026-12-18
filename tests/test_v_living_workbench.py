@@ -714,3 +714,192 @@ def test_v6_toolbar_buttons_never_elide_text(
         win.circuit_scene.undo_stack.setClean()
         win.close()
         _pump(qapp, 4)
+
+
+def test_v7_quick_add_bar_is_layout_pinned_and_never_drifts(
+    qapp: QApplication, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V7: Quick add bar is pinned in MainWindow's central QVBoxLayout above CircuitView and never drifts."""
+    monkeypatch.setenv("OHMBENCH_USER_DATA_DIR", str(tmp_path / "user_data"))
+
+    win = MainWindow(initial_theme=ThemeMode.DARK)
+    try:
+        win.resize(1024, 768)
+        win.show()
+        _pump(qapp, 6)
+
+        assert win.quick_add_bar.parent() is win.central_host
+        assert win.circuit_view.quick_strip is win.quick_add_bar
+        assert win.circuit_view.quick_place_strip is win.quick_add_bar
+
+        def _check_pinned(tag: str) -> None:
+            _pump(qapp, 4)
+            bar_geo = win.quick_add_bar.geometry()
+            view_geo = win.circuit_view.geometry()
+            assert bar_geo.x() == 0, f"{tag}: x drifted to {bar_geo.x()}"
+            assert bar_geo.y() == 0, f"{tag}: y drifted to {bar_geo.y()}"
+            assert bar_geo.width() == win.central_host.width(), (
+                f"{tag}: width {bar_geo.width()} != central_host {win.central_host.width()}"
+            )
+            assert bar_geo.bottom() + 1 == view_geo.top(), (
+                f"{tag}: gap/overlap bar.bottom={bar_geo.bottom()} view.top={view_geo.top()}"
+            )
+
+        _check_pinned("initial_1024x768")
+
+        for w, h in ((1600, 900), (1280, 800), (1024, 768)):
+            win.resize(w, h)
+            _check_pinned(f"resize_{w}x{h}")
+
+        win.circuit_view.scale(1.5, 1.5)
+        win.circuit_view.centerOn(240.0, -180.0)
+        _check_pinned("after_zoom_pan")
+
+        win.palette_dock.setVisible(False)
+        _check_pinned("palette_hidden")
+        win.info_dock.setVisible(False)
+        _check_pinned("both_docks_hidden")
+        win.palette_dock.setVisible(True)
+        win.info_dock.setVisible(True)
+        _check_pinned("docks_restored")
+
+        win.apply_theme(ThemeMode.LIGHT)
+        _check_pinned("classic_light_theme")
+    finally:
+        win.stop_simulation(wait=True)
+        win.circuit_scene.undo_stack.setClean()
+        win.close()
+        _pump(qapp, 4)
+
+
+def test_v7_dso_all_themes_readable_contrast(
+    qapp: QApplication, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V7: DSO-1062D tokens & live dialog sync meet WCAG AA >= 4.5:1 contrast across ALL registered themes."""
+    from circuitsim.app.dso_panel import get_dso_theme_tokens, wcag_contrast_ratio
+    from circuitsim.app.themes import THEME_ORDER
+
+    monkeypatch.setenv("OHMBENCH_USER_DATA_DIR", str(tmp_path / "user_data"))
+
+    pairs = [
+        ("label_fg", "card_bg"),
+        ("card_title", "card_bg"),
+        ("readout_fg", "card_bg"),
+        ("btn_fg", "btn_bg"),
+        ("bnc_chip_fg", "bnc_chip_bg"),
+        ("status_fg", "status_bg"),
+        ("header_fg", "header_bg"),
+        ("ch1_fg", "ch1_bg"),
+        ("ch2_fg", "ch2_bg"),
+        ("math_fg", "math_bg"),
+        ("auto_fg", "auto_bg"),
+        ("run_fg", "run_bg"),
+        ("stop_fg", "stop_bg"),
+    ]
+
+    win = MainWindow(initial_theme=ThemeMode.DARK)
+    dlg = None
+    try:
+        win.resize(1280, 800)
+        win.show()
+        _pump(qapp, 4)
+        osc = win.circuit_scene.place_new_component("oscilloscope", QPointF(160.0, 120.0))
+        assert osc is not None
+        win.open_dso_dialog_for_item(osc)
+        _pump(qapp, 4)
+        dlg = win._dso_dialogs.get(osc.component.name)
+        assert dlg is not None and dlg.isVisible()
+
+        for mode in THEME_ORDER:
+            tok = get_dso_theme_tokens(mode)
+            for fg_k, bg_k in pairs:
+                ratio = wcag_contrast_ratio(tok[fg_k], tok[bg_k])
+                assert ratio >= 4.5, (
+                    f"{mode.value} pair {fg_k}({tok[fg_k]})/{bg_k}({tok[bg_k]}) "
+                    f"contrast={ratio:.2f} < 4.5"
+                )
+            win.apply_theme(mode)
+            _pump(qapp, 4)
+            img = dlg.grab().toImage()
+            assert not img.isNull() and img.width() > 200 and img.height() > 200
+    finally:
+        if dlg is not None:
+            dlg.close()
+        win.stop_simulation(wait=True)
+        win.circuit_scene.undo_stack.setClean()
+        win.close()
+        _pump(qapp, 4)
+
+
+def test_v7_toolbar_pause_speed_junction_calculator_no_elision_and_collapsed_shortcuts_compact(
+    qapp: QApplication, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V7: Transport/utility/action labels never elide and collapsed Shortcuts card stays compact."""
+    from PySide6.QtGui import QFont
+    from PySide6.QtWidgets import QToolButton
+
+    monkeypatch.setenv("OHMBENCH_USER_DATA_DIR", str(tmp_path / "user_data"))
+
+    win = MainWindow(initial_theme=ThemeMode.DARK)
+    try:
+        for w, h in ((1024, 768), (1280, 800)):
+            win.resize(w, h)
+            win.show()
+            _pump(qapp, 6)
+
+            ext_btn = win.main_tb.findChild(QToolButton, "qt_toolbar_ext_button")
+            assert not (ext_btn is not None and ext_btn.isVisible()), (
+                f"Toolbar overflowed into >> at {w}x{h}"
+            )
+
+            transport_targets = [
+                ("Run", win.btn_run),
+                ("Pause", win.btn_pause),
+                ("Stop", win.btn_stop),
+            ]
+            for label, widget in transport_targets:
+                assert widget is not None and widget.isVisible(), f"{label} hidden at {w}x{h}"
+                bold_font = QFont(widget.font())
+                bold_font.setBold(True)
+                from PySide6.QtGui import QFontMetrics
+
+                text_w = QFontMetrics(bold_font).horizontalAdvance(label)
+                assert widget.width() >= text_w + 16, (
+                    f"{label} elided at {w}x{h}: width={widget.width()}px < bold_text={text_w}px+16"
+                )
+
+            other_targets = [
+                ("Speed", win._speed_lbl),
+                ("Junction", win.main_tb.widgetForAction(win.act_junction)),
+                ("Rotate", win.main_tb.widgetForAction(win.act_rotate)),
+                ("Delete", win.main_tb.widgetForAction(win.act_delete)),
+                ("Probe", win._util_buttons[0]),
+                ("Calculator", win._util_buttons[1]),
+                ("Graph", win._util_buttons[2]),
+            ]
+            for label, widget in other_targets:
+                assert widget is not None and widget.isVisible(), f"{label} hidden at {w}x{h}"
+                text_w = widget.fontMetrics().horizontalAdvance(label)
+                assert widget.width() >= text_w + 4, (
+                    f"{label} elided at {w}x{h}: width={widget.width()}px < text={text_w}px+4"
+                )
+
+            assert win.speed_combo.width() >= 128
+            assert win._speed_lbl.geometry().right() < win.speed_combo.geometry().left()
+
+        insp = win.inspector_widget
+        insp.show_overview()
+        if insp.btn_shortcuts_toggle.isChecked():
+            insp.btn_shortcuts_toggle.setChecked(False)
+        _pump(qapp, 6)
+        assert insp.shortcuts_frame.height() <= 60, (
+            f"Collapsed Shortcuts card too tall: {insp.shortcuts_frame.height()}px"
+        )
+        assert insp.sec_view.y() < 520, (
+            f"View card pushed down too far: y={insp.sec_view.y()}px"
+        )
+    finally:
+        win.stop_simulation(wait=True)
+        win.circuit_scene.undo_stack.setClean()
+        win.close()
+        _pump(qapp, 4)

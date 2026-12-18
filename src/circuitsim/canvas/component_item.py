@@ -296,6 +296,20 @@ def rect_intersects_segment(
     return True
 
 
+_LABEL_FONT_CACHE: dict[bool, QFont] = {}
+
+
+def _get_label_font(bold: bool) -> QFont:
+    """Return cached Segoe UI 8pt regular/bold font for canvas label & value painting."""
+    key = bool(bold)
+    f = _LABEL_FONT_CACHE.get(key)
+    if f is None:
+        f = QFont("Segoe UI", 8)
+        f.setBold(key)
+        _LABEL_FONT_CACHE[key] = f
+    return f
+
+
 class ComponentItem(QGraphicsObject):
     """Visual schematic item representing an electrical component on the canvas.
 
@@ -358,6 +372,13 @@ class ComponentItem(QGraphicsObject):
         self._cached_bounds_key: tuple[object, ...] | None = None
         self._cached_bounding_rect: QRectF | None = None
         self._bounding_rect_recompute_count: int = 0
+        self._plate_cache_key: tuple[object, ...] | None = None
+        self._plate_cache_val: tuple[QRectF | None, bool, QRectF | None, bool] = (
+            None,
+            True,
+            None,
+            True,
+        )
 
         # Switch lever animation state
         self._lever_angle_deg: float = (
@@ -2251,44 +2272,75 @@ class ComponentItem(QGraphicsObject):
             painter.save()
             lbl_rect, val_rect, text_align = self._upright_label_and_value_rects()
 
-            font = QFont("Segoe UI", 8)
-            font.setBold(True)
-            painter.setFont(font)
-            fm = painter.fontMetrics()
-
-            # Background plate for name label so non-wire areas remain legible without cutting wires
+            lbl_font = _get_label_font(True)
             lbl_text = (
                 ""
                 if isinstance(self.component, (NetLabel, ChipPin))
                 else (self.component.label or "")
             )
-            if lbl_text.strip():
-                lbl_box = fm.boundingRect(lbl_rect.toRect(), int(text_align), lbl_text)
-                lbl_plate = QRectF(lbl_box).adjusted(-2.0, -1.0, 2.0, 1.0)
-                if not self._plate_intersects_scene_wire(lbl_plate):
-                    painter.fillRect(lbl_plate, QColor(palette.canvas_bg))
-                painter.setPen(QColor(palette.label_text))
-                painter.drawText(lbl_rect, text_align, lbl_text)
+            has_lbl = bool(lbl_text.strip())
 
-            if (
+            show_val = bool(
                 self.component.show_value
-                and self.component.component_type not in ("ground", "net_label", "chip_pin", "custom_chip")
-            ):
-                font.setBold(isinstance(self.component, (Voltmeter, Ammeter)))
-                painter.setFont(font)
-                fm_val = painter.fontMetrics()
+                and self.component.component_type
+                not in ("ground", "net_label", "chip_pin", "custom_chip")
+            )
+            val_text = ""
+            if show_val:
                 val_text = (
                     self.live_display_value
                     if self.live_display_value is not None
                     else format_component_value_summary(self.component)
-                )
-                if val_text and val_text.strip():
-                    # Background plate for value readout; omitted if a wire passes through so wire stays visible
+                ) or ""
+            has_val = bool(val_text.strip())
+            val_is_bold = isinstance(self.component, (Voltmeter, Ammeter))
+
+            sc = self.scene()
+            topo_rev = getattr(sc, "_wire_topology_rev", -1) if sc is not None else -1
+            p_key = (
+                round(self.pos().x(), 2),
+                round(self.pos().y(), 2),
+                self.rotation_deg,
+                self.flipped_h,
+                lbl_text if has_lbl else None,
+                val_text if has_val else None,
+                int(text_align),
+                val_is_bold,
+                topo_rev,
+            )
+            if self._plate_cache_key == p_key:
+                lbl_plate, lbl_blocked, val_plate, val_blocked = self._plate_cache_val
+            else:
+                lbl_plate = None
+                lbl_blocked = True
+                if has_lbl:
+                    fm_lbl = QFontMetrics(lbl_font)
+                    lbl_box = fm_lbl.boundingRect(lbl_rect.toRect(), int(text_align), lbl_text)
+                    lbl_plate = QRectF(lbl_box).adjusted(-2.0, -1.0, 2.0, 1.0)
+                    lbl_blocked = self._plate_intersects_scene_wire(lbl_plate)
+                val_plate = None
+                val_blocked = True
+                if has_val:
+                    fm_val = QFontMetrics(_get_label_font(val_is_bold))
                     val_box = fm_val.boundingRect(val_rect.toRect(), int(text_align), val_text)
                     val_plate = QRectF(val_box).adjusted(-3.0, -1.0, 3.0, 1.0)
-                    if not self._plate_intersects_scene_wire(val_plate):
-                        painter.fillRect(val_plate, QColor(palette.canvas_bg))
-                    painter.drawText(val_rect, text_align, val_text)
+                    val_blocked = self._plate_intersects_scene_wire(val_plate)
+                self._plate_cache_key = p_key
+                self._plate_cache_val = (lbl_plate, lbl_blocked, val_plate, val_blocked)
+
+            if has_lbl:
+                painter.setFont(lbl_font)
+                if lbl_plate is not None and not lbl_blocked:
+                    painter.fillRect(lbl_plate, QColor(palette.canvas_bg))
+                painter.setPen(QColor(palette.label_text))
+                painter.drawText(lbl_rect, text_align, lbl_text)
+
+            if has_val:
+                painter.setFont(_get_label_font(val_is_bold))
+                if val_plate is not None and not val_blocked:
+                    painter.fillRect(val_plate, QColor(palette.canvas_bg))
+                painter.setPen(QColor(palette.label_text))
+                painter.drawText(val_rect, text_align, val_text)
 
             # Over-bright, over-current, stress/smoke overload, or problem badge in upright coordinates
             is_over_bulb = (

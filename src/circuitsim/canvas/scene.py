@@ -249,6 +249,8 @@ class CircuitScene(QGraphicsScene):
         self._overlay_conn_key: tuple[object, ...] | None = None
         self._overlay_conn_res: ConnectivityResult | None = None
         self._grid_tile_cache: dict[tuple[object, ...], QPixmap] = {}
+        self._grid_brush_cache: dict[int, QBrush] = {}
+        self._wire_topology_rev: int = 0
 
         self.setSceneRect(-2000.0, -2000.0, 4000.0, 4000.0)
         self.selectionChanged.connect(self._on_selection_changed)
@@ -731,6 +733,7 @@ class CircuitScene(QGraphicsScene):
 
     def refresh_connectivity_visuals(self) -> None:
         """Recompute active junction dots (T-junctions + explicit junctions) and repaint."""
+        self._wire_topology_rev = getattr(self, "_wire_topology_rev", 0) + 1
         res = self.extract_connectivity_result()
         self._active_junction_dots = res.junction_dots
         unconn_set = set(res.unconnected_components)
@@ -5001,7 +5004,8 @@ class CircuitScene(QGraphicsScene):
     # Background Grid & Foreground Junction / Terminal Highlight Drawing
     # ------------------------------------------------------------------
 
-    def _get_cached_grid_tile(self, palette, scale: float) -> QPixmap:
+    def _get_cached_grid_tile(self, palette, scale: float, dpr: int = 1) -> QPixmap:
+        dpr = max(1, min(3, int(dpr)))
         grid_style = palette.grid_style
         if grid_style == "ltspice_dots":
             dots_vis = scale >= 0.45
@@ -5009,6 +5013,7 @@ class CircuitScene(QGraphicsScene):
                 palette.mode.value,
                 "ltspice_dots",
                 dots_vis,
+                dpr,
                 palette.canvas_bg,
                 palette.grid_minor,
                 palette.grid_major,
@@ -5017,7 +5022,6 @@ class CircuitScene(QGraphicsScene):
             if pm is None:
                 if len(self._grid_tile_cache) >= 24:
                     self._grid_tile_cache.clear()
-                dpr = 2
                 tile_sz = GRID_PITCH_PX * 5
                 pm = QPixmap(tile_sz * dpr, tile_sz * dpr)
                 pm.setDevicePixelRatio(float(dpr))
@@ -5054,6 +5058,7 @@ class CircuitScene(QGraphicsScene):
             palette.mode.value,
             "grid",
             bucket,
+            dpr,
             palette.canvas_bg,
             palette.grid_minor,
             palette.grid_major,
@@ -5062,7 +5067,6 @@ class CircuitScene(QGraphicsScene):
         if pm is None:
             if len(self._grid_tile_cache) >= 24:
                 self._grid_tile_cache.clear()
-            dpr = 2
             tile_sz = GRID_PITCH_PX * 5
             pm = QPixmap(tile_sz * dpr, tile_sz * dpr)
             pm.setDevicePixelRatio(float(dpr))
@@ -5111,8 +5115,18 @@ class CircuitScene(QGraphicsScene):
 
         painter.save()
         if not is_export:
-            tile = self._get_cached_grid_tile(palette, scale)
-            painter.fillRect(rect, QBrush(tile))
+            dev = painter.device()
+            dpr = max(1, int(round(dev.devicePixelRatioF()))) if dev is not None else 1
+            tile = self._get_cached_grid_tile(palette, scale, dpr=dpr)
+            tile_id = id(tile)
+            brush = self._grid_brush_cache.get(tile_id)
+            if brush is None:
+                if len(self._grid_brush_cache) >= 24:
+                    self._grid_brush_cache.clear()
+                brush = QBrush(tile)
+                self._grid_brush_cache[tile_id] = brush
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+            painter.fillRect(rect, brush)
         else:
             painter.fillRect(
                 rect,

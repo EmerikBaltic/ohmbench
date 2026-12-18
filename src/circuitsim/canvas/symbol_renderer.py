@@ -59,6 +59,7 @@ class SymbolLibrary:
             symbols_dir, include_extensions=True
         )
         self._svg_cache: dict[tuple[str, str, str], QSvgRenderer | None] = {}
+        self._svg_pixmap_cache: dict[tuple[int, int, int, int], QPixmap] = {}
         self.warnings: list[str] = []
         self._seen_warnings: set[str] = set()
 
@@ -199,7 +200,33 @@ class SymbolLibrary:
                     box_w = 32.0 if inverting else 36.0
                     painter.drawRect(QRectF(-18.0, -28.0, box_w, 56.0))
                 painter.restore()
-            svg_renderer.render(painter, target_rect)
+            wt = painter.worldTransform()
+            world_scale = math.hypot(wt.m11(), wt.m12())
+            dev = painter.device()
+            dev_dpr = float(dev.devicePixelRatioF()) if dev is not None else 1.0
+            if 0.25 <= world_scale <= 2.5:
+                px_scale = 2 if (world_scale * dev_dpr) <= 1.5 else 3
+                iw = max(1, int(round(w_px)))
+                ih = max(1, int(round(h_px)))
+                pm_key = (id(svg_renderer), iw, ih, px_scale)
+                pm = self._svg_pixmap_cache.get(pm_key)
+                if pm is None:
+                    if len(self._svg_pixmap_cache) >= 256:
+                        self._svg_pixmap_cache.clear()
+                    pm = QPixmap(iw * px_scale, ih * px_scale)
+                    pm.setDevicePixelRatio(float(px_scale))
+                    pm.fill(Qt.GlobalColor.transparent)
+                    pm_p = QPainter(pm)
+                    pm_p.setRenderHints(
+                        QPainter.RenderHint.Antialiasing
+                        | QPainter.RenderHint.SmoothPixmapTransform
+                    )
+                    svg_renderer.render(pm_p, QRectF(0.0, 0.0, float(iw), float(ih)))
+                    pm_p.end()
+                    self._svg_pixmap_cache[pm_key] = pm
+                painter.drawPixmap(target_rect.topLeft(), pm)
+            else:
+                svg_renderer.render(painter, target_rect)
             used_svg = True
         elif component_id == "custom_macro":
             painter.save()

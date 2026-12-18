@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from circuitsim.app.themes import ThemeMode, get_theme_palette, resolve_theme_mode
 from circuitsim.components.oscilloscope import Oscilloscope
 from circuitsim.dialogs.value_parser import format_engineering_value
 from circuitsim.engine.netlist import Circuit
@@ -855,19 +856,29 @@ class _DSOScreenWidget(QWidget):
             painter.drawText(box.adjusted(4.0, 2.0, -4.0, -2.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, txt)
 
     def _paint_softkey_menu(self, painter: QPainter, plot: QRectF, w: float) -> None:
-        menu_w = min(126.0, max(84.0, plot.width() * 0.24))
+        menu_w = min(132.0, max(90.0, plot.width() * 0.24))
         menu_x = plot.right() - menu_w
         menu_rect = QRectF(menu_x, plot.top(), menu_w, plot.height())
-        painter.fillRect(menu_rect, QColor(30, 58, 138, 195))
-        painter.setPen(QPen(QColor("#60A5FA"), 1.2))
+
+        accent_map = {
+            "CH1": ("#FACC15", "#111827"),
+            "CH2": ("#22D3EE", "#0B1220"),
+            "MATH": ("#F472B6", "#111827"),
+        }
+        accent_hex, hdr_fg_hex = accent_map.get(self.active_menu, ("#38BDF8", "#0B1220"))
+        accent_col = QColor(accent_hex)
+
+        painter.save()
+        painter.fillRect(menu_rect, QColor(14, 19, 29, 226))
+        painter.setPen(QPen(QColor("#334155"), 1.0))
         painter.drawRect(menu_rect)
 
         hdr = QRectF(menu_x, plot.top(), menu_w, 22.0)
-        painter.fillRect(hdr, QColor("#2563EB"))
+        painter.fillRect(hdr, accent_col)
         f_hdr = QFont("Segoe UI", 8)
         f_hdr.setBold(True)
         painter.setFont(f_hdr)
-        painter.setPen(QColor("#FFFFFF"))
+        painter.setPen(QColor(hdr_fg_hex))
         painter.drawText(hdr, Qt.AlignmentFlag.AlignCenter, self.active_menu_title)
 
         row_h = (menu_rect.height() - 22.0) / 7.0
@@ -876,16 +887,197 @@ class _DSOScreenWidget(QWidget):
         f_val.setBold(True)
         for idx in range(7):
             ry = menu_rect.top() + 22.0 + idx * row_h
-            cell = QRectF(menu_x + 2.0, ry + 1.0, menu_w - 4.0, row_h - 2.0)
-            painter.fillRect(cell, QColor(15, 23, 42, 160 if idx < len(self.menu_rows) else 65))
-            if idx < len(self.menu_rows):
+            cell = QRectF(menu_x + 3.0, ry + 1.5, menu_w - 6.0, row_h - 3.0)
+            is_active_row = idx < len(self.menu_rows)
+            bg_c = QColor(29, 39, 56, 238) if (is_active_row and idx % 2 == 0) else (
+                QColor(22, 29, 41, 235) if is_active_row else QColor(18, 24, 34, 130)
+            )
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(bg_c)
+            painter.drawRoundedRect(cell, 3.0, 3.0)
+            if is_active_row:
+                bar = QRectF(cell.left(), cell.top() + 1.5, 3.0, max(4.0, cell.height() - 3.0))
+                painter.fillRect(bar, accent_col)
                 opt_name, opt_val = self.menu_rows[idx]
                 painter.setFont(f_lbl)
-                painter.setPen(QColor("#93C5FD"))
-                painter.drawText(cell.adjusted(4.0, 2.0, -4.0, -cell.height() * 0.45), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"F{idx} {opt_name}")
+                painter.setPen(QColor("#94A3B8"))
+                painter.drawText(
+                    cell.adjusted(7.0, 2.0, -4.0, -cell.height() * 0.44),
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                    f"F{idx} {opt_name}",
+                )
                 painter.setFont(f_val)
-                painter.setPen(QColor("#FFFFFF"))
-                painter.drawText(cell.adjusted(4.0, cell.height() * 0.42, -4.0, -2.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, opt_val)
+                painter.setPen(QColor("#F8FAFC"))
+                painter.drawText(
+                    cell.adjusted(7.0, cell.height() * 0.40, -4.0, -2.0),
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                    opt_val,
+                )
+        painter.restore()
+
+
+def _hex_to_srgb(hex_color: str) -> tuple[float, float, float]:
+    c = QColor(hex_color)
+    return (c.redF(), c.greenF(), c.blueF())
+
+
+def _relative_luminance(hex_color: str) -> float:
+    def _chan(u: float) -> float:
+        return u / 12.92 if u <= 0.03928 else ((u + 0.055) / 1.055) ** 2.4
+
+    r, g, b = _hex_to_srgb(hex_color)
+    return 0.2126 * _chan(r) + 0.7152 * _chan(g) + 0.0722 * _chan(b)
+
+
+def wcag_contrast_ratio(fg_hex: str, bg_hex: str) -> float:
+    """Return WCAG 2.1 contrast ratio (>= 4.5 for normal text, >= 3.0 for large/bold)."""
+    l1 = _relative_luminance(fg_hex)
+    l2 = _relative_luminance(bg_hex)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def get_dso_theme_tokens(theme: ThemeMode | str) -> dict[str, str]:
+    """Return high-contrast DSO-1062D front-panel color tokens derived from `ThemePalette`."""
+    resolved = resolve_theme_mode(theme)
+    pal = get_theme_palette(resolved)
+    if pal.is_dark:
+        return {
+            "is_dark": "1",
+            "bezel_bg": "#141923",
+            "card_bg": "#1B2230",
+            "card_border": "#2E3A4F",
+            "card_title": "#CBD5E1",
+            "label_fg": "#E2E8F0",
+            "readout_fg": "#F8FAFC",
+            "btn_bg": "#232D3F",
+            "btn_hover": "#2E3B52",
+            "btn_pressed": "#384763",
+            "btn_border": "#3B4961",
+            "btn_fg": "#F1F5F9",
+            "header_bg": "#0B1120",
+            "header_border": "#1E293B",
+            "header_fg": "#F8FAFC",
+            "badge_fg": "#38BDF8",
+            "bnc_bar_bg": "#18202E",
+            "bnc_bar_border": "#2E3A4F",
+            "bnc_chip_bg": "#0F172A",
+            "bnc_chip_fg": "#F1F5F9",
+            "status_bg": "#0F172A",
+            "status_border": "#334155",
+            "status_fg": "#E2E8F0",
+            "pip_bg": "#1E293B",
+            "pip_fg": "#38BDF8",
+            "pip_border": "#38BDF8",
+            "ch1_bg": "#FACC15",
+            "ch1_fg": "#111827",
+            "ch2_bg": "#22D3EE",
+            "ch2_fg": "#0B1220",
+            "math_bg": "#F472B6",
+            "math_fg": "#111827",
+            "auto_bg": "#FACC15",
+            "auto_fg": "#111827",
+            "run_bg": "#15803D",
+            "run_fg": "#FFFFFF",
+            "stop_bg": "#DC2626",
+            "stop_fg": "#FFFFFF",
+        }
+    return {
+        "is_dark": "0",
+        "bezel_bg": "#EDF1F7",
+        "card_bg": "#FFFFFF",
+        "card_border": "#CBD5E1",
+        "card_title": "#1E293B",
+        "label_fg": "#0F172A",
+        "readout_fg": "#0F172A",
+        "btn_bg": "#F8FAFC",
+        "btn_hover": "#E2E8F0",
+        "btn_pressed": "#CBD5E1",
+        "btn_border": "#94A3B8",
+        "btn_fg": "#0F172A",
+        "header_bg": "#0F172A",
+        "header_border": "#1E293B",
+        "header_fg": "#F8FAFC",
+        "badge_fg": "#38BDF8",
+        "bnc_bar_bg": "#E2E8F0",
+        "bnc_bar_border": "#CBD5E1",
+        "bnc_chip_bg": "#FFFFFF",
+        "bnc_chip_fg": "#0F172A",
+        "status_bg": "#FFFFFF",
+        "status_border": "#94A3B8",
+        "status_fg": "#0F172A",
+        "pip_bg": "#1E293B",
+        "pip_fg": "#38BDF8",
+        "pip_border": "#0284C7",
+        "ch1_bg": "#FACC15",
+        "ch1_fg": "#111827",
+        "ch2_bg": "#22D3EE",
+        "ch2_fg": "#0B1220",
+        "math_bg": "#F472B6",
+        "math_fg": "#111827",
+        "auto_bg": "#FACC15",
+        "auto_fg": "#111827",
+        "run_bg": "#15803D",
+        "run_fg": "#FFFFFF",
+        "stop_bg": "#DC2626",
+        "stop_fg": "#FFFFFF",
+    }
+
+
+class _ModernRotaryKnob(QDial):
+    """Crisp custom-painted benchtop rotary encoder preserving `QDial` interaction."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._dark_mode: bool = True
+
+    def set_dark_mode(self, dark: bool) -> None:
+        if self._dark_mode != bool(dark):
+            self._dark_mode = bool(dark)
+            self.update()
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        _ = event
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = float(self.width()), float(self.height())
+        side = max(12.0, min(w, h))
+        cx, cy = w * 0.5, h * 0.5
+        r_outer = side * 0.45
+        r_cap = side * 0.34
+
+        tick_col = QColor("#475569") if self._dark_mode else QColor("#94A3B8")
+        ring_col = QColor("#334155") if self._dark_mode else QColor("#94A3B8")
+        cap_col = QColor("#253044") if self._dark_mode else QColor("#E2E8F0")
+        cap_inner = QColor("#1A2232") if self._dark_mode else QColor("#F8FAFC")
+        notch_col = QColor("#38BDF8") if self._dark_mode else QColor("#1D4ED8")
+
+        p.setPen(QPen(tick_col, 1.3))
+        if self.notchesVisible():
+            for i in range(9):
+                ang = math.radians(135.0 + (270.0 * i / 8.0))
+                p.drawLine(
+                    QPointF(cx + math.cos(ang) * (r_outer - 2.0), cy + math.sin(ang) * (r_outer - 2.0)),
+                    QPointF(cx + math.cos(ang) * r_outer, cy + math.sin(ang) * r_outer),
+                )
+
+        p.setPen(QPen(ring_col, 1.4))
+        p.setBrush(cap_col)
+        p.drawEllipse(QPointF(cx, cy), r_cap, r_cap)
+
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(cap_inner)
+        p.drawEllipse(QPointF(cx, cy), r_cap * 0.72, r_cap * 0.72)
+
+        span = max(1, self.maximum() - self.minimum())
+        frac = (self.value() - self.minimum()) / float(span)
+        ang = math.radians(360.0 * frac if self.wrapping() else (135.0 + 270.0 * frac))
+        p.setPen(QPen(notch_col, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawLine(
+            QPointF(cx + math.cos(ang) * (r_cap * 0.25), cy + math.sin(ang) * (r_cap * 0.25)),
+            QPointF(cx + math.cos(ang) * (r_cap * 0.85), cy + math.sin(ang) * (r_cap * 0.85)),
+        )
+        p.end()
 
 
 class DSOOscilloscopeDialog(QDialog):
@@ -906,9 +1098,13 @@ class DSOOscilloscopeDialog(QDialog):
         is_simulation_running_provider: Callable[[], bool] | None = None,
         engine_mode_provider: Callable[[], str] | None = None,
         closed_callback: Callable[[DSOOscilloscopeDialog], None] | None = None,
+        theme: ThemeMode | str = ThemeMode.DARK,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        self._theme: ThemeMode = resolve_theme_mode(theme)
+        self._dso_tokens: dict[str, str] = get_dso_theme_tokens(self._theme)
+        self._rotary_knobs: list[_ModernRotaryKnob] = []
         if isinstance(osc_item_or_model, Oscilloscope):
             self.osc_item = None
             self.osc_component: Oscilloscope = osc_item_or_model
@@ -1107,62 +1303,24 @@ class DSOOscilloscopeDialog(QDialog):
         super().closeEvent(event)
 
     def _build_ui(self) -> None:
-        self.setStyleSheet(
-            """
-            QDialog { background-color: #D8DCE3; color: #0F172A; font-family: "Segoe UI"; }
-            QGroupBox {
-                background-color: #E5E7EB;
-                border: 1px solid #94A3B8;
-                border-radius: 5px;
-                margin-top: 10px;
-                padding-top: 4px;
-                font-weight: bold;
-                font-size: 10px;
-                color: #1E293B;
-            }
-            QGroupBox::title {
-                subcontrol-origin: margin;
-                left: 8px;
-                padding: 0 4px;
-            }
-            QPushButton {
-                background-color: #F1F5F9;
-                color: #0F172A;
-                border: 1px solid #94A3B8;
-                border-radius: 3px;
-                padding: 3px 6px;
-                font-size: 10px;
-                font-weight: 600;
-            }
-            QPushButton:hover { background-color: #E2E8F0; }
-            QPushButton:pressed { background-color: #CBD5E1; }
-            QDial { background-color: #CBD5E1; }
-            """
-        )
-
         root = QVBoxLayout(self)
         root.setContentsMargins(10, 8, 10, 8)
         root.setSpacing(6)
 
         # Top dark nameplate banner
         header = QFrame(self)
-        header.setStyleSheet("QFrame { background-color: #0F172A; border-radius: 4px; }")
+        self._header_frame = header
         h_lay = QHBoxLayout(header)
         h_lay.setContentsMargins(10, 5, 10, 5)
         name_lbl = QLabel(f"OHMBENCH DSO-1062D  |  {self.osc_component.name}  —  2 CHANNEL DIGITAL STORAGE OSCILLOSCOPE")
-        name_lbl.setStyleSheet("color: #F8FAFC; font-weight: bold; font-size: 11px;")
+        self._header_title_lbl = name_lbl
         h_lay.addWidget(name_lbl)
         h_lay.addStretch(1)
         self.status_badge = QLabel("60MHz  1GSa/s")
-        self.status_badge.setStyleSheet("color: #38BDF8; font-weight: bold; font-size: 10px;")
         h_lay.addWidget(self.status_badge)
         self.btn_pip_minimize = QPushButton("⤓ Mini (PiP)", self)
         self.btn_pip_minimize.setObjectName("dso_btn_pip_minimize")
         self.btn_pip_minimize.setToolTip("Minimize to Floating Picture-in-Picture (PiP) card on canvas")
-        self.btn_pip_minimize.setStyleSheet(
-            "QPushButton { background-color: #1E293B; color: #38BDF8; border: 1px solid #38BDF8; border-radius: 4px; padding: 3px 8px; font-weight: bold; }"
-            "QPushButton:hover { background-color: #0284C7; color: #FFFFFF; }"
-        )
         self.btn_pip_minimize.clicked.connect(self.minimize_to_pip)
         h_lay.addWidget(self.btn_pip_minimize)
         root.addWidget(header)
@@ -1183,12 +1341,13 @@ class DSOOscilloscopeDialog(QDialog):
 
         soft_col = QVBoxLayout()
         soft_col.setSpacing(4)
-        self.multipurpose_dial = QDial(self)
+        self.multipurpose_dial = _ModernRotaryKnob(self)
         self.multipurpose_dial.setObjectName("dso_multipurpose_dial")
         self.multipurpose_dial.setFixedSize(36, 36)
         self.multipurpose_dial.setWrapping(True)
         self.multipurpose_dial.setRange(0, 23)
         self.multipurpose_dial.valueChanged.connect(self._on_multipurpose_dial)
+        self._rotary_knobs.append(self.multipurpose_dial)
         soft_col.addWidget(self.multipurpose_dial, alignment=Qt.AlignmentFlag.AlignCenter)
 
         self.softkey_buttons: list[QPushButton] = []
@@ -1212,20 +1371,16 @@ class DSOOscilloscopeDialog(QDialog):
         bnc_bar = QFrame(self)
         self.bnc_bar = bnc_bar
         bnc_bar.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        bnc_bar.setStyleSheet("QFrame { background-color: #CBD5E1; border: 1px solid #94A3B8; border-radius: 4px; }")
         bnc_lay = QHBoxLayout(bnc_bar)
         bnc_lay.setContentsMargins(10, 4, 10, 4)
         self.bnc_labels: dict[str, QLabel] = {}
-        for pin_name, ring_col, cap in (
+        for pin_name, _ring_col, cap in (
             ("CH1", "#EAB308", "CH1"),
             ("CH2", "#06B6D4", "CH2"),
-            ("GND", "#334155", "GND (300V CAT II)"),
-            ("EXT_TRIG", "#0F172A", "EXT TRIG"),
+            ("GND", "#64748B", "GND (300V CAT II)"),
+            ("EXT_TRIG", "#38BDF8", "EXT TRIG"),
         ):
             chip = QLabel(f"◉ {cap}: --", self)
-            chip.setStyleSheet(
-                f"color: #0F172A; background: #F8FAFC; border: 2px solid {ring_col}; border-radius: 10px; padding: 2px 8px; font-size: 10px; font-weight: 600;"
-            )
             self.bnc_labels[pin_name] = chip
             bnc_lay.addWidget(chip)
         bnc_lay.addStretch(1)
@@ -1244,7 +1399,6 @@ class DSOOscilloscopeDialog(QDialog):
         self.btn_measure = self._make_menu_btn("MEASURE", "MEASURE", top_grid, 0, 1)
         self.btn_acquire = self._make_menu_btn("ACQUIRE", "ACQUIRE", top_grid, 0, 2)
         self.btn_auto_set = QPushButton("AUTO\nSET", self)
-        self.btn_auto_set.setStyleSheet("background-color: #FACC15; color: #0F172A; font-weight: bold;")
         self.btn_auto_set.clicked.connect(self._on_auto_set)
         top_grid.addWidget(self.btn_auto_set, 0, 3)
 
@@ -1271,6 +1425,7 @@ class DSOOscilloscopeDialog(QDialog):
 
         # VERTICAL chassis group
         vert_grp = QGroupBox("VERTICAL", self)
+        self._vert_grp = vert_grp
         v_grid = QGridLayout(vert_grp)
         v_grid.setSpacing(4)
         self.ch1_pos_dial = self._make_rotary(34, -40, 40, self._on_ch1_pos_dial)
@@ -1283,17 +1438,14 @@ class DSOOscilloscopeDialog(QDialog):
         v_grid.addWidget(QLabel("CH2 Pos", self), 0, 2, alignment=Qt.AlignmentFlag.AlignCenter)
         v_grid.addWidget(self.ch1_pos_dial, 1, 0, alignment=Qt.AlignmentFlag.AlignCenter)
         self.btn_math_menu = QPushButton("MATH\nMENU", self)
-        self.btn_math_menu.setStyleSheet("background-color: #F472B6; color: #0F172A; font-weight: bold;")
         self.btn_math_menu.clicked.connect(lambda: self.select_menu("MATH"))
         v_grid.addWidget(self.btn_math_menu, 1, 1)
         v_grid.addWidget(self.ch2_pos_dial, 1, 2, alignment=Qt.AlignmentFlag.AlignCenter)
 
         self.btn_ch1_menu = QPushButton("CH1\nMENU", self)
-        self.btn_ch1_menu.setStyleSheet("background-color: #FACC15; color: #0F172A; font-weight: bold;")
         self.btn_ch1_menu.clicked.connect(lambda: self.select_menu("CH1"))
         v_grid.addWidget(self.btn_ch1_menu, 2, 0)
         self.btn_ch2_menu = QPushButton("CH2\nMENU", self)
-        self.btn_ch2_menu.setStyleSheet("background-color: #22D3EE; color: #0F172A; font-weight: bold;")
         self.btn_ch2_menu.clicked.connect(lambda: self.select_menu("CH2"))
         v_grid.addWidget(self.btn_ch2_menu, 2, 2)
 
@@ -1309,6 +1461,7 @@ class DSOOscilloscopeDialog(QDialog):
         # HORIZONTAL & TRIGGER side-by-side groups
         ht_row = QHBoxLayout()
         horiz_grp = QGroupBox("HORIZONTAL", self)
+        self._horiz_grp = horiz_grp
         h_grid = QVBoxLayout(horiz_grp)
         self.horiz_pos_dial = self._make_rotary(34, -50, 50, self._on_horiz_pos_dial)
         h_grid.addWidget(QLabel("Position", self), alignment=Qt.AlignmentFlag.AlignCenter)
@@ -1323,6 +1476,7 @@ class DSOOscilloscopeDialog(QDialog):
         ht_row.addWidget(horiz_grp)
 
         trig_grp = QGroupBox("TRIGGER", self)
+        self._trig_grp = trig_grp
         t_grid = QVBoxLayout(trig_grp)
         self.trig_level_dial = self._make_rotary(40, -100, 100, self._on_trig_level_dial)
         t_grid.addWidget(QLabel("LEVEL", self), alignment=Qt.AlignmentFlag.AlignCenter)
@@ -1342,14 +1496,141 @@ class DSOOscilloscopeDialog(QDialog):
         right_panel.addLayout(ht_row)
 
         self.knob_status_label = QLabel("Ready — DSO-1062D", self)
-        self.knob_status_label.setStyleSheet(
-            "color: #E2E8F0; background-color: #1E293B; border: 1px solid #475569; border-radius: 3px; padding: 3px 8px; font-size: 10px; font-weight: 600;"
-        )
         right_panel.addWidget(self.knob_status_label)
         right_panel.addStretch(1)
 
         body.addLayout(right_panel, 2)
         root.addLayout(body, 1)
+        self.set_theme(self._theme)
+
+    def set_theme(self, theme: ThemeMode | str) -> None:
+        """Apply theme-safe modern instrument bezel and WCAG AA contrast styling."""
+        self._theme = resolve_theme_mode(theme)
+        tok = get_dso_theme_tokens(self._theme)
+        self._dso_tokens = tok
+        self.setStyleSheet(
+            f"""
+            QDialog {{
+                background-color: {tok['bezel_bg']};
+                color: {tok['label_fg']};
+                font-family: "Segoe UI", sans-serif;
+            }}
+            QGroupBox {{
+                background-color: {tok['card_bg']};
+                border: 1px solid {tok['card_border']};
+                border-radius: 6px;
+                margin-top: 10px;
+                padding-top: 6px;
+                font-weight: 700;
+                font-size: 10px;
+                color: {tok['card_title']};
+            }}
+            QGroupBox::title {{
+                subcontrol-origin: margin;
+                left: 8px;
+                padding: 0 4px;
+                color: {tok['card_title']};
+                background-color: {tok['bezel_bg']};
+            }}
+            QLabel {{
+                color: {tok['label_fg']};
+                background-color: transparent;
+                font-size: 10.5px;
+                font-weight: 600;
+            }}
+            QPushButton {{
+                background-color: {tok['btn_bg']};
+                color: {tok['btn_fg']};
+                border: 1px solid {tok['btn_border']};
+                border-radius: 4px;
+                padding: 4px 6px;
+                font-size: 10px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{ background-color: {tok['btn_hover']}; }}
+            QPushButton:pressed {{ background-color: {tok['btn_pressed']}; }}
+            """
+        )
+        if hasattr(self, "_header_frame"):
+            self._header_frame.setStyleSheet(
+                f"QFrame {{ background-color: {tok['header_bg']}; "
+                f"border: 1px solid {tok['header_border']}; border-radius: 5px; }}"
+            )
+        if hasattr(self, "_header_title_lbl"):
+            self._header_title_lbl.setStyleSheet(
+                f"color: {tok['header_fg']}; background: transparent; font-weight: bold; font-size: 11px;"
+            )
+        if hasattr(self, "status_badge"):
+            self.status_badge.setStyleSheet(
+                f"color: {tok['badge_fg']}; background: transparent; font-weight: bold; font-size: 10px;"
+            )
+        if hasattr(self, "btn_pip_minimize"):
+            self.btn_pip_minimize.setStyleSheet(
+                f"QPushButton {{ background-color: {tok['pip_bg']}; color: {tok['pip_fg']}; "
+                f"border: 1px solid {tok['pip_border']}; border-radius: 4px; padding: 3px 8px; font-weight: bold; }}"
+                f"QPushButton:hover {{ background-color: #0284C7; color: #FFFFFF; }}"
+            )
+        if hasattr(self, "bnc_bar"):
+            self.bnc_bar.setStyleSheet(
+                f"QFrame {{ background-color: {tok['bnc_bar_bg']}; "
+                f"border: 1px solid {tok['bnc_bar_border']}; border-radius: 5px; }}"
+            )
+        for lbl_readout in (
+            getattr(self, "ch1_vdiv_readout", None),
+            getattr(self, "ch2_vdiv_readout", None),
+            getattr(self, "sec_div_readout", None),
+            getattr(self, "trig_lvl_readout", None),
+        ):
+            if lbl_readout is not None:
+                lbl_readout.setStyleSheet(
+                    f"color: {tok['readout_fg']}; background: transparent; "
+                    f"font-family: Consolas, monospace; font-size: 10.5px; font-weight: 700;"
+                )
+        if hasattr(self, "btn_auto_set"):
+            self.btn_auto_set.setStyleSheet(
+                f"QPushButton {{ background-color: {tok['auto_bg']}; color: {tok['auto_fg']}; "
+                f"border: 1px solid #CA8A04; border-radius: 4px; font-weight: 700; }}"
+            )
+        if hasattr(self, "btn_math_menu"):
+            self.btn_math_menu.setStyleSheet(
+                f"QPushButton {{ background-color: {tok['math_bg']}; color: {tok['math_fg']}; "
+                f"border: 1px solid #DB2777; border-radius: 4px; font-weight: 700; }}"
+            )
+        if hasattr(self, "btn_ch1_menu"):
+            self.btn_ch1_menu.setStyleSheet(
+                f"QPushButton {{ background-color: {tok['ch1_bg']}; color: {tok['ch1_fg']}; "
+                f"border: 1px solid #CA8A04; border-radius: 4px; font-weight: 700; }}"
+            )
+        if hasattr(self, "btn_ch2_menu"):
+            self.btn_ch2_menu.setStyleSheet(
+                f"QPushButton {{ background-color: {tok['ch2_bg']}; color: {tok['ch2_fg']}; "
+                f"border: 1px solid #0891B2; border-radius: 4px; font-weight: 700; }}"
+            )
+        if hasattr(self, "knob_status_label"):
+            self.knob_status_label.setStyleSheet(
+                f"color: {tok['status_fg']}; background-color: {tok['status_bg']}; "
+                f"border: 1px solid {tok['status_border']}; border-radius: 4px; "
+                f"padding: 4px 8px; font-size: 10px; font-weight: 600;"
+            )
+        dark_knobs = tok["is_dark"] == "1"
+        for knob in getattr(self, "_rotary_knobs", ()):
+            knob.set_dark_mode(dark_knobs)
+        self._last_running_style = None
+        if hasattr(self, "btn_run_stop"):
+            run_state = bool(self.state.running)
+            self._last_running_style = run_state
+            if run_state:
+                self.btn_run_stop.setStyleSheet(
+                    f"QPushButton {{ background-color: {tok['run_bg']}; color: {tok['run_fg']}; "
+                    f"border: 1px solid #16A34A; border-radius: 4px; font-weight: 700; }}"
+                )
+            else:
+                self.btn_run_stop.setStyleSheet(
+                    f"QPushButton {{ background-color: {tok['stop_bg']}; color: {tok['stop_fg']}; "
+                    f"border: 1px solid #B91C1C; border-radius: 4px; font-weight: 700; }}"
+                )
+        if hasattr(self, "bnc_labels"):
+            self.refresh_net_labels()
 
     def _make_menu_btn(self, text: str, menu_name: str, grid: QGridLayout, r: int, c: int) -> QPushButton:
         btn = QPushButton(text, self)
@@ -1357,12 +1638,13 @@ class DSOOscilloscopeDialog(QDialog):
         grid.addWidget(btn, r, c)
         return btn
 
-    def _make_rotary(self, size: int, min_v: int, max_v: int, slot) -> QDial:
-        d = QDial(self)
+    def _make_rotary(self, size: int, min_v: int, max_v: int, slot) -> _ModernRotaryKnob:
+        d = _ModernRotaryKnob(self)
         d.setFixedSize(size, size)
         d.setRange(min_v, max_v)
         d.setNotchesVisible(True)
         d.valueChanged.connect(slot)
+        self._rotary_knobs.append(d)
         return d
 
     def select_menu(self, menu_name: str) -> None:
@@ -2051,18 +2333,21 @@ class DSOOscilloscopeDialog(QDialog):
         """Update bottom BNC jack badges with active schematic node/net names."""
         nets = self._resolve_active_nets()
 
+        tok = getattr(self, "_dso_tokens", get_dso_theme_tokens(getattr(self, "_theme", ThemeMode.DARK)))
+        chip_fg = tok["bnc_chip_fg"]
+        chip_bg = tok["bnc_chip_bg"]
         for pin_name, ring_col, cap in (
             ("CH1", "#EAB308", "CH1"),
             ("CH2", "#06B6D4", "CH2"),
-            ("GND", "#334155", "GND 300V"),
-            ("EXT_TRIG", "#0F172A", "EXT"),
+            ("GND", "#64748B", "GND 300V"),
+            ("EXT_TRIG", "#38BDF8", "EXT"),
         ):
             lbl = self.bnc_labels.get(pin_name)
             if lbl is not None:
                 net_txt = nets.get(pin_name, "--")
                 lbl.setText(f"◉ {cap}: {net_txt}")
                 lbl.setStyleSheet(
-                    f"color: #0F172A; background: #F8FAFC; border: 2px solid {ring_col}; border-radius: 10px; padding: 2px 8px; font-size: 10px; font-weight: 600;"
+                    f"color: {chip_fg}; background: {chip_bg}; border: 2px solid {ring_col}; border-radius: 10px; padding: 2px 8px; font-size: 10px; font-weight: 600;"
                 )
 
     def capture_from_scene(self) -> DSOFrame | None:
@@ -2335,10 +2620,17 @@ class DSOOscilloscopeDialog(QDialog):
             run_state = bool(s.running)
             if self._last_running_style is not run_state:
                 self._last_running_style = run_state
+                tok = getattr(self, "_dso_tokens", get_dso_theme_tokens(getattr(self, "_theme", ThemeMode.DARK)))
                 if run_state:
-                    self.btn_run_stop.setStyleSheet("background-color: #22C55E; color: #0F172A; font-weight: bold;")
+                    self.btn_run_stop.setStyleSheet(
+                        f"QPushButton {{ background-color: {tok['run_bg']}; color: {tok['run_fg']}; "
+                        f"border: 1px solid #16A34A; border-radius: 4px; font-weight: 700; }}"
+                    )
                 else:
-                    self.btn_run_stop.setStyleSheet("background-color: #EF4444; color: #FFFFFF; font-weight: bold;")
+                    self.btn_run_stop.setStyleSheet(
+                        f"QPushButton {{ background-color: {tok['stop_bg']}; color: {tok['stop_fg']}; "
+                        f"border: 1px solid #B91C1C; border-radius: 4px; font-weight: 700; }}"
+                    )
         finally:
             self._syncing_dials = False
 

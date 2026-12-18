@@ -371,10 +371,11 @@ def test_p3_command_bar_icons_and_floating_quick_strip(
         for act in primary_actions:
             assert not act.icon().isNull(), f"Missing icon on {act.text()}"
 
-        # Floating Quick-Place Strip visible inside viewport top-left
+        # Quick-Place / Quick-Add Strip visible at top of workspace
         strip = win.circuit_view.quick_strip
         assert strip.isVisible()
-        assert strip.parent() is win.circuit_view.viewport()
+        assert strip.parent() in (win.central_host, win.circuit_view.viewport())
+        assert win.circuit_view.quick_place_strip is strip
         assert len(strip.buttons) == 7
 
         # Clicking "R" starts resistor placement & esc/toggle hides strip
@@ -387,7 +388,7 @@ def test_p3_command_bar_icons_and_floating_quick_strip(
         assert win.circuit_view.placing_component_type is None
 
         # Non-overlapping with minimap & PiP tray at 1280x800
-        from PySide6.QtCore import QPointF
+        from PySide6.QtCore import QPoint, QPointF, QRect
 
         osc = win.circuit_scene.place_new_component("oscilloscope", QPointF(0.0, 0.0))
         dso_dlg = win.open_dso_dialog_for_item(osc)
@@ -397,8 +398,12 @@ def test_p3_command_bar_icons_and_floating_quick_strip(
         qapp.processEvents()
         assert win.circuit_view._minimap.isVisible()
         assert win.circuit_view.pip_tray.isVisible()
-        assert not strip.geometry().intersects(win.circuit_view._minimap.geometry())
-        assert not strip.geometry().intersects(win.circuit_view.pip_tray.geometry())
+
+        def _rect_in_win(w):
+            return QRect(w.mapTo(win, QPoint(0, 0)), w.size())
+
+        assert not _rect_in_win(strip).intersects(_rect_in_win(win.circuit_view._minimap))
+        assert not _rect_in_win(strip).intersects(_rect_in_win(win.circuit_view.pip_tray))
 
         # Quick-place toggle action in View menu works
         win.act_show_quick_strip.setChecked(False)

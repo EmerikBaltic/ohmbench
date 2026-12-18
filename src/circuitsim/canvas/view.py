@@ -20,6 +20,7 @@ from PySide6.QtGui import (
     QMouseEvent,
     QPainter,
     QPen,
+    QResizeEvent,
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
@@ -185,7 +186,9 @@ class FloatingQuickPlaceStrip(QFrame):
         self._active_cid: str = ""
         self._buttons: dict[str, _QuickAddPillButton] = {}
         self._compact_mode: bool = False
-        self.setFixedHeight(36)
+        self.setFixedHeight(38)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(10, 4, 10, 4)
@@ -232,6 +235,10 @@ class FloatingQuickPlaceStrip(QFrame):
         self._compact_mode = compact
         for btn in self._buttons.values():
             btn.set_compact(compact)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        self.update_responsive_labels(self.width())
 
     def set_active_component(self, component_id: str) -> None:
         """Highlight whichever quick-place button matches active placement mode."""
@@ -497,6 +504,11 @@ class CircuitView(QGraphicsView):
         self.update_onboarding_visibility()
         self._reposition_minimap()
 
+    @property
+    def quick_place_strip(self) -> FloatingQuickPlaceStrip:
+        """Compatibility alias for `quick_strip`."""
+        return self.quick_strip
+
     def set_quick_strip_visible(self, visible: bool) -> None:
         """Show or hide the top docked `Quick add` bar."""
         self._quick_strip_enabled = bool(visible)
@@ -559,11 +571,14 @@ class CircuitView(QGraphicsView):
         vp = self.viewport().rect()
         top_offset = 0
         if hasattr(self, "quick_strip"):
-            self.quick_strip.update_responsive_labels(vp.width())
-            self.quick_strip.setFixedWidth(max(120, vp.width()))
-            self.quick_strip.move(0, 0)
-            if self.quick_strip.isVisible():
-                top_offset = self.quick_strip.height()
+            if self.quick_strip.parent() is self.viewport():
+                self.quick_strip.update_responsive_labels(vp.width())
+                self.quick_strip.setFixedWidth(max(120, vp.width()))
+                self.quick_strip.move(0, 0)
+                if self.quick_strip.isVisible():
+                    top_offset = self.quick_strip.height()
+            else:
+                self.quick_strip.update_responsive_labels(self.quick_strip.width() or vp.width())
         if hasattr(self, "onboarding_card"):
             self.onboarding_card.adjustSize()
             cx = max(8, (vp.width() - self.onboarding_card.width()) // 2)

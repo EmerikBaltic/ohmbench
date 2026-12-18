@@ -51,6 +51,18 @@ _PART_DB_ELIGIBLE_TYPES: frozenset[str] = frozenset(
 )
 
 
+class _AutoHeightStackedWidget(QStackedWidget):
+    """QStackedWidget sizing tightly to its current page so overview doesn't stretch to component height."""
+
+    def sizeHint(self) -> QSize:  # type: ignore[override]
+        cur = self.currentWidget()
+        return cur.sizeHint() if cur is not None else super().sizeHint()
+
+    def minimumSizeHint(self) -> QSize:  # type: ignore[override]
+        cur = self.currentWidget()
+        return cur.minimumSizeHint() if cur is not None else super().minimumSizeHint()
+
+
 class _CollapsibleEDASection(QWidget):
     """Structured rounded card (`QFrame#InspectorCard`) with collapsible body & hairline divider."""
 
@@ -64,7 +76,7 @@ class _CollapsibleEDASection(QWidget):
         super().__init__(parent)
         self._title_base = str(title)
         self.setMinimumWidth(0)
-        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Maximum)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -73,7 +85,7 @@ class _CollapsibleEDASection(QWidget):
         self.card = QFrame(self)
         self.card.setObjectName("InspectorCard")
         self.card.setMinimumWidth(0)
-        self.card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Maximum)
         outer.addWidget(self.card)
 
         root = QVBoxLayout(self.card)
@@ -105,6 +117,10 @@ class _CollapsibleEDASection(QWidget):
         arrow = "▾" if checked else "▸"
         self.header_btn.setText(f"{arrow} {self._title_base}")
         self.body.setVisible(bool(checked))
+        self.updateGeometry()
+        p = self.parentWidget()
+        if p is not None:
+            p.updateGeometry()
 
 
 class ResistorColorBandWidget(QWidget):
@@ -273,8 +289,10 @@ class WorkbenchInspectorWidget(QWidget):
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(8)
 
-        self.stack = QStackedWidget(self)
+        self.stack = _AutoHeightStackedWidget(self)
         self.stack.setMinimumWidth(0)
+        self.stack.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self.stack.currentChanged.connect(lambda _i: self.stack.updateGeometry())
         root.addWidget(self.stack)
 
         self._build_overview_page()
@@ -291,6 +309,7 @@ class WorkbenchInspectorWidget(QWidget):
     def _build_overview_page(self) -> None:
         self.overview_page = QWidget(self.stack)
         self.overview_page.setMinimumWidth(0)
+        self.overview_page.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         ov_lay = QVBoxLayout(self.overview_page)
         ov_lay.setContentsMargins(0, 0, 0, 0)
         ov_lay.setSpacing(8)
@@ -342,6 +361,7 @@ class WorkbenchInspectorWidget(QWidget):
         self.shortcuts_frame = QFrame(self.overview_page)
         self.shortcuts_frame.setObjectName("InspectorCard")
         self.shortcuts_frame.setMinimumWidth(0)
+        self.shortcuts_frame.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         sh_lay = QVBoxLayout(self.shortcuts_frame)
         sh_lay.setContentsMargins(10, 6, 10, 6)
         sh_lay.setSpacing(4)
@@ -370,6 +390,7 @@ class WorkbenchInspectorWidget(QWidget):
     def _build_component_page(self) -> None:
         self.component_page = QWidget(self.stack)
         self.component_page.setMinimumWidth(0)
+        self.component_page.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         cp_lay = QVBoxLayout(self.component_page)
         cp_lay.setContentsMargins(0, 0, 0, 0)
         cp_lay.setSpacing(8)
@@ -699,6 +720,9 @@ class WorkbenchInspectorWidget(QWidget):
         arrow = "▾" if checked else "▸"
         self.btn_shortcuts_toggle.setText(f"{arrow} Shortcuts")
         self.shortcuts_label.setVisible(bool(checked))
+        self.shortcuts_frame.updateGeometry()
+        self.overview_page.updateGeometry()
+        self.stack.updateGeometry()
 
     def set_shortcuts_text(self, text: str) -> None:
         self.shortcuts_label.setText(text)
@@ -706,6 +730,8 @@ class WorkbenchInspectorWidget(QWidget):
     def show_overview(self) -> None:
         self._current_item = None
         self.stack.setCurrentWidget(self.overview_page)
+        self.stack.updateGeometry()
+        self.updateGeometry()
 
     def _on_wire_color_combo_changed(self, _index: int) -> None:
         ck = str(self.wire_color_combo.currentData() or "default")

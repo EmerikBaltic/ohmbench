@@ -84,7 +84,7 @@ class RLCMeterDialog(QDialog):
         self.setStyleSheet(
             """
             QDialog { background-color: #1A1F29; color: #E2E8F0; }
-            QLabel { color: #CBD5E1; font-size: 11px; }
+            QLabel { color: #CBD5E1; background: transparent; font-size: 11px; }
             QDoubleSpinBox, QComboBox {
                 background-color: #0F172A;
                 color: #F8FAFC;

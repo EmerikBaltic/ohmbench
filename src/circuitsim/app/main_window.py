@@ -360,6 +360,17 @@ class MainWindow(QMainWindow):
         self.recovery_banner.hide()
         central_lay.addWidget(self.recovery_banner)
 
+        # Dock Quick add bar cleanly in Row 0 above CircuitView (zero floating drift)
+        self.quick_add_bar = self.circuit_view.quick_strip
+        self.quick_place_strip = self.quick_add_bar
+        self.quick_add_bar.setParent(self.central_host)
+        self.quick_add_bar.setMinimumWidth(0)
+        self.quick_add_bar.setMaximumWidth(16777215)
+        self.quick_add_bar.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
+        central_lay.addWidget(self.quick_add_bar)
+
         central_lay.addWidget(self.circuit_view, 1)
         self.setCentralWidget(self.central_host)
         self._chip_edit_stack: list[dict[str, object]] = []
@@ -1249,9 +1260,9 @@ class MainWindow(QMainWindow):
         self._speed_lbl.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred
         )
-        self._speed_lbl.setContentsMargins(2, 0, 2, 0)
+        self._speed_lbl.setContentsMargins(0, 0, 0, 0)
         self._speed_lbl.setMinimumWidth(
-            self._speed_lbl.fontMetrics().horizontalAdvance("Speed") + 4
+            self._speed_lbl.fontMetrics().horizontalAdvance("Speed") + 8
         )
         self._speed_lbl.adjustSize()
         self._speed_lbl.setStyleSheet("padding: 0 2px; background: transparent;")
@@ -3191,6 +3202,7 @@ class MainWindow(QMainWindow):
                 self.circuit_view.pip_tray.remove_card_for_dialog(d),
                 self._dso_dialogs.pop(name, None),
             ),
+            theme=self.theme,
             parent=self,
         )
         dlg.pip_minimize_requested.connect(self.minimize_instrument_to_pip)
@@ -3720,12 +3732,14 @@ class MainWindow(QMainWindow):
             self._refresh_toolbar_button_widths()
 
     def _refresh_toolbar_button_widths(self) -> None:
-        """Size toolbar buttons dynamically from their active fontMetrics so labels never elide."""
-        from PySide6.QtGui import QFont
+        """Size toolbar buttons dynamically from their styled QFontMetrics so labels never elide."""
+        from PySide6.QtGui import QFont, QFontMetrics
         from PySide6.QtWidgets import QToolButton as _QTB
 
-        avail_w = max(800, self.width() - 24)
-        for candidate_pt in (7.0, 6.0, 5.5):
+        avail_w = max(800, self.width() - 20)
+        chosen_pt = 7.0
+        for candidate_pt in (7.0, 6.5, 6.0, 5.5, 5.0, 4.5):
+            chosen_pt = candidate_pt
             if candidate_pt < 7.0:
                 self.main_tb.setStyleSheet(
                     f"QToolBar QToolButton, QToolBar QLabel {{ font-size: {candidate_pt:g}pt; }}"
@@ -3735,12 +3749,17 @@ class MainWindow(QMainWindow):
             self.main_tb.ensurePolished()
             f_test = QFont("Segoe UI")
             f_test.setPointSizeF(candidate_pt)
+            f_bold = QFont(f_test)
+            f_bold.setBold(True)
+            fm_reg = QFontMetrics(f_test)
+            fm_bold = QFontMetrics(f_bold)
+
             for tb_act in getattr(self, "_tb_icon_actions", ()):
                 w_btn = self.main_tb.widgetForAction(tb_act)
                 if isinstance(w_btn, _QTB):
                     w_btn.setFont(f_test)
             for ub in getattr(self, "_util_buttons", ()):
-                ub.setFont(f_test)
+                ub.setFont(f_bold)
                 cur_ss = ub.styleSheet()
                 if "font-size:" in cur_ss:
                     ub.setStyleSheet(
@@ -3750,14 +3769,23 @@ class MainWindow(QMainWindow):
                             cur_ss,
                         )
                     )
-            for bw in (
-                getattr(self, "btn_run", None),
-                getattr(self, "btn_pause", None),
-                getattr(self, "btn_stop", None),
-                getattr(self, "_speed_lbl", None),
+            for bw, is_b in (
+                (getattr(self, "btn_run", None), True),
+                (getattr(self, "btn_pause", None), True),
+                (getattr(self, "btn_stop", None), True),
+                (getattr(self, "_speed_lbl", None), False),
             ):
                 if bw is not None:
-                    bw.setFont(f_test)
+                    bw.setFont(f_bold if is_b else f_test)
+                    cur_ss = bw.styleSheet()
+                    if "font-size:" in cur_ss:
+                        bw.setStyleSheet(
+                            re.sub(
+                                r"font-size:\s*[0-9.]+pt",
+                                f"font-size: {candidate_pt:g}pt",
+                                cur_ss,
+                            )
+                        )
 
             req_total = 32  # wire_color + dividers + margins
             for tb_act in getattr(self, "_tb_icon_actions", ()):
@@ -3765,47 +3793,71 @@ class MainWindow(QMainWindow):
                 if isinstance(w_btn, _QTB):
                     w_btn.ensurePolished()
                     lbl = tb_act.iconText() or tb_act.text().replace("&", "")
-                    req_total += max(28, w_btn.fontMetrics().horizontalAdvance(lbl) + 4)
+                    adv = max(fm_reg.horizontalAdvance(lbl), w_btn.fontMetrics().horizontalAdvance(lbl))
+                    req_total += max(32, adv + 10)
             for ub in getattr(self, "_util_buttons", ()):
                 ub.ensurePolished()
                 act_u = ub.defaultAction()
                 lbl_u = (act_u.iconText() or act_u.text().replace("&", "")) if act_u else ub.text()
-                req_total += max(36, ub.fontMetrics().horizontalAdvance(lbl_u) + 6)
+                adv_u = max(fm_bold.horizontalAdvance(lbl_u), ub.fontMetrics().horizontalAdvance(lbl_u))
+                req_total += max(44, adv_u + 14)
             if hasattr(self, "btn_run"):
                 self.btn_run.ensurePolished()
-                req_total += max(42, self.btn_run.fontMetrics().horizontalAdvance("Run") + 15)
+                adv_r = max(fm_bold.horizontalAdvance("Run"), self.btn_run.fontMetrics().horizontalAdvance("Run"))
+                req_total += max(50, adv_r + 28)
             if hasattr(self, "btn_pause"):
                 self.btn_pause.ensurePolished()
-                req_total += max(46, self.btn_pause.fontMetrics().horizontalAdvance("Pause") + 15)
+                adv_p = max(fm_bold.horizontalAdvance("Pause"), self.btn_pause.fontMetrics().horizontalAdvance("Pause"))
+                req_total += max(54, adv_p + 28)
             if hasattr(self, "btn_stop"):
                 self.btn_stop.ensurePolished()
-                req_total += max(42, self.btn_stop.fontMetrics().horizontalAdvance("Stop") + 15)
+                adv_s = max(fm_bold.horizontalAdvance("Stop"), self.btn_stop.fontMetrics().horizontalAdvance("Stop"))
+                req_total += max(50, adv_s + 28)
             if hasattr(self, "_speed_lbl"):
                 self._speed_lbl.ensurePolished()
-                req_total += self._speed_lbl.fontMetrics().horizontalAdvance("Speed") + 4
-            req_total += 128
+                adv_sp = max(fm_reg.horizontalAdvance("Speed"), self._speed_lbl.fontMetrics().horizontalAdvance("Speed"))
+                req_total += adv_sp + 8
+            combo_w = 128
+            if hasattr(self, "speed_combo"):
+                combo_w = max(128, self.speed_combo.fontMetrics().horizontalAdvance("1x real-time") + 28)
+                combo_w = min(combo_w, 148)
+            req_total += combo_w
             if req_total <= avail_w:
                 break
+
+        f_final = QFont("Segoe UI")
+        f_final.setPointSizeF(chosen_pt)
+        f_final_bold = QFont(f_final)
+        f_final_bold.setBold(True)
+        fm_f_reg = QFontMetrics(f_final)
+        fm_f_bold = QFontMetrics(f_final_bold)
 
         for tb_act in getattr(self, "_tb_icon_actions", ()):
             w_btn = self.main_tb.widgetForAction(tb_act)
             if isinstance(w_btn, _QTB):
                 lbl = tb_act.iconText() or tb_act.text().replace("&", "")
-                w_btn.setFixedWidth(max(28, w_btn.fontMetrics().horizontalAdvance(lbl) + 4))
+                adv = max(fm_f_reg.horizontalAdvance(lbl), w_btn.fontMetrics().horizontalAdvance(lbl))
+                w_btn.setFixedWidth(max(32, adv + 10))
         for ub in getattr(self, "_util_buttons", ()):
             act_u = ub.defaultAction()
             lbl_u = (act_u.iconText() or act_u.text().replace("&", "")) if act_u else ub.text()
-            ub.setFixedWidth(max(36, ub.fontMetrics().horizontalAdvance(lbl_u) + 6))
+            adv_u = max(fm_f_bold.horizontalAdvance(lbl_u), ub.fontMetrics().horizontalAdvance(lbl_u))
+            ub.setFixedWidth(max(44, adv_u + 14))
         if hasattr(self, "btn_run"):
-            self.btn_run.setFixedWidth(max(42, self.btn_run.fontMetrics().horizontalAdvance("Run") + 15))
+            adv_r = max(fm_f_bold.horizontalAdvance("Run"), self.btn_run.fontMetrics().horizontalAdvance("Run"))
+            self.btn_run.setFixedWidth(max(50, adv_r + 28))
         if hasattr(self, "btn_pause"):
-            self.btn_pause.setFixedWidth(max(46, self.btn_pause.fontMetrics().horizontalAdvance("Pause") + 15))
+            adv_p = max(fm_f_bold.horizontalAdvance("Pause"), self.btn_pause.fontMetrics().horizontalAdvance("Pause"))
+            self.btn_pause.setFixedWidth(max(54, adv_p + 28))
         if hasattr(self, "btn_stop"):
-            self.btn_stop.setFixedWidth(max(42, self.btn_stop.fontMetrics().horizontalAdvance("Stop") + 15))
+            adv_s = max(fm_f_bold.horizontalAdvance("Stop"), self.btn_stop.fontMetrics().horizontalAdvance("Stop"))
+            self.btn_stop.setFixedWidth(max(50, adv_s + 28))
         if hasattr(self, "_speed_lbl"):
-            self._speed_lbl.setFixedWidth(self._speed_lbl.fontMetrics().horizontalAdvance("Speed") + 4)
+            adv_sp = max(fm_f_reg.horizontalAdvance("Speed"), self._speed_lbl.fontMetrics().horizontalAdvance("Speed"))
+            self._speed_lbl.setFixedWidth(adv_sp + 8)
         if hasattr(self, "speed_combo"):
-            self.speed_combo.setFixedWidth(128)
+            combo_w = min(148, max(128, self.speed_combo.fontMetrics().horizontalAdvance("1x real-time") + 28))
+            self.speed_combo.setFixedWidth(combo_w)
 
     def _on_inspector_wire_color_changed(self, color_key: str) -> None:
         self._on_wire_color_selected(color_key)
@@ -3911,6 +3963,8 @@ class MainWindow(QMainWindow):
             if isinstance(mapping, dict):
                 for sub_dlg in list(mapping.values()):
                     try:
+                        if hasattr(sub_dlg, "set_theme"):
+                            sub_dlg.set_theme(resolved)  # type: ignore[attr-defined]
                         sync_native_window_title_bar(sub_dlg, palette.is_dark)
                     except RuntimeError:
                         pass
